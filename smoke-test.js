@@ -906,6 +906,8 @@ test('PostgreSQL storage is encrypted and serializes writers across server insta
   };
   servers.push(await startServer(env));
   servers.push(await startServer(env));
+  assert.match(servers[0].output(), /Development mode: postgres storage is active\./, 'the cross-instance test must start the server with PostgreSQL explicitly enabled');
+  assert.match(servers[1].output(), /Development mode: postgres storage is active\./, 'both cross-instance servers must use PostgreSQL');
 
   const registered = await api(servers[0], '/api/register', {
     method: 'POST',
@@ -917,7 +919,7 @@ test('PostgreSQL storage is encrypted and serializes writers across server insta
   const sessionHash = crypto.createHash('sha256').update(sessionToken).digest('hex');
   const registeredRow = await admin.query(`SELECT payload FROM "${schema}"."sunwise_workspace_state" WHERE id = 1`);
   const registeredState = decodeStore(registeredRow.rows[0].payload, Buffer.from(encryptionKey, 'base64'), { requireEncryption: true });
-  assert.ok(registeredState.sessions.some(session => session.hash === sessionHash), `registration should persist the session (count=${registeredState.sessions.length}, cookieName=${cookie.split('=')[0]}, tokenLength=${sessionToken.length})`);
+  assert.ok(registeredState.sessions.some(session => session.hash === sessionHash), `registration should persist the session (installers=${registeredState.installers.length}, sessions=${registeredState.sessions.length}, cookieName=${cookie.split('=')[0]}, tokenLength=${sessionToken.length}, startup=${servers[0].output()})`);
   const first = await api(servers[0], '/api/workspace', {
     method: 'PUT', cookie,
     body: {
