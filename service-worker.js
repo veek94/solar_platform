@@ -1,4 +1,4 @@
-const CACHE_NAME = 'sunwise-shell-v80';
+const CACHE_NAME = 'sunwise-shell-v81';
 const APP_FILES = ['./', './index.html', './landing.html', './landing.js', './styles.css', './startup.js', './dashboard-greeting.js', './app.js', './catalog-restore.js', './manifest.webmanifest', './sunwise-icon.svg', './robots.txt'];
 
 self.addEventListener('install', event => {
