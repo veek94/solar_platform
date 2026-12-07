@@ -144,3 +144,16 @@ a.text-button{text-decoration:none;display:inline-block}
 .account-kyc .button-secondary { min-height: 38px; padding: 9px 13px; }
 .kyc-privacy-note { margin: 12px 0 0; font-size: 10px; }
 @media(max-width:680px){.account-kyc{padding:12px}.kyc-status-card ul{display:block}.topbar-actions{flex-wrap:wrap;gap:6px}.topbar-actions .logout-button{padding:7px 8px;font-size:10px}}
+.topbar-account{position:relative;display:flex;align-items:center}
+.top-avatar{padding:0;border:0;cursor:pointer;transition:transform .18s ease,box-shadow .18s ease}
+.top-avatar:hover{transform:translateY(-1px);box-shadow:0 0 0 4px #e5b18b35}
+.top-avatar:focus-visible{outline:3px solid #8bc49a;outline-offset:3px}
+.account-menu{position:absolute;z-index:30;top:calc(100% + 12px);right:0;width:200px;padding:6px;background:white;border:1px solid var(--line);border-radius:12px;box-shadow:0 14px 36px #15291c20;transform-origin:top right}
+.account-menu[hidden]{display:none}
+.account-menu:not([hidden]){animation:account-menu-in .16s ease-out}
+.account-menu-item{display:flex;width:100%;min-height:39px;align-items:center;padding:0 11px;border:0;border-radius:8px;background:transparent;color:#435249;text-align:left;font-size:11px;font-weight:600}
+.account-menu-item:hover,.account-menu-item:focus-visible{background:#f2f6ef;color:var(--forest);outline:0}
+.account-menu-item[data-action="logout"]{color:#a84a3a}
+.account-menu-item[data-action="logout"]:hover,.account-menu-item[data-action="logout"]:focus-visible{background:#fff1ed}
+@keyframes account-menu-in{from{opacity:0;transform:translateY(-4px) scale(.98)}to{opacity:1;transform:translateY(0) scale(1)}}
+@media(prefers-reduced-motion:reduce){.top-avatar{transition:none}.account-menu:not([hidden]){animation:none}}

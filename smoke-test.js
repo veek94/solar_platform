@@ -675,9 +675,11 @@ test('installer password changes verify the current password and revoke other se
 test('password change control is present only in the account workspace and uses current-password checks', () => {
   const html = fs.readFileSync(path.join(root, 'index.html'), 'utf8');
   const app = fs.readFileSync(path.join(root, 'app.js'), 'utf8');
-  assert.match(html, /class="logout-button account-settings-button" data-action="account-settings" hidden/);
+  assert.match(html, /class="top-avatar" type="button" data-action="toggle-account-menu"[^>]*aria-haspopup="menu"/);
+  assert.match(html, /id="account-menu" role="menu"/);
+  assert.match(html, /class="account-menu-item account-settings-button" type="button" role="menuitem" data-action="account-settings" hidden/);
   assert.match(app, /fetch\('\/api\/account\/profile'/);
-  assert.match(html, /class="logout-button account-password-button" data-action="change-password" hidden/);
+  assert.match(html, /class="account-menu-item account-password-button" type="button" role="menuitem" data-action="change-password" hidden/);
   assert.match(app, /document\.querySelector\('\.account-password-button'\)\.hidden=false/);
   assert.match(app, /document\.querySelector\('\.account-password-button'\)\.hidden=true/);
   assert.match(app, /name="currentPassword" required maxlength="256" autocomplete="current-password"/);
