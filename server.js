@@ -537,6 +537,8 @@ async function handleApi(req, res) {
         const {installer,project}=match,now=new Date().toISOString();project.customerMessages=project.customerMessages||[];
         if(action==='accept'){
           if(!['Quote ready','Awaiting acceptance'].includes(project.status))return{invalidState:true,status:project.status};
+          const items=Array.isArray(project.items)?project.items:[],total=items.reduce((sum,item)=>sum+(Number(item?.qty)||0)*(Number(item?.price)||0),0);
+          if(!items.some(item=>Number(item?.qty)>0&&Number(item?.price)>0)||total<=0)return{emptyQuote:true};
           project.status='Customer accepted';project.customerAcceptedAt=now;project.customerMessages.push({from:'Customer',message:'Accepted the quotation.',createdAt:now});
         }else if(action==='requests'){
           const message=String(body.message||'').trim().slice(0,2000);const budget=Number(body.budget)||0;const offer=body.offerId?(project.budgetOffers||[]).find(o=>o.id===String(body.offerId)):null;if(body.offerId&&!offer)return{invalidInput:true};if(!message&&!budget&&!offer)return{invalidInput:true};
@@ -564,6 +566,7 @@ async function handleApi(req, res) {
       });
       if(result.notFound)return json(res,404,{error:'This customer link is invalid, expired, or has been revoked.'});
       if(result.invalidState)return json(res,409,{error:`This quote cannot be accepted while the project is ${result.status}.`});
+      if(result.emptyQuote)return json(res,409,{error:'This quotation is not ready for acceptance. The installer needs to add priced components first.'});
       if(result.invalidInput)return json(res,400,{error:'Complete the required fields and check the amount.'});
       if(result.duplicate)return json(res,409,{error:'That transfer reference has already been submitted.'});
       return json(res,200,{ok:true,status:result.status});

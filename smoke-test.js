@@ -273,6 +273,17 @@ test('installer payment confirmation button records without a native page reload
   assert.match(app, /if\(e\.target\.id==='payment-form'\)\{e\.preventDefault\(\);recordPayment\(e\.target\)\}/);
 });
 
+test('empty quotations cannot be accepted by customers or installers', () => {
+  const app = fs.readFileSync(path.join(root, 'app.js'), 'utf8');
+  const server = fs.readFileSync(path.join(root, 'server.js'), 'utf8');
+  assert.match(app, /function quoteCanBeAccepted\(p\)/);
+  assert.match(app, /quoteCanBeAccepted\(p\)&&\['Quote ready','Awaiting acceptance'\]/);
+  assert.match(app, /Your installer is preparing the quotation/);
+  assert.match(app, /Add a priced component before accepting this quotation/);
+  assert.match(server, /if\(!items\.some\(item=>Number\(item\?\.qty\)>0&&Number\(item\?\.price\)>0\)\|\|total<=0\)return\{emptyQuote:true\}/);
+  assert.match(server, /if\(result\.emptyQuote\)return json\(res,409/);
+});
+
 test('interface motion is brief and respects reduced-motion preferences', () => {
   const styles = fs.readFileSync(path.join(root, 'styles.css'), 'utf8');
   const landing = fs.readFileSync(path.join(root, 'landing.html'), 'utf8');
@@ -1064,6 +1075,28 @@ test('installer, customer, invoice, security, and production smoke flows', async
   assert.equal(customer.data.project.items[0].warrantyYears, 8);
   assert.equal(Object.hasOwn(customer.data.project.items[0], 'cost'), false, 'never expose installer purchase cost');
   assert.equal(Object.hasOwn(customer.data.invoices[0].items[0], 'cost'), false, 'strip private cost from invoice snapshots');
+
+  let workspaceBeforeEmptyQuote = await api(dev, '/api/workspace', { cookie });
+  const acceptedItems = workspaceBeforeEmptyQuote.data.workspace.projects[0].items;
+  workspaceBeforeEmptyQuote.data.workspace.projects[0].items = [];
+  result = await api(dev, '/api/workspace', {
+    method: 'PUT', cookie,
+    body: { baseVersion: workspaceBeforeEmptyQuote.data.version, workspace: workspaceBeforeEmptyQuote.data.workspace }
+  });
+  assert.equal(result.response.status, 200);
+  result = await api(dev, `/api/customer/${oldToken}/accept`, { method: 'POST', body: {} });
+  assert.equal(result.response.status, 409, 'a zero-value quote must not be accepted');
+  assert.match(result.data.error, /add priced components/i);
+  customer = await api(dev, `/api/customer/${oldToken}`);
+  assert.equal(customer.data.project.status, 'Quote ready', 'blocked acceptance must not advance the project');
+
+  workspaceBeforeEmptyQuote = await api(dev, '/api/workspace', { cookie });
+  workspaceBeforeEmptyQuote.data.workspace.projects[0].items = acceptedItems;
+  result = await api(dev, '/api/workspace', {
+    method: 'PUT', cookie,
+    body: { baseVersion: workspaceBeforeEmptyQuote.data.version, workspace: workspaceBeforeEmptyQuote.data.workspace }
+  });
+  assert.equal(result.response.status, 200);
 
   result = await api(dev, `/api/customer/${oldToken}/accept`, { method: 'POST', body: {} });
   assert.equal(result.response.status, 200);
