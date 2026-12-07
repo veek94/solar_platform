@@ -925,8 +925,10 @@ test('PostgreSQL storage is encrypted and serializes writers across server insta
     const quotedSchema = `"${candidateSchema.replaceAll('"', '""')}"`;
     const candidate = await admin.query(`SELECT payload FROM ${quotedSchema}."sunwise_workspace_state" WHERE id = 1`);
     if (candidate.rows.length) {
-      const candidateState = decodeStore(candidate.rows[0].payload, Buffer.from(encryptionKey, 'base64'), { requireEncryption: true });
-      stateSummary.push(`${candidateSchema}:${candidateState.installers.length}/${candidateState.sessions.length}`);
+      try {
+        const candidateState = decodeStore(candidate.rows[0].payload, Buffer.from(encryptionKey, 'base64'), { requireEncryption: true });
+        stateSummary.push(`${candidateSchema}:${candidateState.installers.length}/${candidateState.sessions.length}`);
+      } catch { stateSummary.push(`${candidateSchema}:other-key`); }
     }
   }
   assert.ok(registeredState.sessions.some(session => session.hash === sessionHash), `registration should persist the session (requestedSchema=${schema}, schemas=${stateSummary.join(',')}, cookieName=${cookie.split('=')[0]}, tokenLength=${sessionToken.length}, startup=${servers[0].output()})`);
