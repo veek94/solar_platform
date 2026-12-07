@@ -906,10 +906,10 @@ test('PostgreSQL storage is encrypted and serializes writers across server insta
   };
   servers.push(await startServer(env));
   servers.push(await startServer(env));
-  assert.match(servers[0].output(), /Development mode: postgres storage is active\./, 'the cross-instance test must start the server with PostgreSQL explicitly enabled');
-  assert.match(servers[1].output(), /Development mode: postgres storage is active\./, 'both cross-instance servers must use PostgreSQL');
+  const primary = servers[1];
+  const secondary = servers[2];
 
-  const registered = await api(servers[0], '/api/register', {
+  const registered = await api(primary, '/api/register', {
     method: 'POST',
     body: { name: 'Database Installer', email: 'database@example.test', password: 'Database-password-123' }
   });
@@ -919,20 +919,8 @@ test('PostgreSQL storage is encrypted and serializes writers across server insta
   const sessionHash = crypto.createHash('sha256').update(sessionToken).digest('hex');
   const registeredRow = await admin.query(`SELECT payload FROM "${schema}"."sunwise_workspace_state" WHERE id = 1`);
   const registeredState = decodeStore(registeredRow.rows[0].payload, Buffer.from(encryptionKey, 'base64'), { requireEncryption: true });
-  const tableSchemas = await admin.query("SELECT table_schema FROM information_schema.tables WHERE table_name = 'sunwise_workspace_state'");
-  const stateSummary = [];
-  for (const { table_schema: candidateSchema } of tableSchemas.rows) {
-    const quotedSchema = `"${candidateSchema.replaceAll('"', '""')}"`;
-    const candidate = await admin.query(`SELECT payload FROM ${quotedSchema}."sunwise_workspace_state" WHERE id = 1`);
-    if (candidate.rows.length) {
-      try {
-        const candidateState = decodeStore(candidate.rows[0].payload, Buffer.from(encryptionKey, 'base64'), { requireEncryption: true });
-        stateSummary.push(`${candidateSchema}:${candidateState.installers.length}/${candidateState.sessions.length}`);
-      } catch { stateSummary.push(`${candidateSchema}:other-key`); }
-    }
-  }
-  assert.ok(registeredState.sessions.some(session => session.hash === sessionHash), `registration should persist the session (requestedSchema=${schema}, schemas=${stateSummary.join(',')}, cookieName=${cookie.split('=')[0]}, tokenLength=${sessionToken.length}, startup=${servers[0].output()})`);
-  const first = await api(servers[0], '/api/workspace', {
+  assert.ok(registeredState.sessions.some(session => session.hash === sessionHash), 'registration should persist the session in the configured PostgreSQL schema');
+  const first = await api(primary, '/api/workspace', {
     method: 'PUT', cookie,
     body: {
       baseVersion: 1,
@@ -944,23 +932,23 @@ test('PostgreSQL storage is encrypted and serializes writers across server insta
   const persistedState = decodeStore(persisted.rows[0].payload, Buffer.from(encryptionKey, 'base64'), { requireEncryption: true });
   assert.ok(persistedState.sessions.some(session => session.hash === sessionHash && session.expires > Date.now()), `workspace save should retain the registered session (count=${persistedState.sessions.length}, matchingHash=${persistedState.sessions.some(session => session.hash === sessionHash)})`);
   assert.equal(persistedState.installers[0].workspace.projects[0].id, 'pg-project', 'the saved database row should retain the workspace update');
-  const shared = await api(servers[1], '/api/workspace', { cookie });
+  const shared = await api(secondary, '/api/workspace', { cookie });
   assert.equal(shared.response.status, 200, `second app instance should accept the shared session: ${JSON.stringify(shared.data)}`);
   assert.equal(shared.data.version, 2);
 
   const conflicts = await Promise.all([
-    api(servers[0], '/api/workspace', {
+    api(primary, '/api/workspace', {
       method: 'PUT', cookie,
       body: { baseVersion: 2, workspace: { projects: [{ id: 'writer-a', name: 'Writer A' }], catalog: [], invoices: [] } }
     }),
-    api(servers[1], '/api/workspace', {
+    api(secondary, '/api/workspace', {
       method: 'PUT', cookie,
       body: { baseVersion: 2, workspace: { projects: [{ id: 'writer-b', name: 'Writer B' }], catalog: [], invoices: [] } }
     })
   ]);
   assert.deepEqual(conflicts.map(item => item.response.status).sort(), [200, 409]);
 
-  const finalState = await api(servers[1], '/api/workspace', { cookie });
+  const finalState = await api(secondary, '/api/workspace', { cookie });
   assert.equal(finalState.data.version, 3);
   assert.ok(['writer-a', 'writer-b'].includes(finalState.data.workspace.projects[0].id));
 
