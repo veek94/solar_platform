@@ -921,8 +921,14 @@ test('PostgreSQL storage is encrypted and serializes writers across server insta
     }
   });
   assert.equal(first.response.status, 200);
+  const persisted = await admin.query(`SELECT payload FROM "${schema}"."sunwise_workspace_state" WHERE id = 1`);
+  const persistedState = decodeStore(persisted.rows[0].payload, Buffer.from(encryptionKey, 'base64'), { requireEncryption: true });
+  const sessionToken = cookie.slice('sunwise_session='.length);
+  const sessionHash = crypto.createHash('sha256').update(sessionToken).digest('hex');
+  assert.ok(persistedState.sessions.some(session => session.hash === sessionHash && session.expires > Date.now()), 'the saved database row should retain the registered session');
+  assert.equal(persistedState.installers[0].workspace.projects[0].id, 'pg-project', 'the saved database row should retain the workspace update');
   const shared = await api(servers[1], '/api/workspace', { cookie });
-  assert.equal(shared.response.status, 200);
+  assert.equal(shared.response.status, 200, `second app instance should accept the shared session: ${JSON.stringify(shared.data)}`);
   assert.equal(shared.data.version, 2);
 
   const conflicts = await Promise.all([
