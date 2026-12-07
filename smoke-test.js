@@ -35,7 +35,7 @@ test('deployment environment template lists required settings without secrets', 
   const nodeVersion = fs.readFileSync(path.join(root, '.node-version'), 'utf8').trim();
   assert.match(nodeVersion, /^24\.\d+\.\d+$/);
   assert.match(template, new RegExp(`^NODE_VERSION=${nodeVersion.replaceAll('.', '\\.')}$`, 'm'));
-  for (const name of ['NODE_ENV', 'NODE_VERSION', 'PUBLIC_ORIGIN', 'DATABASE_URL', 'DATA_ENCRYPTION_KEY', 'DATABASE_SCHEMA', 'KYC_RETENTION_DAYS', 'TRUST_PROXY']) {
+  for (const name of ['NODE_ENV', 'NODE_VERSION', 'PUBLIC_ORIGIN', 'DATABASE_URL', 'DATA_ENCRYPTION_KEY', 'DATABASE_SCHEMA', 'DATABASE_SSL_MODE', 'KYC_RETENTION_DAYS', 'TRUST_PROXY']) {
     assert.match(template, new RegExp(`^${name}=`, 'm'), `document ${name}`);
   }
   assert.match(template, /^DATABASE_URL=$/m);
@@ -61,6 +61,14 @@ test('production PostgreSQL configuration enforces verified TLS and safe schema 
     schema: 'sunwise_data'
   });
   assert.equal(secure.ssl.rejectUnauthorized, true);
+  const privateRenderTls = databaseConfig('postgresql://db.internal/sunwise?sslmode=require', {
+    production: true,
+    schema: 'public',
+    tlsMode: 'require'
+  });
+  assert.equal(privateRenderTls.ssl.rejectUnauthorized, false, 'explicit require mode retains TLS but accommodates self-signed private endpoints');
+  assert.throws(() => databaseConfig('postgresql://db.example.test/sunwise', { production: true, schema: 'public', tlsMode: 'disable' }), /DATABASE_SSL_MODE/);
+  assert.throws(() => databaseConfig('postgresql://db.example.test/sunwise?sslmode=disable', { production: true, schema: 'public', tlsMode: 'require' }), /must use TLS/);
   assert.equal(secure.connectionTimeoutMillis, 5000);
   assert.equal(secure.statement_timeout, 15000);
   assert.equal(secure.lock_timeout, 10000);

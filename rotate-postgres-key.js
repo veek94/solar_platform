@@ -15,7 +15,8 @@ async function main() {
     ...databaseConfig(process.env.DATABASE_URL, {
       production,
       schema,
-      caFile: process.env.DATABASE_CA_FILE || ''
+      caFile: process.env.DATABASE_CA_FILE || '',
+      tlsMode: process.env.DATABASE_SSL_MODE || 'verify-full'
     }),
     max: 1
   });

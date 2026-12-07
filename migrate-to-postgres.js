@@ -25,7 +25,8 @@ async function main() {
     key,
     production: process.env.NODE_ENV !== 'development' && process.env.NODE_ENV !== 'test',
     schema: process.env.DATABASE_SCHEMA || 'public',
-    caFile: process.env.DATABASE_CA_FILE || ''
+    caFile: process.env.DATABASE_CA_FILE || '',
+    tlsMode: process.env.DATABASE_SSL_MODE || 'verify-full'
   });
   try {
     await backend.seed(store);

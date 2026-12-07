@@ -76,7 +76,8 @@ const postgresStore = storageBackend === 'postgres' ? new PostgresStore({
   key: encryptionKey,
   production,
   schema: databaseSchema,
-  caFile: process.env.DATABASE_CA_FILE || ''
+  caFile: process.env.DATABASE_CA_FILE || '',
+  tlsMode: process.env.DATABASE_SSL_MODE || 'verify-full'
 }) : null;
 const loginFailures = new Map();
 const registrationAttempts = new Map();
@@ -774,6 +775,9 @@ initializeStore().then(async () => {
   });
 }).catch(async error => {
   console.error(`Sunwise startup failed: ${error.message}`);
+  if (error.code === 'DEPTH_ZERO_SELF_SIGNED_CERT' || /self[- ]signed certificate/i.test(error.message || '')) {
+    console.error('PostgreSQL rejected a self-signed TLS certificate. For a trusted Render internal database URL, set DATABASE_SSL_MODE=require; this keeps TLS encryption enabled but skips certificate verification.');
+  }
   if (postgresStore) await postgresStore.close().catch(() => {});
   process.exitCode = 1;
 });

@@ -39,7 +39,7 @@ Local development stores account workspaces in `data/store.json` without encrypt
 
 ## Production deployment
 
-See [DEPLOYMENT.md](DEPLOYMENT.md) for PostgreSQL setup, migration and key-rotation instructions, security protections, and the remaining launch requirements. [.env.example](.env.example) lists the production variables without credentials; it is a reference only because the server does not load dotenv files. Set real values in the hosting provider's secret and configuration panel. The app refuses production startup without an HTTPS public origin, database URL, and data encryption key.
+See [DEPLOYMENT.md](DEPLOYMENT.md) for PostgreSQL setup, migration and key-rotation instructions, security protections, and the remaining launch requirements. For this Render deployment, use the database's Internal Database URL and set `DATABASE_SSL_MODE=require` only if its private endpoint presents a self-signed certificate; TLS stays enabled. [.env.example](.env.example) lists the production variables without credentials; it is a reference only because the server does not load dotenv files. Set real values in the hosting provider's secret and configuration panel. The app refuses production startup without an HTTPS public origin, database URL, and data encryption key.
 
 ## Run
 

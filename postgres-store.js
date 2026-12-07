@@ -12,7 +12,7 @@ function validateStore(data) {
   return data;
 }
 
-function databaseConfig(databaseUrl, { production, schema, caFile }) {
+function databaseConfig(databaseUrl, { production, schema, caFile, tlsMode = 'verify-full' }) {
   // pg-protocol versions currently used by node-postgres are vulnerable to
   // NUL-byte injection in startup parameters. Connection URLs are deployment
   // secrets, but reject encoded and literal NULs before URL parsing can normalize them.
@@ -34,19 +34,22 @@ function databaseConfig(databaseUrl, { production, schema, caFile }) {
     if (url.searchParams.get('sslmode')?.toLowerCase() === 'disable') {
       throw new Error('Production database connections must use TLS.');
     }
+    if (!['verify-full', 'require'].includes(tlsMode)) {
+      throw new Error('DATABASE_SSL_MODE must be verify-full or require in production.');
+    }
     const rootCertPath = url.searchParams.get('sslrootcert') || caFile;
     const certificatePath = url.searchParams.get('sslcert');
     const privateKeyPath = url.searchParams.get('sslkey');
     if ((certificatePath && !privateKeyPath) || (!certificatePath && privateKeyPath)) {
       throw new Error('Provide both sslcert and sslkey for client-certificate authentication.');
     }
-    ssl = { rejectUnauthorized: true };
+    ssl = { rejectUnauthorized: tlsMode === 'verify-full' };
     if (rootCertPath) ssl.ca = fs.readFileSync(path.resolve(rootCertPath), 'utf8');
     if (certificatePath) ssl.cert = fs.readFileSync(path.resolve(certificatePath), 'utf8');
     if (privateKeyPath) ssl.key = fs.readFileSync(path.resolve(privateKeyPath), 'utf8');
 
     // node-postgres lets SSL query parameters replace the explicit TLS settings.
-    // Read them above, then remove them so certificate validation stays enabled.
+    // Read them above, then remove them so only our explicit TLS policy applies.
     for (const parameter of ['sslmode', 'sslrootcert', 'sslcert', 'sslkey']) url.searchParams.delete(parameter);
   }
 
@@ -65,13 +68,13 @@ function databaseConfig(databaseUrl, { production, schema, caFile }) {
 }
 
 class PostgresStore {
-  constructor({ databaseUrl, key, production = false, schema = 'public', caFile = '' }) {
+  constructor({ databaseUrl, key, production = false, schema = 'public', caFile = '', tlsMode = 'verify-full' }) {
     if (!databaseUrl) throw new Error('DATABASE_URL is required for PostgreSQL storage.');
     if (!key) throw new Error('DATA_ENCRYPTION_KEY is required for PostgreSQL storage.');
     this.key = key;
     this.schema = schema;
     this.table = `"${schema}"."${tableName}"`;
-    this.pool = new Pool(databaseConfig(databaseUrl, { production, schema, caFile }));
+    this.pool = new Pool(databaseConfig(databaseUrl, { production, schema, caFile, tlsMode }));
     this.pool.on('error', () => console.error('Unexpected idle PostgreSQL connection error.'));
   }
 
