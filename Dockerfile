@@ -10,7 +10,7 @@ WORKDIR /app
 COPY package.json package-lock.json ./
 RUN npm ci --omit=dev
 
-COPY --chown=node:node server.js postgres-store.js store-crypto.js encrypt-store.js restore-store.js migrate-to-postgres.js rotate-postgres-key.js index.html landing.html landing.js styles.css startup.js dashboard-greeting.js app.js manifest.webmanifest sunwise-icon.svg service-worker.js robots.txt ./
+COPY --chown=node:node server.js postgres-store.js store-crypto.js encrypt-store.js restore-store.js migrate-to-postgres.js rotate-postgres-key.js index.html landing.html landing.js styles.css startup.js dashboard-greeting.js app.js catalog-restore.js manifest.webmanifest sunwise-icon.svg service-worker.js robots.txt ./
 RUN mkdir -p /app/data && chown node:node /app/data
 
 USER node

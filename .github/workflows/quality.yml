@@ -16,6 +16,7 @@ jobs:
     runs-on: ubuntu-latest
     env:
       TEST_POSTGRES_URL: postgresql://postgres:postgres@localhost:5432/sunwise_test
+      REQUIRE_TEST_POSTGRES: 'true'
     services:
       postgres:
         image: postgres:18-alpine

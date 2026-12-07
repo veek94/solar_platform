@@ -28,6 +28,7 @@ Use [.env.example](.env.example) as a variable checklist, then set values in the
 - `DATABASE_URL` with a PostgreSQL connection URL
 - `DATA_ENCRYPTION_KEY` containing base64 encoding of exactly 32 cryptographically random bytes
 - `KYC_RETENTION_DAYS` set to a privacy-policy-approved integer from 1 to 36500 before production accepts government-ID submissions; database backups or the file backend's dated snapshots may retain encrypted copies until their own expiry
+- `SMTP_HOST`, `SMTP_PORT`, `SMTP_SECURE`, `SMTP_USER`, `SMTP_PASS`, and `SMTP_FROM` to enable password recovery emails. Use port 587 with `SMTP_SECURE=false` for STARTTLS, or port 465 with `SMTP_SECURE=true`. Set a valid sender address in `SMTP_FROM`, configure credentials as secrets, and verify delivery before relying on recovery.
 - `DATABASE_SCHEMA` if the database should use a schema other than `public` (optional)
 - `DATABASE_CA_FILE` if the provider requires a custom server CA certificate (optional)
 - `DATABASE_SSL_MODE=verify-full` by default; set to `require` only for a trusted private database endpoint whose TLS certificate is self-signed and cannot be supplied through `DATABASE_CA_FILE`. `require` keeps TLS encryption but does not authenticate the server certificate.
@@ -54,6 +55,10 @@ npm run migrate-to-postgres -- .\data\store.json
 ```
 
 The command accepts a development JSON store or an existing encrypted JSON store, writes an encrypted copy to an empty PostgreSQL store, and leaves the source untouched. It refuses to overwrite a database that already has application state. Do not start the application against the destination until the migration finishes: a first startup initializes an empty state row if one is missing.
+
+### Restore only the catalog from a local backup
+
+If the production account is already in use but its equipment catalog is missing, sign in to that same installer account and open **My equipment → Restore catalog**. Choose the local `data/store.json` backup. The restore matches the installer by email, validates the catalog fields, adds missing item IDs, and preserves the current catalog, projects, invoices, and customer records. Repeated restores skip matching IDs. Take a provider backup first; do not replace the production database with the local store just to recover catalog entries.
 
 ### Rotate the PostgreSQL encryption key
 
@@ -95,7 +100,17 @@ docker build -t sunwise .
 
 The image installs only locked production dependencies. For PostgreSQL, configure the environment variables above in the hosting provider and do not mount a local data volume. For file storage, mount a persistent writable volume at `/app/data` and set `STORAGE_BACKEND=file`.
 
-The GitHub Actions workflow runs on pushes, pull requests, and weekly; it can also be started manually. It runs `npm ci`, `npm audit`, and the smoke suite on Node 24 and 26, and builds the container. The test job starts PostgreSQL 18 and exercises encrypted migration, shared reads, and competing updates through two app instances. Local runs without `TEST_POSTGRES_URL` skip that database integration test:
+The GitHub Actions workflow runs on pushes, pull requests, and weekly; it can also be started manually. It runs `npm ci`, `npm audit`, and the smoke suite on Node 24 and 26, and builds the container. The test job starts PostgreSQL 18 and exercises encrypted migration, shared reads, and competing updates through two app instances; a CI-only required flag makes the job fail rather than silently skip if its database URL is missing.
+
+Local runs without `TEST_POSTGRES_URL` skip that database integration test. To run it locally, start an isolated PostgreSQL 18 test database, then use PowerShell:
+
+```powershell
+$env:TEST_POSTGRES_URL = 'postgresql://postgres:your_password@localhost:5432/sunwise_test'
+npm test
+Remove-Item Env:\TEST_POSTGRES_URL
+```
+
+The integration test creates and drops uniquely named test schemas, so the database role must be allowed to create schemas. Use a disposable test database, never the production database URL.
 
 ```powershell
 npm test
@@ -106,7 +121,7 @@ The suite does not replace browser-based interaction testing or a security revie
 ## Included protections
 
 - Passwords use salted asynchronous scrypt hashes; session cookies are HttpOnly, SameSite Strict, and Secure in production. Active sessions are capped at 20 per installer, with older sessions revoked first.
-- Signed-in installers can change their password after re-authenticating with the current password; the server revokes the account's other active sessions. Email-based password recovery is not configured.
+- Signed-in installers can change their password after re-authenticating with the current password; the server revokes the account's other active sessions. One-time email password recovery is implemented with expiring, hashed tokens and generic responses; it returns unavailable until SMTP is configured and delivery is verified.
 - Installer account settings include business profile fields and a government-ID submission form. Files accept PDF/JPEG/PNG up to 4 MB each, are separately AES-256-GCM encrypted before persistence, and are not returned by customer or profile APIs. Production uploads require both `DATA_ENCRYPTION_KEY` and `KYC_RETENTION_DAYS`; the expiry date is shown to installers, and expired submissions are removed from active workspace data on startup, during saves, and by a daily cleanup. Installers can remove submissions sooner; database backups or the file backend's dated snapshots may retain encrypted copies until their configured expiry.
 - Server-backed workspace data is not cached in browser local storage; the UI warns before leaving with unsynced edits.
 - Production state-changing API requests require a same-origin `Origin` header.
@@ -121,4 +136,4 @@ The suite does not replace browser-based interaction testing or a security revie
 
 ## Still required before public launch
 
-Provision the production database and hosting, configure the real HTTPS domain and secrets, enable monitored provider backups, and complete a restore drill. Before collecting real identity documents, publish a privacy notice that matches `KYC_RETENTION_DAYS` and the backup or snapshot expiry, restrict and define the human verification process, and confirm deletion and backup-expiry procedures. The app currently records submissions as pending; it does not include a reviewer/admin queue or automated identity checks. Add managed account recovery and an operational process for support, incident response, and data deletion. Customer reminders are not delivered by email or WhatsApp, online payment processing is not included, and bank transfers are confirmed manually by installers. Run visual browser checks for the installer and customer workflows and commission a security review before onboarding real users.
+Provision the production database and hosting, configure the real HTTPS domain and secrets, enable monitored provider backups, and complete a restore drill. Configure and test SMTP password recovery before launch. Before collecting real identity documents, publish a privacy notice that matches `KYC_RETENTION_DAYS` and the backup or snapshot expiry, restrict and define the human verification process, and confirm deletion and backup-expiry procedures. The app currently records submissions as pending; it does not include a reviewer/admin queue or automated identity checks. Define and secure the KYC review, support, incident response, and data deletion processes. Customer reminders are not delivered by email or WhatsApp, online payment processing is not included, and bank transfers are confirmed manually by installers. Run visual browser checks for the installer and customer workflows and commission a security review before onboarding real users.

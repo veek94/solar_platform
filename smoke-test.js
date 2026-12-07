@@ -21,7 +21,7 @@ const root = __dirname;
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 
 test('all shipped JavaScript files parse before deployment', () => {
-  for (const file of ['server.js', 'postgres-store.js', 'migrate-to-postgres.js', 'rotate-postgres-key.js', 'store-crypto.js', 'app.js', 'landing.js', 'startup.js', 'dashboard-greeting.js', 'service-worker.js']) {
+  for (const file of ['server.js', 'postgres-store.js', 'migrate-to-postgres.js', 'rotate-postgres-key.js', 'store-crypto.js', 'app.js', 'catalog-restore.js', 'landing.js', 'startup.js', 'dashboard-greeting.js', 'service-worker.js']) {
     assert.doesNotThrow(() => new vm.Script(fs.readFileSync(path.join(root, file), 'utf8'), { filename: file }), file);
   }
   const server = fs.readFileSync(path.join(root, 'server.js'), 'utf8');
@@ -51,6 +51,7 @@ test('quality workflow runs scheduled and manual security and integration checks
   assert.match(workflow, /- run: npm audit/);
   assert.match(workflow, /node-version: \[24, 26\]/);
   assert.match(workflow, /image: postgres:18-alpine/);
+  assert.match(workflow, /REQUIRE_TEST_POSTGRES:\s*'true'/, 'CI must fail if the PostgreSQL test is skipped');
 });
 
 test('production PostgreSQL configuration enforces verified TLS and safe schema names', () => {
@@ -192,6 +193,38 @@ test('equipment catalog keeps installation add-ons inside the main equipment flo
   assert.match(source, /id="open-equipment-form"/);
 });
 
+test('catalog backup restore validates entries and merges without replacing live items', () => {
+  const source = fs.readFileSync(path.join(root, 'catalog-restore.js'), 'utf8');
+  const start = source.indexOf('function normalizeCatalogRestoreItems');
+  const end = source.indexOf('function openCatalogRestoreModal', start);
+  assert.ok(start >= 0 && end > start, 'catalog restore helpers must exist');
+  let generatedId = 0;
+  const helpers = new Function('crypto', `${source.slice(start, end)}\nreturn { normalizeCatalogRestoreItems, mergeCatalogRestoreItems };`)({ randomUUID: () => `restored-${++generatedId}` });
+  const sourceItem = {
+    id: 'cable-6mm', category: 'Cable', brand: '', name: 'DC cable', spec: 'Copper', dimension: '6 mm',
+    capacity: 6, unit: 'mm²', cost: 120000, price: 150000, warrantyYears: 0, stock: 'In stock', privateNote: 'discard me'
+  };
+  const [clean] = helpers.normalizeCatalogRestoreItems([sourceItem]);
+  assert.equal(clean.id, 'cable-6mm');
+  assert.equal(clean.dimension, '6 mm');
+  assert.equal(clean.warrantyYears, 0);
+  assert.equal(Object.hasOwn(clean, 'privateNote'), false, 'unknown backup fields must not be copied');
+  assert.throws(() => helpers.normalizeCatalogRestoreItems([{ ...sourceItem, price: -1 }]), /invalid selling price/);
+  const existing = [{ id: 'existing', name: 'Keep this item' }];
+  const merged = helpers.mergeCatalogRestoreItems(existing, [clean]);
+  assert.equal(merged.imported, 1);
+  assert.deepEqual(existing, [{ id: 'existing', name: 'Keep this item' }], 'do not mutate the current catalog');
+  const repeated = helpers.mergeCatalogRestoreItems(merged.catalog, [clean]);
+  assert.equal(repeated.imported, 0);
+  assert.equal(repeated.skipped, 1, 'restoring the same backup twice should not duplicate matching IDs');
+  assert.deepEqual(merged.catalog.map(item => item.id), ['existing', 'cable-6mm']);
+  const collision = helpers.mergeCatalogRestoreItems([{ ...clean, name: 'Different live product' }], [clean]);
+  assert.equal(collision.imported, 1);
+  assert.equal(collision.catalog[1].id, 'restored-1', 'conflicting IDs receive a fresh ID');
+  assert.match(source, /backup account email must match the signed-in installer/);
+  assert.match(source, /Projects, invoices, and customer data are ignored/);
+});
+
 test('every rendered data-action control has a delegated action route', () => {
   const source = fs.readFileSync(path.join(root, 'app.js'), 'utf8');
   const rendered = new Set([...source.matchAll(/data-action\\?=["']([a-z0-9-]+)\\?["']/g)].map(match => match[1]));
@@ -241,7 +274,7 @@ test('interface motion is brief and respects reduced-motion preferences', () => 
   assert.match(styles, /sunwise-arrive/);
   assert.match(styles, /sunwise-sheen/);
   assert.match(styles, /sunwise-progress/);
-  assert.match(worker, /sunwise-shell-v79/);
+  assert.match(worker, /sunwise-shell-v80/);
 });
 
 test('invoice identifiers use secure randomness and avoid existing invoice IDs', () => {
@@ -806,7 +839,10 @@ test('production requires the encryption key and rejects an incorrect one', () =
 
 test('PostgreSQL storage is encrypted and serializes writers across server instances', async t => {
   const databaseUrl = process.env.TEST_POSTGRES_URL;
-  if (!databaseUrl) return t.skip('Set TEST_POSTGRES_URL to run PostgreSQL integration checks.');
+  if (!databaseUrl) {
+    assert.notEqual(process.env.REQUIRE_TEST_POSTGRES, 'true', 'CI requires TEST_POSTGRES_URL so PostgreSQL integration cannot silently skip.');
+    return t.skip('Set TEST_POSTGRES_URL to run PostgreSQL integration checks.');
+  }
 
   const { Pool } = require('pg');
   const admin = new Pool({ connectionString: databaseUrl });
@@ -925,7 +961,7 @@ test('installer, customer, invoice, security, and production smoke flows', async
   const unsupportedStaticMethod = await fetch(`${dev.base}/styles.css`, { method: 'POST' });
   assert.equal(unsupportedStaticMethod.status, 405);
   assert.match(unsupportedStaticMethod.headers.get('allow'), /GET, HEAD/);
-  for (const path of ['/workspace', '/index.html', '/landing.html', '/landing.js', '/styles.css', '/app.js', '/startup.js', '/dashboard-greeting.js', '/manifest.webmanifest', '/sunwise-icon.svg', '/service-worker.js', '/robots.txt']) {
+  for (const path of ['/workspace', '/index.html', '/landing.html', '/landing.js', '/styles.css', '/app.js', '/startup.js', '/dashboard-greeting.js', '/catalog-restore.js', '/manifest.webmanifest', '/sunwise-icon.svg', '/service-worker.js', '/robots.txt']) {
     assert.equal((await fetch(`${dev.base}${path}`)).status, 200, `Linked app resource ${path} must resolve`);
   }
   const health = await fetch(`${dev.base}/healthz`);
