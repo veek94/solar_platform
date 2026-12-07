@@ -919,7 +919,17 @@ test('PostgreSQL storage is encrypted and serializes writers across server insta
   const sessionHash = crypto.createHash('sha256').update(sessionToken).digest('hex');
   const registeredRow = await admin.query(`SELECT payload FROM "${schema}"."sunwise_workspace_state" WHERE id = 1`);
   const registeredState = decodeStore(registeredRow.rows[0].payload, Buffer.from(encryptionKey, 'base64'), { requireEncryption: true });
-  assert.ok(registeredState.sessions.some(session => session.hash === sessionHash), `registration should persist the session (installers=${registeredState.installers.length}, sessions=${registeredState.sessions.length}, cookieName=${cookie.split('=')[0]}, tokenLength=${sessionToken.length}, startup=${servers[0].output()})`);
+  const tableSchemas = await admin.query("SELECT table_schema FROM information_schema.tables WHERE table_name = 'sunwise_workspace_state'");
+  const stateSummary = [];
+  for (const { table_schema: candidateSchema } of tableSchemas.rows) {
+    const quotedSchema = `"${candidateSchema.replaceAll('"', '""')}"`;
+    const candidate = await admin.query(`SELECT payload FROM ${quotedSchema}."sunwise_workspace_state" WHERE id = 1`);
+    if (candidate.rows.length) {
+      const candidateState = decodeStore(candidate.rows[0].payload, Buffer.from(encryptionKey, 'base64'), { requireEncryption: true });
+      stateSummary.push(`${candidateSchema}:${candidateState.installers.length}/${candidateState.sessions.length}`);
+    }
+  }
+  assert.ok(registeredState.sessions.some(session => session.hash === sessionHash), `registration should persist the session (requestedSchema=${schema}, schemas=${stateSummary.join(',')}, cookieName=${cookie.split('=')[0]}, tokenLength=${sessionToken.length}, startup=${servers[0].output()})`);
   const first = await api(servers[0], '/api/workspace', {
     method: 'PUT', cookie,
     body: {
