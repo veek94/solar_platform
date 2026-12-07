@@ -253,6 +253,26 @@ test('all landing-page section links resolve to a page anchor', () => {
   for (const fragment of fragments) assert.ok(ids.has(fragment), `Landing page link #${fragment} has no target`);
 });
 
+test('installer quote previews point to the implemented secure customer-link flow', () => {
+  const app = fs.readFileSync(path.join(root, 'app.js'), 'utf8');
+  assert.equal((app.match(/Installer preview only\. Create a private link from Project overview to let your customer review and respond securely\./g) || []).length, 2);
+  assert.doesNotMatch(app, /A real share link needs a secure backend/);
+  assert.match(app, /data-action="create-customer-link"/);
+});
+
+test('customer transfer notices use one form submission path', () => {
+  const app = fs.readFileSync(path.join(root, 'app.js'), 'utf8');
+  assert.match(app, /form\.matches\('\.customer-response-box\[data-invoice-id\]'\)[\s\S]{0,300}customerPortalAction\('payment-notices'/);
+  assert.doesNotMatch(app, /data-customer-action="payment-notice"/);
+});
+
+test('installer payment confirmation button records without a native page reload', () => {
+  const app = fs.readFileSync(path.join(root, 'app.js'), 'utf8');
+  assert.match(app, /type="button" data-action="confirm-payment">Confirm payment received/);
+  assert.match(app, /if\(a==='confirm-payment'\)\{const form=document\.querySelector\('#payment-form'\);if\(form&&form\.reportValidity\(\)\)recordPayment\(form\)\}/);
+  assert.match(app, /if\(e\.target\.id==='payment-form'\)\{e\.preventDefault\(\);recordPayment\(e\.target\)\}/);
+});
+
 test('interface motion is brief and respects reduced-motion preferences', () => {
   const styles = fs.readFileSync(path.join(root, 'styles.css'), 'utf8');
   const landing = fs.readFileSync(path.join(root, 'landing.html'), 'utf8');
