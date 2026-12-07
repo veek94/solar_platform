@@ -189,8 +189,19 @@ test('sizing formula uses each appliance standby duration and adjustable assumpt
 test('equipment catalog keeps installation add-ons inside the main equipment flow', () => {
   const source = fs.readFileSync(path.join(root, 'app.js'), 'utf8');
   assert.equal((source.match(/function catalogView\(/g) || []).length, 1, 'avoid stale duplicate catalog renderers');
-  assert.doesNotMatch(source, /catalog-quick-add|add-catalog-category/, 'BoS, logistics, and workmanship are added through the catalog form');
+  assert.doesNotMatch(source, /catalog-quick-add/, 'BoS, logistics, and workmanship are added through the catalog form');
+  assert.match(source, /custom-category-form/, 'installers can add a category without creating a catalog item');
+  assert.match(source, /customCategories:normalizeCustomCategories\(source\.customCategories\)/, 'custom categories are persisted with workspace data');
+  assert.match(source, /\[\.\.\.equipmentCategories,\.\.\.normalizeCustomCategories\(db\.customCategories\)\]/, 'built-in categories appear for every account and custom categories are added per account');
   assert.match(source, /id="open-equipment-form"/);
+});
+
+test('custom equipment categories normalize names and exclude built-in duplicates', () => {
+  const source = fs.readFileSync(path.join(root, 'app.js'), 'utf8');
+  const declaration = source.split('\n').find(line => line.startsWith('function normalizeCustomCategories('));
+  assert.ok(declaration, 'custom category normalization exists');
+  const normalize = new Function(`${declaration}\nreturn normalizeCustomCategories;`)();
+  assert.deepEqual(normalize([' Monitoring ', 'monitoring', 'Cable', '<bad>', 'x'.repeat(51), 'Safety  devices']), ['Monitoring', 'Safety devices']);
 });
 
 test('catalog backup restore validates entries and merges without replacing live items', () => {
@@ -458,13 +469,15 @@ test('dashboard greeting uses the installer name and local time', () => {
 test('device workspace restoration tolerates incomplete cached data', () => {
   const source = fs.readFileSync(path.join(root, 'app.js'), 'utf8');
   const normalizeDeclaration = source.split('\n').find(line => line.startsWith('function normalizeWorkspaceState('));
+  const customCategoryDeclaration = source.split('\n').find(line => line.startsWith('function normalizeCustomCategories('));
   const declaration = source.split('\n').find(line => line.startsWith('function loadState('));
-  assert.ok(normalizeDeclaration && declaration, 'find the workspace normalizer and local loader');
-  const normalize = new Function(`${normalizeDeclaration}\nreturn normalizeWorkspaceState;`)();
-  const restore = new Function('localStorage', 'STORE_KEY', 'starterState', 'normalizeWorkspaceState', `${declaration}\nreturn loadState;`);
+  assert.ok(normalizeDeclaration && customCategoryDeclaration && declaration, 'find workspace and category normalizers and local loader');
+  const normalizeCustomCategories = new Function(`${customCategoryDeclaration}\nreturn normalizeCustomCategories;`)();
+  const normalize = new Function('normalizeCustomCategories', `${normalizeDeclaration}\nreturn normalizeWorkspaceState;`)(normalizeCustomCategories);
+  const restore = new Function('localStorage', 'STORE_KEY', 'starterState', 'normalizeWorkspaceState', 'normalizeCustomCategories', `${declaration}\nreturn loadState;`);
   const state = value => restore({ getItem: () => JSON.stringify(value) }, 'test-store', {
     projects: [], catalog: [{ id: 'starter-item' }], invoices: [{ id: 'starter-invoice' }]
-  }, normalize)();
+  }, normalize, normalizeCustomCategories)();
   const incomplete = state({ projects: [{ id: 'old-project', name: 'Older project', design: { energy: 1 } }] });
   assert.deepEqual(incomplete.catalog, []);
   assert.deepEqual(incomplete.invoices, []);
@@ -474,8 +487,8 @@ test('device workspace restoration tolerates incomplete cached data', () => {
 
   const invalidStorage = restore({ getItem: () => '{broken json' }, 'test-store', {
     projects: [], catalog: [], invoices: []
-  }, normalize)();
-  assert.deepEqual(invalidStorage, { projects: [], catalog: [], invoices: [] });
+  }, normalize, normalizeCustomCategories)();
+  assert.deepEqual(invalidStorage, { projects: [], catalog: [], invoices: [], customCategories: [] });
 
   const serverWorkspace = normalize({ projects: [null, { id: 'legacy-project', design: null }], catalog: 'invalid', invoices: null });
   assert.equal(serverWorkspace.projects.length, 1);
@@ -1035,6 +1048,9 @@ test('installer, customer, invoice, security, and production smoke flows', async
   const cookie = result.response.headers.get('set-cookie').split(';')[0];
   assert.match(cookie, /^sunwise_session=/);
   assert.ok(fs.readdirSync(path.join(dev.temporaryRoot, 'data')).some(file => /^store\.json\.\d{4}-\d{2}-\d{2}\.bak$/.test(file)));
+  const newWorkspace = await api(dev, '/api/workspace', { cookie });
+  assert.equal(newWorkspace.response.status, 200);
+  assert.deepEqual(newWorkspace.data.workspace.customCategories, [], 'new accounts start with built-in categories available and no user-added categories');
 
   for (let attempt = 0; attempt < 7; attempt++) {
     result = await api(dev, '/api/register', { method: 'POST', body: { name: 'x' }, headers: { 'X-Forwarded-For': `203.0.113.${attempt + 1}` } });
@@ -1051,12 +1067,15 @@ test('installer, customer, invoice, security, and production smoke flows', async
       workspace: {
         projects: [{ id: 'project-1', name: 'Smoke Solar', customer: 'Test Customer', city: 'Lagos', status: 'Quote ready', items: [{ catalogId: 'battery-1', label: 'Example Battery', qty: 1, price: 1000, cost: 700 }], appliances: [], design: { battery: 5 } }],
         catalog: [{ id: 'battery-1', category: 'Battery', brand: 'Example', name: 'Battery', price: 1000, cost: 700, warrantyYears: 8 }],
-        invoices: [{ id: 'invoice-1', projectId: 'project-1', stage: 'Deposit', amount: 1000, paid: 0, due: '2026-12-15', status: 'Unpaid', items: [{ catalogId: 'battery-1', label: 'Example Battery', qty: 1, price: 1000, cost: 700 }] }]
+        invoices: [{ id: 'invoice-1', projectId: 'project-1', stage: 'Deposit', amount: 1000, paid: 0, due: '2026-12-15', status: 'Unpaid', items: [{ catalogId: 'battery-1', label: 'Example Battery', qty: 1, price: 1000, cost: 700 }] }],
+        customCategories: ['Monitoring']
       }
     }
   });
   assert.equal(result.response.status, 200);
   assert.equal(result.data.version, 2);
+  const savedWorkspace = await api(dev, '/api/workspace', { cookie });
+  assert.deepEqual(savedWorkspace.data.workspace.customCategories, ['Monitoring'], 'custom category names sync and persist in the account workspace');
 
   const conflict = await api(dev, '/api/workspace', {
     method: 'PUT', cookie,

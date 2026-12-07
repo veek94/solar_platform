@@ -256,6 +256,7 @@ async function requestJson(req, maxBytes = 2_000_000) {
 function safeWorkspace(value) {
   return value && typeof value === 'object' && !Array.isArray(value)
     && Array.isArray(value.projects) && Array.isArray(value.catalog) && Array.isArray(value.invoices)
+    && (value.customCategories === undefined || (Array.isArray(value.customCategories) && value.customCategories.length <= 50 && value.customCategories.every(category => typeof category === 'string' && category.trim().length >= 2 && category.trim().length <= 50 && !/[<>\u0000-\u001f]/.test(category))))
     && Buffer.byteLength(JSON.stringify(value)) <= 1_500_000;
 }
 async function installerFor(req) {
@@ -372,7 +373,7 @@ async function handleApi(req, res) {
       const passwordHash = (await scrypt(password, salt, 64)).toString('hex');
       const result = await updateStore(data => {
         if (data.installers.some(x => x.email === email)) return { error: 'An account with this email already exists.' };
-        const installer = { id: crypto.randomUUID(), name, email, salt, passwordHash, businessProfile: {}, version: 1, workspace: { projects: [], catalog: [], invoices: [] }, createdAt: new Date().toISOString() };
+        const installer = { id: crypto.randomUUID(), name, email, salt, passwordHash, businessProfile: {}, version: 1, workspace: { projects: [], catalog: [], invoices: [], customCategories: [] }, createdAt: new Date().toISOString() };
         const pair = tokenPair(installer.id);
         data.installers.push(installer);
         addSession(data, pair.session);
@@ -644,7 +645,7 @@ async function handleApi(req, res) {
       const result = await updateStore(data => {
         const target = data.installers.find(x => x.id === installer.id);
         if (!target || target.version !== Number(body.baseVersion)) return { conflict: true, version: target?.version };
-        target.workspace = body.workspace;
+        target.workspace = { ...body.workspace, customCategories: Array.isArray(body.workspace.customCategories) ? [...new Set(body.workspace.customCategories.map(category => category.trim().replace(/\s+/g, ' ')).filter(category => category.length >= 2 && category.length <= 50))] : [] };
         target.version++;
         return { version: target.version };
       });
