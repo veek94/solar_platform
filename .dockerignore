@@ -1,0 +1,11 @@
+.git
+.codex
+.agents
+data
+*.bak
+*.tmp
+node_modules
+npm-debug.log
+.smoke-data
+.workflow-data
+.production-smoke-data

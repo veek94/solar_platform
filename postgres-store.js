@@ -1,0 +1,153 @@
+const fs = require('node:fs');
+const path = require('node:path');
+const { Pool } = require('pg');
+const { encodeStore, decodeStore } = require('./store-crypto');
+
+const tableName = 'sunwise_workspace_state';
+
+function validateStore(data) {
+  if (!data || !Array.isArray(data.installers) || !Array.isArray(data.sessions)) {
+    throw new Error('Workspace data has an invalid structure.');
+  }
+  return data;
+}
+
+function databaseConfig(databaseUrl, { production, schema, caFile }) {
+  // pg-protocol versions currently used by node-postgres are vulnerable to
+  // NUL-byte injection in startup parameters. Connection URLs are deployment
+  // secrets, but reject encoded and literal NULs before URL parsing can normalize them.
+  if (typeof databaseUrl !== 'string' || /(?:\u0000|%00)/i.test(databaseUrl)) {
+    throw new Error('DATABASE_URL must not contain NUL bytes.');
+  }
+  let url;
+  try { url = new URL(databaseUrl); }
+  catch { throw new Error('DATABASE_URL must be a valid PostgreSQL connection URL.'); }
+  if (!['postgres:', 'postgresql:'].includes(url.protocol)) {
+    throw new Error('DATABASE_URL must use the postgres:// or postgresql:// scheme.');
+  }
+  if (!/^[A-Za-z_][A-Za-z0-9_]{0,62}$/.test(schema)) {
+    throw new Error('DATABASE_SCHEMA must be a valid PostgreSQL schema name.');
+  }
+
+  let ssl;
+  if (production) {
+    if (url.searchParams.get('sslmode')?.toLowerCase() === 'disable') {
+      throw new Error('Production database connections must use TLS.');
+    }
+    const rootCertPath = url.searchParams.get('sslrootcert') || caFile;
+    const certificatePath = url.searchParams.get('sslcert');
+    const privateKeyPath = url.searchParams.get('sslkey');
+    if ((certificatePath && !privateKeyPath) || (!certificatePath && privateKeyPath)) {
+      throw new Error('Provide both sslcert and sslkey for client-certificate authentication.');
+    }
+    ssl = { rejectUnauthorized: true };
+    if (rootCertPath) ssl.ca = fs.readFileSync(path.resolve(rootCertPath), 'utf8');
+    if (certificatePath) ssl.cert = fs.readFileSync(path.resolve(certificatePath), 'utf8');
+    if (privateKeyPath) ssl.key = fs.readFileSync(path.resolve(privateKeyPath), 'utf8');
+
+    // node-postgres lets SSL query parameters replace the explicit TLS settings.
+    // Read them above, then remove them so certificate validation stays enabled.
+    for (const parameter of ['sslmode', 'sslrootcert', 'sslcert', 'sslkey']) url.searchParams.delete(parameter);
+  }
+
+  return {
+    connectionString: url.toString(),
+    ...(ssl ? { ssl } : {}),
+    max: 10,
+    connectionTimeoutMillis: 5000,
+    idleTimeoutMillis: 30000,
+    statement_timeout: 15000,
+    lock_timeout: 10000,
+    idle_in_transaction_session_timeout: 20000,
+    query_timeout: 20000,
+    allowExitOnIdle: false
+  };
+}
+
+class PostgresStore {
+  constructor({ databaseUrl, key, production = false, schema = 'public', caFile = '' }) {
+    if (!databaseUrl) throw new Error('DATABASE_URL is required for PostgreSQL storage.');
+    if (!key) throw new Error('DATA_ENCRYPTION_KEY is required for PostgreSQL storage.');
+    this.key = key;
+    this.schema = schema;
+    this.table = `"${schema}"."${tableName}"`;
+    this.pool = new Pool(databaseConfig(databaseUrl, { production, schema, caFile }));
+    this.pool.on('error', () => console.error('Unexpected idle PostgreSQL connection error.'));
+  }
+
+  async ensureTable() {
+    await this.pool.query(`CREATE SCHEMA IF NOT EXISTS "${this.schema}"`);
+    await this.pool.query(`
+      CREATE TABLE IF NOT EXISTS ${this.table} (
+        id SMALLINT PRIMARY KEY CHECK (id = 1),
+        payload TEXT NOT NULL,
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      )
+    `);
+  }
+
+  async initialize() {
+    await this.ensureTable();
+    await this.pool.query(
+      `INSERT INTO ${this.table} (id, payload) VALUES (1, $1) ON CONFLICT (id) DO NOTHING`,
+      [encodeStore({ installers: [], sessions: [] }, this.key).toString('utf8')]
+    );
+    await this.read();
+  }
+
+  async read() {
+    const result = await this.pool.query(`SELECT payload FROM ${this.table} WHERE id = 1`);
+    if (!result.rows.length) throw new Error('PostgreSQL workspace state is missing; migrate or initialize the database.');
+    let data;
+    try { data = decodeStore(result.rows[0].payload, this.key, { requireEncryption: true }); }
+    catch (error) { throw new Error(`Could not read encrypted PostgreSQL workspace data: ${error.message}`); }
+    return validateStore(data);
+  }
+
+  async update(update) {
+    const client = await this.pool.connect();
+    try {
+      await client.query('BEGIN');
+      const current = await client.query(`SELECT payload FROM ${this.table} WHERE id = 1 FOR UPDATE`);
+      if (!current.rows.length) throw new Error('PostgreSQL workspace state is missing.');
+      const data = validateStore(decodeStore(current.rows[0].payload, this.key, { requireEncryption: true }));
+      const result = update(data);
+      validateStore(data);
+      await client.query(
+        `UPDATE ${this.table} SET payload = $1, updated_at = NOW() WHERE id = 1`,
+        [encodeStore(data, this.key).toString('utf8')]
+      );
+      await client.query('COMMIT');
+      return result;
+    } catch (error) {
+      try { await client.query('ROLLBACK'); } catch {}
+      throw error;
+    } finally {
+      client.release();
+    }
+  }
+
+  async seed(data) {
+    validateStore(data);
+    await this.ensureTable();
+    const client = await this.pool.connect();
+    try {
+      await client.query('BEGIN');
+      const inserted = await client.query(
+        `INSERT INTO ${this.table} (id, payload) VALUES (1, $1) ON CONFLICT (id) DO NOTHING`,
+        [encodeStore(data, this.key).toString('utf8')]
+      );
+      if (inserted.rowCount !== 1) throw new Error('Database already contains workspace data; refusing to overwrite it.');
+      await client.query('COMMIT');
+    } catch (error) {
+      try { await client.query('ROLLBACK'); } catch {}
+      throw error;
+    } finally {
+      client.release();
+    }
+  }
+
+  close() { return this.pool.end(); }
+}
+
+module.exports = { PostgresStore, validateStore, databaseConfig };

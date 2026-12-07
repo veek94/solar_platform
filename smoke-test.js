@@ -1,0 +1,1107 @@
+const assert = require('node:assert/strict');
+const { once } = require('node:events');
+const { execFileSync } = require('node:child_process');
+const crypto = require('node:crypto');
+const fs = require('node:fs');
+const http = require('node:http');
+const net = require('node:net');
+const os = require('node:os');
+const path = require('node:path');
+const { spawn, spawnSync } = require('node:child_process');
+const vm = require('node:vm');
+const zlib = require('node:zlib');
+const { promisify } = require('node:util');
+const { test } = require('node:test');
+const { decodeStore, encodeStore } = require('./store-crypto');
+const { databaseConfig } = require('./postgres-store');
+const dashboardGreeting = require('./dashboard-greeting');
+
+const gunzip = promisify(zlib.gunzip);
+const root = __dirname;
+const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+
+test('all shipped JavaScript files parse before deployment', () => {
+  for (const file of ['server.js', 'postgres-store.js', 'migrate-to-postgres.js', 'rotate-postgres-key.js', 'store-crypto.js', 'app.js', 'landing.js', 'startup.js', 'dashboard-greeting.js', 'service-worker.js']) {
+    assert.doesNotThrow(() => new vm.Script(fs.readFileSync(path.join(root, file), 'utf8'), { filename: file }), file);
+  }
+  const server = fs.readFileSync(path.join(root, 'server.js'), 'utf8');
+  assert.doesNotMatch(server, /scryptSync/, 'password derivation must not block the request event loop');
+  assert.match(server, /await scrypt\(/, 'account creation and sign-in must use asynchronous password derivation');
+});
+
+test('deployment environment template lists required settings without secrets', () => {
+  const template = fs.readFileSync(path.join(root, '.env.example'), 'utf8');
+  const docs = fs.readFileSync(path.join(root, 'DEPLOYMENT.md'), 'utf8');
+  const nodeVersion = fs.readFileSync(path.join(root, '.node-version'), 'utf8').trim();
+  assert.match(nodeVersion, /^24\.\d+\.\d+$/);
+  assert.match(template, new RegExp(`^NODE_VERSION=${nodeVersion.replaceAll('.', '\\.')}$`, 'm'));
+  for (const name of ['NODE_ENV', 'NODE_VERSION', 'PUBLIC_ORIGIN', 'DATABASE_URL', 'DATA_ENCRYPTION_KEY', 'DATABASE_SCHEMA', 'KYC_RETENTION_DAYS', 'TRUST_PROXY']) {
+    assert.match(template, new RegExp(`^${name}=`, 'm'), `document ${name}`);
+  }
+  assert.match(template, /^DATABASE_URL=$/m);
+  assert.match(template, /^DATA_ENCRYPTION_KEY=$/m);
+  assert.match(template, /does not load dotenv files/i);
+  assert.match(docs, /\.env\.example.*reference file/i);
+});
+
+test('quality workflow runs scheduled and manual security and integration checks', () => {
+  const workflow = fs.readFileSync(path.join(root, '.github', 'workflows', 'quality.yml'), 'utf8');
+  assert.match(workflow, /schedule:\s*\r?\n\s+- cron:/);
+  assert.match(workflow, /workflow_dispatch:/);
+  assert.match(workflow, /- run: npm audit/);
+  assert.match(workflow, /node-version: \[24, 26\]/);
+  assert.match(workflow, /image: postgres:18-alpine/);
+});
+
+test('production PostgreSQL configuration enforces verified TLS and safe schema names', () => {
+  assert.throws(() => databaseConfig('postgresql://db.example.test/sunwise?application_name=ok%00options%3D-c%20search_path%3Dpublic', { production: true, schema: 'public' }), /must not contain NUL bytes/);
+  assert.throws(() => databaseConfig('postgresql://db.example.test/sunwise\u0000', { production: true, schema: 'public' }), /must not contain NUL bytes/);
+  const secure = databaseConfig('postgresql://sunwise:secret@db.example.test:5432/sunwise?sslmode=require', {
+    production: true,
+    schema: 'sunwise_data'
+  });
+  assert.equal(secure.ssl.rejectUnauthorized, true);
+  assert.equal(secure.connectionTimeoutMillis, 5000);
+  assert.equal(secure.statement_timeout, 15000);
+  assert.equal(secure.lock_timeout, 10000);
+  assert.equal(secure.idle_in_transaction_session_timeout, 20000);
+  assert.equal(secure.query_timeout, 20000);
+  assert.equal(new URL(secure.connectionString).searchParams.has('sslmode'), false, 'connection URL flags must not override certificate verification');
+  assert.throws(() => databaseConfig('postgresql://db.example.test/sunwise?sslmode=disable', { production: true, schema: 'public' }), /must use TLS/);
+  assert.throws(() => databaseConfig('postgresql://db.example.test/sunwise', { production: true, schema: 'x"; DROP SCHEMA public' }), /valid PostgreSQL schema/);
+  assert.throws(() => databaseConfig('postgresql://db.example.test/sunwise?sslcert=%2Ftmp%2Fclient.crt', { production: true, schema: 'public' }), /Provide both sslcert and sslkey/);
+
+  const temporaryRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'sunwise-ca-'));
+  try {
+    const caFile = path.join(temporaryRoot, 'provider-ca.pem');
+    fs.writeFileSync(caFile, 'test CA certificate');
+    const url = new URL('postgresql://db.example.test/sunwise');
+    url.searchParams.set('sslrootcert', caFile);
+    const withCa = databaseConfig(url.toString(), { production: true, schema: 'public' });
+    assert.equal(withCa.ssl.ca, 'test CA certificate');
+    assert.equal(new URL(withCa.connectionString).searchParams.has('sslrootcert'), false);
+  } finally {
+    fs.rmSync(temporaryRoot, { recursive: true, force: true });
+  }
+});
+
+test('PostgreSQL key rotation refuses a no-op key before connecting', () => {
+  const key = crypto.randomBytes(32).toString('base64');
+  const result = spawnSync(process.execPath, [path.join(root, 'rotate-postgres-key.js')], {
+    env: { ...process.env, NODE_ENV: 'test', DATABASE_URL: 'invalid-url', OLD_DATA_ENCRYPTION_KEY: key, DATA_ENCRYPTION_KEY: key },
+    encoding: 'utf8',
+    timeout: 3000
+  });
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /must differ from the current key/);
+});
+
+test('trusted proxy client addresses separate signup abuse counters', async t => {
+  const server = await startServer({ TRUST_PROXY: 'true' });
+  t.after(() => stopServer(server));
+  for (let attempt = 0; attempt < 8; attempt++) {
+    const result = await api(server, '/api/register', {
+      method: 'POST', body: { name: 'x' }, headers: { 'X-Forwarded-For': '198.51.100.7, 203.0.113.7' }
+    });
+    assert.equal(result.response.status, 400);
+  }
+  let result = await api(server, '/api/register', {
+    method: 'POST', body: { name: 'x' }, headers: { 'X-Forwarded-For': '203.0.113.8' }
+  });
+  assert.equal(result.response.status, 400, 'a different client address must receive its own allowance');
+  result = await api(server, '/api/register', {
+    method: 'POST', body: { name: 'x' }, headers: { 'X-Forwarded-For': '198.51.100.1, 203.0.113.7' }
+  });
+  assert.equal(result.response.status, 429, 'use the rightmost address supplied by the trusted proxy');
+});
+
+test('customer-facing installation progress is validated and bounded', () => {
+  const source = fs.readFileSync(path.join(root, 'server.js'), 'utf8');
+  const declaration = source.match(/function publicInstallationProgress\(progress\) \{[\s\S]*?\n\}/)?.[0];
+  assert.ok(declaration, 'find the public progress sanitizer');
+  const sanitize = new Function(`${declaration}\nreturn publicInstallationProgress;`)();
+  assert.deepEqual(sanitize({ stage: 'Installation scheduled', scheduledDate: '2026-12-20', note: ' Ready ', updatedAt: '2026-12-07T10:00:00.000Z' }), {
+    stage: 'Installation scheduled', scheduledDate: '2026-12-20', note: 'Ready', updatedAt: '2026-12-07T10:00:00.000Z'
+  });
+  assert.equal(sanitize({ stage: '<script>alert(1)</script>', scheduledDate: '2026-02-31' }), null);
+  const bounded = sanitize({ stage: 'Completed', scheduledDate: 'not a date', note: 'x'.repeat(900), updatedAt: 'y'.repeat(100) });
+  assert.equal(bounded.scheduledDate, '');
+  assert.equal(bounded.note.length, 500);
+  assert.equal(bounded.updatedAt.length, 40);
+});
+
+test('installer sessions stay bounded and the oldest session is revoked first', async t => {
+  const server = await startServer();
+  t.after(() => stopServer(server));
+  let result = await api(server, '/api/register', {
+    method: 'POST', body: { name: 'Session Test', email: 'sessions@example.test', password: 'Test-password-123' }
+  });
+  assert.equal(result.response.status, 201);
+  const oldestCookie = result.response.headers.get('set-cookie').split(';')[0];
+  let latestCookie = oldestCookie;
+  for (let attempt = 0; attempt < 23; attempt++) {
+    result = await api(server, '/api/login', {
+      method: 'POST', body: { email: 'sessions@example.test', password: 'Test-password-123' }
+    });
+    assert.equal(result.response.status, 200);
+    latestCookie = result.response.headers.get('set-cookie').split(';')[0];
+  }
+  const state = JSON.parse(fs.readFileSync(path.join(server.temporaryRoot, 'data', 'store.json'), 'utf8'));
+  assert.equal(state.sessions.length, 20, 'keep only the configured number of active sessions per installer');
+  assert.equal((await api(server, '/api/workspace', { cookie: oldestCookie })).response.status, 401);
+  assert.equal((await api(server, '/api/workspace', { cookie: latestCookie })).response.status, 200);
+});
+
+test('sizing formula uses each appliance standby duration and adjustable assumptions', () => {
+  const source = fs.readFileSync(path.join(root, 'app.js'), 'utf8');
+  const defaultsText = source.match(/const DEFAULT_SIZING_PARAMS=(\{[^}]+\});/)?.[1];
+  const calculation = source.split('\n').find(line => line.startsWith('calculateDesign=function(appliances,psh,params=DEFAULT_SIZING_PARAMS)'));
+  assert.ok(defaultsText && calculation, 'find the active sizing defaults and formula');
+  const defaults = new Function(`return (${defaultsText})`)();
+  const calculate = new Function('DEFAULT_SIZING_PARAMS', `let calculateDesign; ${calculation}; return calculateDesign;`)(defaults);
+  const appliances = [
+    { name: 'Pump', qty: 2, watts: 100, hours: 2, backupHours: 3 },
+    { name: 'Fan', qty: 1, watts: 50, hours: 6, backupHours: 5 }
+  ];
+  const standard = calculate(appliances, 4.5);
+  assert.equal(standard.raw.energy, 700);
+  assert.equal(standard.raw.backupEnergy, 850, 'standby energy must use each appliance’s own backup hours');
+  assert.equal(standard.raw.peak, 250);
+  assert.deepEqual([standard.inverter, standard.battery, standard.pv], [0.8, 2, 0.55]);
+
+  const adjusted = calculate(appliances, 4, {
+    ...defaults, inverterPowerFactorPct: 80, inverterMarginPct: 25, batteryUsablePct: 50,
+    pvPerformancePct: 50, minInverter: 0, minBattery: 0, minPv: 0,
+    inverterStep: 0.25, batteryStep: 0.1, pvStep: 0.1
+  });
+  assert.deepEqual([adjusted.inverter, adjusted.battery, adjusted.pv], [0.5, 1.7, 0.4]);
+});
+
+test('equipment catalog keeps installation add-ons inside the main equipment flow', () => {
+  const source = fs.readFileSync(path.join(root, 'app.js'), 'utf8');
+  assert.equal((source.match(/function catalogView\(/g) || []).length, 1, 'avoid stale duplicate catalog renderers');
+  assert.doesNotMatch(source, /catalog-quick-add|add-catalog-category/, 'BoS, logistics, and workmanship are added through the catalog form');
+  assert.match(source, /id="open-equipment-form"/);
+});
+
+test('every rendered data-action control has a delegated action route', () => {
+  const source = fs.readFileSync(path.join(root, 'app.js'), 'utf8');
+  const rendered = new Set([...source.matchAll(/data-action\\?=["']([a-z0-9-]+)\\?["']/g)].map(match => match[1]));
+  const comparisons = new Set([...source.matchAll(/(?:===|==)\s*["']([a-z0-9-]+)["']/g)].map(match => match[1]));
+  const closestSelectors = source.split(/\.closest\(/).map(section => section.slice(0, 320));
+  for (const action of rendered) {
+    assert.ok(comparisons.has(action) || closestSelectors.some(selector => selector.includes(action)), `No delegated click route for data-action="${action}"`);
+  }
+  const routeButton = (tag, sourceText) => {
+    if (/(?:data-action|data-customer-action|data-view)=/.test(tag) || /type=["']submit["']|form=["']/.test(tag)) return true;
+    const id = tag.match(/\bid=["']([^"']+)["']/)?.[1];
+    return !!id && (sourceText.includes(`#${id}`) || sourceText.includes(`'${id}'`) || sourceText.includes(`"${id}"`));
+  };
+  const appButtons = [...source.matchAll(/<button\b[^>]*>/g)].map(match => match[0]);
+  for (const button of appButtons) assert.ok(routeButton(button, source), `Button has no click or submit route: ${button}`);
+  const shell = fs.readFileSync(path.join(root, 'index.html'), 'utf8');
+  for (const button of [...shell.matchAll(/<button\b[^>]*>/g)].map(match => match[0])) {
+    assert.ok(routeButton(button, source), `Shell button has no click or submit route: ${button}`);
+  }
+});
+
+test('all landing-page section links resolve to a page anchor', () => {
+  const landing = fs.readFileSync(path.join(root, 'landing.html'), 'utf8');
+  const ids = new Set([...landing.matchAll(/\bid="([^"]+)"/g)].map(match => match[1]));
+  const fragments = new Set([...landing.matchAll(/href="#([^"]+)"/g)].map(match => match[1]));
+  for (const fragment of fragments) assert.ok(ids.has(fragment), `Landing page link #${fragment} has no target`);
+});
+
+test('interface motion is brief and respects reduced-motion preferences', () => {
+  const styles = fs.readFileSync(path.join(root, 'styles.css'), 'utf8');
+  const landing = fs.readFileSync(path.join(root, 'landing.html'), 'utf8');
+  const landingScript = fs.readFileSync(path.join(root, 'landing.js'), 'utf8');
+  const worker = fs.readFileSync(path.join(root, 'service-worker.js'), 'utf8');
+  assert.match(styles, /@media\s*\(prefers-reduced-motion:\s*no-preference\)/);
+  assert.match(styles, /@media\s*\(prefers-reduced-motion:\s*reduce\)/);
+  assert.match(styles, /modal-enter[^\n]{0,80}220ms/);
+  assert.match(landing, /@media\s*\(prefers-reduced-motion:\s*reduce\)/);
+  assert.match(landingScript, /prefers-reduced-motion:\s*reduce/);
+  assert.match(styles, /sunwise-page-enter/);
+  assert.match(styles, /sunwise-live-pulse/);
+  assert.match(styles, /#auth-root \.auth-card/);
+  assert.match(styles, /\.quick-action:hover \.quick-arrow/);
+  assert.match(styles, /body\.customer-portal-seen \.customer-progress-card \.installation-step\.done/);
+  assert.match(landing, /sunwise-float/);
+  assert.match(landing, /sunwise-icon-pop/);
+  assert.match(landing, /\.hero > div:first-child > \*/);
+  assert.match(styles, /sunwise-arrive/);
+  assert.match(styles, /sunwise-sheen/);
+  assert.match(styles, /sunwise-progress/);
+  assert.match(worker, /sunwise-shell-v79/);
+});
+
+test('invoice identifiers use secure randomness and avoid existing invoice IDs', () => {
+  const source = fs.readFileSync(path.join(root, 'app.js'), 'utf8');
+  const start = source.indexOf('function newInvoiceId()');
+  const end = source.indexOf('function projectTotal', start);
+  assert.ok(start >= 0 && end > start, 'invoice ID generator must exist');
+  assert.doesNotMatch(source, /String\(Date\.now\(\)\)\.slice\(-6\)/);
+  const declaration = source.slice(start, end);
+  const repeated = '11111111-1111-4000-8000-0123456789ab';
+  const suffixes = [repeated, repeated, '22222222-2222-4000-8000-0123456789ac'];
+  const workspace = { invoices: [] };
+  const random = { randomUUID: () => suffixes.shift() };
+  const nextInvoiceId = new Function('db', 'crypto', `${declaration}\nreturn newInvoiceId;`)(workspace, random);
+  const first = nextInvoiceId();
+  workspace.invoices.push({ id: first });
+  const second = nextInvoiceId();
+  assert.match(first, /^INV-\d{4}-[A-F0-9]{12}$/);
+  assert.notEqual(second, first);
+  assert.ok(suffixes.length === 0, 'a colliding random ID should be retried');
+});
+
+test('accepted quotes stay actionable until the installer issues an invoice', () => {
+  const source = fs.readFileSync(path.join(root, 'app.js'), 'utf8');
+  assert.match(source, /Accepted quotes ready to invoice/);
+  assert.match(source, /data-action="create-invoice-from-accepted"/);
+  assert.match(source, /Invoices appear here after the installer issues one for an accepted quote\./);
+  assert.doesNotMatch(source, /Invoices will appear here when a customer accepts a quote\./);
+});
+
+test('workspace startup keeps a visible loading and retry state', () => {
+  const shell = fs.readFileSync(path.join(root, 'index.html'), 'utf8');
+  const startup = fs.readFileSync(path.join(root, 'startup.js'), 'utf8');
+  const worker = fs.readFileSync(path.join(root, 'service-worker.js'), 'utf8');
+  assert.match(shell, /class="auth-card startup-loading"/);
+  assert.match(shell, /src="\/startup\.js"><\/script>/);
+  assert.match(startup, /addEventListener\('error'/);
+  assert.match(startup, /addEventListener\('unhandledrejection'/);
+  assert.match(startup, /setTimeout\(showStartupError,\s*10000\)/);
+  assert.match(startup, /Reload workspace/);
+  assert.match(worker, /APP_FILES[^\n]*startup\.js/);
+});
+
+test('workspace startup shows a retry if the first authenticated render fails', () => {
+  const startup = fs.readFileSync(path.join(root, 'startup.js'), 'utf8');
+  let html = '';
+  let authPending = false;
+  const handlers = {};
+  const rootElement = {
+    querySelector(selector) {
+      if (selector === '.startup-error') return html.includes('startup-error') ? {} : null;
+      if (selector === '#auth-form') return html.includes('id="auth-form"') ? {} : null;
+      if (selector === '.customer-page h1') return html.includes('class="customer-page"') && /<h1>/.test(html) ? {} : null;
+      return null;
+    },
+    set innerHTML(value) { html = value; },
+    get innerHTML() { return html; }
+  };
+  const appContent = { firstElementChild: null };
+  const context = {
+    document: {
+      getElementById: id => id === 'auth-root' ? rootElement : id === 'app-content' ? appContent : null,
+      body: { classList: { add: () => { authPending = true; }, contains: () => authPending } }
+    },
+    window: {
+      addEventListener: (name, handler) => { handlers[name] = handler; },
+      setTimeout: (handler, delay) => { assert.equal(delay, 10000); handlers.timeout = handler; }
+    }
+  };
+  vm.runInNewContext(startup, context);
+  handlers.error();
+  assert.match(html, /Workspace did not open/);
+  assert.match(html, /href="\/workspace"/);
+  assert.equal(authPending, true);
+});
+
+test('customer tracker entry animation does not restart on polling refreshes', () => {
+  const app = fs.readFileSync(path.join(root, 'app.js'), 'utf8');
+  assert.match(app, /customerPortalRenderedOnce=!!document\.querySelector\('\.customer-hero'\)/);
+  assert.match(app, /customer-portal-seen/);
+  assert.match(app, /setTimeout\(\(\)=>document\.body\.classList\.add\('customer-portal-seen'\),900\)/);
+});
+
+test('icon-only navigation and appliance controls have accessible names', () => {
+  const shell = fs.readFileSync(path.join(root, 'index.html'), 'utf8');
+  const app = fs.readFileSync(path.join(root, 'app.js'), 'utf8');
+  assert.match(shell, /id="menu-toggle"[^>]*aria-label="Open menu"[^>]*aria-controls="sidebar"[^>]*aria-expanded="false"/);
+  assert.match(app, /setAttribute\('aria-expanded',String\(open\)\)/);
+  assert.match(app, /aria-label="Start a new site survey"/);
+  assert.match(app, /aria-label="Open equipment catalog"/);
+  assert.match(app, /aria-label="\$\{label\} quantity"/);
+  assert.match(app, /aria-label="\$\{label\} watts each"/);
+  assert.match(app, /aria-label="\$\{label\} daily use hours"/);
+  assert.match(app, /aria-label="\$\{label\} standby hours"/);
+  assert.match(app, /aria-label="Remove \$\{label\}"/);
+});
+
+test('service worker never caches customer portal bearer URLs', async () => {
+  const source = fs.readFileSync(path.join(root, 'service-worker.js'), 'utf8');
+  const listeners = new Map();
+  const cacheCalls = [];
+  const request = { url: 'https://sunwise.example/customer/private-bearer-token', method: 'GET', mode: 'navigate' };
+  const response = { status: 200 };
+  let fetchedRequest;
+  vm.runInNewContext(source, {
+    URL,
+    self: {
+      location: { origin: 'https://sunwise.example' },
+      addEventListener: (name, handler) => listeners.set(name, handler),
+      clients: { claim: () => Promise.resolve() },
+      skipWaiting: () => Promise.resolve()
+    },
+    caches: {
+      match: (...args) => { cacheCalls.push(['match', ...args]); return Promise.resolve(null); },
+      open: (...args) => { cacheCalls.push(['open', ...args]); return Promise.resolve({ put: () => Promise.resolve() }); },
+      keys: () => Promise.resolve([]),
+      delete: () => Promise.resolve(true)
+    },
+    fetch: async value => { fetchedRequest = value; return response; }
+  }, { filename: 'service-worker.js' });
+  const fetchHandler = listeners.get('fetch');
+  assert.ok(fetchHandler, 'register a fetch listener');
+  let pendingResponse;
+  fetchHandler({ request, respondWith: value => { pendingResponse = value; } });
+  assert.strictEqual(await pendingResponse, response);
+  assert.strictEqual(fetchedRequest, request);
+  assert.deepEqual(cacheCalls, [], 'customer navigation must bypass Cache Storage');
+});
+
+test('dashboard greeting uses the installer name and local time', () => {
+  const morning = dashboardGreeting('  Victor Alamu  ', new Date(2026, 11, 7, 9));
+  assert.equal(morning.greeting, 'Good morning, Victor ☀️');
+  assert.equal(morning.date, 'Monday, 7 December 2026');
+  assert.equal(dashboardGreeting('Amina Yusuf', new Date(2026, 11, 7, 14)).greeting, 'Good afternoon, Amina ☀️');
+  assert.equal(dashboardGreeting('', new Date(2026, 11, 7, 19)).greeting, 'Good evening ☀️');
+  const appSource = fs.readFileSync(path.join(root, 'app.js'), 'utf8');
+  const shell = fs.readFileSync(path.join(root, 'index.html'), 'utf8');
+  assert.match(appSource, /window\.sunwiseDashboardGreeting\(activeInstaller\?\.name\)/);
+  assert.doesNotMatch(appSource, /Good morning, Tunde/);
+  assert.equal((appSource.match(/localStorage\.setItem\(/g) || []).length, 1, 'only device-only mode stores workspace data locally');
+  assert.match(appSource, /window\.addEventListener\('beforeunload'/, 'warn before leaving with unsynced account edits');
+  assert.match(appSource, /profile-copy strong'\)\.textContent='This device'/, 'device-only mode must not display a sample installer identity');
+  assert.match(shell, /dashboard-greeting\.js"><\/script>\s*<script src="\/app\.js/);
+  assert.match(shell, /<a class="brand" href="\/workspace"/);
+  assert.match(shell, /<a class="text-button" href="\/#workflow">/);
+  assert.doesNotMatch(shell, /data-action="learn"|Tunde Adeyemi|class="icon-button notification"/);
+  assert.match(fs.readFileSync(path.join(root, 'landing.html'), 'utf8'), /id="workflow"/);
+});
+
+test('device workspace restoration tolerates incomplete cached data', () => {
+  const source = fs.readFileSync(path.join(root, 'app.js'), 'utf8');
+  const normalizeDeclaration = source.split('\n').find(line => line.startsWith('function normalizeWorkspaceState('));
+  const declaration = source.split('\n').find(line => line.startsWith('function loadState('));
+  assert.ok(normalizeDeclaration && declaration, 'find the workspace normalizer and local loader');
+  const normalize = new Function(`${normalizeDeclaration}\nreturn normalizeWorkspaceState;`)();
+  const restore = new Function('localStorage', 'STORE_KEY', 'starterState', 'normalizeWorkspaceState', `${declaration}\nreturn loadState;`);
+  const state = value => restore({ getItem: () => JSON.stringify(value) }, 'test-store', {
+    projects: [], catalog: [{ id: 'starter-item' }], invoices: [{ id: 'starter-invoice' }]
+  }, normalize)();
+  const incomplete = state({ projects: [{ id: 'old-project', name: 'Older project', design: { energy: 1 } }] });
+  assert.deepEqual(incomplete.catalog, []);
+  assert.deepEqual(incomplete.invoices, []);
+  assert.deepEqual(incomplete.projects[0].items, []);
+  assert.deepEqual(incomplete.projects[0].appliances, []);
+  assert.deepEqual(incomplete.projects[0].design, { energy: 1 });
+
+  const invalidStorage = restore({ getItem: () => '{broken json' }, 'test-store', {
+    projects: [], catalog: [], invoices: []
+  }, normalize)();
+  assert.deepEqual(invalidStorage, { projects: [], catalog: [], invoices: [] });
+
+  const serverWorkspace = normalize({ projects: [null, { id: 'legacy-project', design: null }], catalog: 'invalid', invoices: null });
+  assert.equal(serverWorkspace.projects.length, 1);
+  assert.deepEqual(serverWorkspace.projects[0].design, {});
+  assert.deepEqual(serverWorkspace.projects[0].items, []);
+  assert.deepEqual(serverWorkspace.catalog, []);
+  assert.deepEqual(serverWorkspace.invoices, []);
+});
+
+test('background workspace refresh waits for pending or failed saves', () => {
+  const source = fs.readFileSync(path.join(root, 'app.js'), 'utf8');
+  const declaration = source.split('\n').find(line => line.startsWith('function canRefreshWorkspace('));
+  assert.ok(declaration, 'find the workspace refresh guard');
+  const canRefresh = new Function(`${declaration}\nreturn canRefreshWorkspace;`)();
+  assert.equal(canRefresh({ apiMode: true }), true);
+  for (const state of [
+    { apiMode: false },
+    { apiMode: true, syncPending: 1 },
+    { apiMode: true, syncFailed: true },
+    { apiMode: true, modalOpen: true },
+    { apiMode: true, editing: true }
+  ]) assert.equal(canRefresh(state), false, `must defer refresh while ${JSON.stringify(state)}`);
+  const interval = source.split('\n').find(line => line.startsWith('setInterval(async()=>{if(!canRefreshWorkspace'));
+  assert.ok(interval?.includes('normalizeWorkspaceState(remote.workspace)'), 'normalize refreshed workspace data before rendering');
+});
+
+test('modal titles and subtitles escape customer-controlled text', () => {
+  const appSource = fs.readFileSync(path.join(root, 'app.js'), 'utf8');
+  assert.ok(appSource.includes('<h2>${esc(title)}</h2><p>${esc(subtitle)}</p>'));
+  assert.ok(appSource.includes("showModal('Invoice',`${i.id} · ${i.customer}`"));
+  assert.ok(appSource.includes('${esc(p.customerRequest.selectedOfferTitle)}'));
+  const escapeDeclaration = appSource.split('\n').find(line => line.startsWith('function esc('));
+  const escapeHtml = new Function(`${escapeDeclaration}\nreturn esc;`)();
+  assert.equal(escapeHtml('<img src=x onerror=alert(1)>'), '&lt;img src=x onerror=alert(1)&gt;');
+});
+
+async function reservePort() {
+  const probe = net.createServer();
+  probe.listen(0, '127.0.0.1');
+  await once(probe, 'listening');
+  const { port } = probe.address();
+  await new Promise((resolve, reject) => probe.close(error => error ? reject(error) : resolve()));
+  return port;
+}
+
+async function startServer(extraEnv = {}) {
+  const temporaryRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'sunwise-smoke-'));
+  const port = await reservePort();
+  const origin = extraEnv.PUBLIC_ORIGIN || `http://127.0.0.1:${port}`;
+  let output = '';
+  const child = spawn(process.execPath, [path.join(root, 'server.js')], {
+    cwd: root,
+    env: {
+      ...process.env,
+      HOST: '127.0.0.1',
+      PORT: String(port),
+      DATA_DIR: path.join(temporaryRoot, 'data'),
+      ...extraEnv
+    },
+    stdio: ['ignore', 'pipe', 'pipe']
+  });
+  child.stdout.on('data', chunk => { output += chunk.toString(); });
+  child.stderr.on('data', chunk => { output += chunk.toString(); });
+  const base = `http://127.0.0.1:${port}`;
+
+  try {
+    for (let attempt = 0; attempt < 60; attempt++) {
+      if (child.exitCode !== null) throw new Error(`Server exited during startup.\n${output}`);
+      try {
+        const response = await fetch(`${base}/`, { signal: AbortSignal.timeout(500) });
+        if (response.ok) return { base, origin, child, temporaryRoot, output: () => output };
+      } catch {}
+      await sleep(100);
+    }
+    throw new Error(`Server did not start.\n${output}`);
+  } catch (error) {
+    child.kill();
+    fs.rmSync(temporaryRoot, { recursive: true, force: true });
+    throw error;
+  }
+}
+
+async function stopServer(server) {
+  if (server.child.exitCode === null) {
+    server.child.kill();
+    await Promise.race([once(server.child, 'exit'), sleep(2000)]);
+  }
+  fs.rmSync(server.temporaryRoot, { recursive: true, force: true });
+}
+
+async function api(server, route, { method = 'GET', body, cookie, origin = server.origin, headers: extraHeaders = {} } = {}) {
+  const headers = { ...extraHeaders };
+  if (body !== undefined) {
+    headers['Content-Type'] = 'application/json';
+    headers.Origin = origin;
+  }
+  if (cookie) headers.Cookie = cookie;
+  const response = await fetch(`${server.base}${route}`, {
+    method,
+    headers,
+    body: body === undefined ? undefined : JSON.stringify(body),
+    signal: AbortSignal.timeout(5000)
+  });
+  const data = await response.json().catch(() => ({}));
+  return { response, data };
+}
+
+async function rawGet(url, headers) {
+  return new Promise((resolve, reject) => {
+    http.get(url, { headers }, response => {
+      const chunks = [];
+      response.on('data', chunk => chunks.push(chunk));
+      response.on('end', () => resolve({ response, body: Buffer.concat(chunks) }));
+      response.on('error', reject);
+    }).on('error', reject);
+  });
+}
+
+test('API failures include support request IDs and redact customer bearer URLs from logs', async t => {
+  const server = await startServer();
+  t.after(() => stopServer(server));
+  const storeFile = path.join(server.temporaryRoot, 'data', 'store.json');
+  fs.writeFileSync(storeFile, 'not valid workspace data');
+  const token = 'A'.repeat(40);
+  const { response, data } = await api(server, `/api/customer/${token}`);
+  assert.equal(response.status, 500);
+  const requestId = response.headers.get('x-request-id');
+  assert.match(requestId, /^[0-9a-f-]{36}$/i);
+  assert.equal(data.requestId, requestId);
+  assert.equal(data.error, 'The request could not be completed.');
+  const log = server.output().split('\n').find(line => line.includes('api_request_failed'));
+  assert.ok(log, 'write a structured server error record');
+  assert.ok(log.includes(requestId));
+  assert.ok(log.includes('/api/customer/:token'));
+  assert.ok(!log.includes(token), 'never log the customer bearer token');
+  assert.ok(!log.includes('not valid workspace data'), 'keep internal failures out of logs and client responses');
+});
+
+test('installer password changes verify the current password and revoke other sessions', async t => {
+  const server = await startServer();
+  t.after(() => stopServer(server));
+  const originalPassword = 'Original-password-123';
+  let result = await api(server, '/api/register', {
+    method: 'POST', body: { name: 'Password Test', email: 'password@example.test', password: originalPassword }
+  });
+  assert.equal(result.response.status, 201);
+  const currentCookie = result.response.headers.get('set-cookie').split(';')[0];
+  result = await api(server, '/api/login', {
+    method: 'POST', body: { email: 'password@example.test', password: originalPassword }
+  });
+  assert.equal(result.response.status, 200);
+  const otherCookie = result.response.headers.get('set-cookie').split(';')[0];
+
+  result = await api(server, '/api/account/password', {
+    method: 'POST', cookie: currentCookie, body: { currentPassword: 'wrong password', newPassword: 'New-password-456' }
+  });
+  assert.equal(result.response.status, 401);
+  result = await api(server, '/api/account/password', {
+    method: 'POST', cookie: currentCookie, body: { currentPassword: originalPassword, newPassword: originalPassword }
+  });
+  assert.equal(result.response.status, 400);
+  result = await api(server, '/api/account/password', {
+    method: 'POST', cookie: currentCookie, body: { currentPassword: originalPassword, newPassword: 'New-password-456' }
+  });
+  assert.equal(result.response.status, 200);
+  assert.equal((await api(server, '/api/me', { cookie: currentCookie })).response.status, 200);
+  assert.equal((await api(server, '/api/me', { cookie: otherCookie })).response.status, 401);
+  for (let attempt = 0; attempt < 8; attempt++) {
+    result = await api(server, '/api/account/password', {
+      method: 'POST', cookie: currentCookie,
+      body: { currentPassword: 'wrong password', newPassword: 'Another-password-789' }
+    });
+    assert.equal(result.response.status, 401);
+  }
+  result = await api(server, '/api/account/password', {
+    method: 'POST', cookie: currentCookie,
+    body: { currentPassword: 'wrong password', newPassword: 'Another-password-789' }
+  });
+  assert.equal(result.response.status, 429, 'rate-limit repeated password change attempts');
+  assert.equal((await api(server, '/api/login', { method: 'POST', body: { email: 'password@example.test', password: originalPassword } })).response.status, 401);
+  assert.equal((await api(server, '/api/login', { method: 'POST', body: { email: 'password@example.test', password: 'New-password-456' } })).response.status, 200);
+});
+
+test('password change control is present only in the account workspace and uses current-password checks', () => {
+  const html = fs.readFileSync(path.join(root, 'index.html'), 'utf8');
+  const app = fs.readFileSync(path.join(root, 'app.js'), 'utf8');
+  assert.match(html, /class="logout-button account-settings-button" data-action="account-settings" hidden/);
+  assert.match(app, /fetch\('\/api\/account\/profile'/);
+  assert.match(html, /class="logout-button account-password-button" data-action="change-password" hidden/);
+  assert.match(app, /document\.querySelector\('\.account-password-button'\)\.hidden=false/);
+  assert.match(app, /document\.querySelector\('\.account-password-button'\)\.hidden=true/);
+  assert.match(app, /name="currentPassword" required maxlength="256" autocomplete="current-password"/);
+  assert.match(app, /name="confirmPassword" required minlength="12" maxlength="256" autocomplete="new-password"/);
+  assert.match(app, /fetch\('\/api\/account\/password'/);
+  assert.match(app, /fetch\('\/api\/account\/kyc'/);
+  assert.match(app, /name="documentType" required/);
+  assert.match(app, /consent to its use only for installer identity verification/);
+  assert.match(app, /encrypted backups may retain it until they expire after deletion/);
+  assert.match(app, /There is no in-app reviewer yet/);
+  assert.match(app, /Production uploads require a configured retention period/);
+  assert.match(app, /kyc\.expiresAt/);
+  assert.match(app, /data-action="delete-kyc"/);
+});
+
+test('installer profile settings persist business contact details without changing the login email', async t => {
+  const server = await startServer();
+  t.after(() => stopServer(server));
+  let result = await api(server, '/api/register', {
+    method: 'POST', body: { name: 'Profile Test', email: 'profile@example.test', password: 'Profile-password-123' }
+  });
+  assert.equal(result.response.status, 201);
+  const cookie = result.response.headers.get('set-cookie').split(';')[0];
+  result = await api(server, '/api/account/profile', {
+    method: 'PUT', cookie,
+    body: { name: 'Profile Test Updated', businessName: 'Bright Roof Solar', phone: '+2348000000000', address: 'Ikeja, Lagos', serviceArea: 'Lagos, Ogun' }
+  });
+  assert.equal(result.response.status, 200);
+  assert.equal(result.data.name, 'Profile Test Updated');
+  assert.equal(result.data.businessProfile.businessName, 'Bright Roof Solar');
+  let current = await api(server, '/api/me', { cookie });
+  assert.equal(current.data.name, 'Profile Test Updated');
+  assert.equal(current.data.email, 'profile@example.test');
+  assert.equal(current.data.businessProfile.phone, '+2348000000000');
+  result = await api(server, '/api/account/profile', {
+    method: 'PUT', cookie,
+    body: { name: 'x'.repeat(101), businessName: '', phone: '', address: '', serviceArea: '' }
+  });
+  assert.equal(result.response.status, 400);
+  result = await api(server, '/api/account/profile', { method: 'PUT', cookie, body: null });
+  assert.equal(result.response.status, 400, 'reject JSON null as an invalid request object');
+});
+
+test('government ID documents require encryption, remain private, and can be removed', async t => {
+  const key = crypto.randomBytes(32).toString('base64');
+  const server = await startServer({ DATA_ENCRYPTION_KEY: key, KYC_RETENTION_DAYS: '30' });
+  t.after(() => stopServer(server));
+  const registered = await api(server, '/api/register', { method: 'POST', body: { name: 'KYC Installer', email: 'kyc@example.test', password: 'Kyc-password-12345' } });
+  const cookie = registered.response.headers.get('set-cookie').split(';')[0];
+  const frontBytes = Buffer.from('%PDF-1.4\nprivate-test-id-marker\n%%EOF', 'utf8');
+  const front = { name: 'identity.pdf', type: 'application/pdf', data: frontBytes.toString('base64') };
+  let result = await api(server, '/api/account/kyc', { method: 'POST', cookie, body: { documentType: 'National ID (NIN)', consent: true, front: { ...front, data: Buffer.from('not a PDF').toString('base64') } } });
+  assert.equal(result.response.status, 400, 'validate file signatures rather than trusting the supplied MIME type');
+  result = await api(server, '/api/account/kyc', { method: 'POST', cookie, body: { documentType: 'National ID (NIN)', consent: true, front } });
+  assert.equal(result.response.status, 201);
+  assert.equal(result.data.kyc.status, 'Pending verification');
+  assert.equal(result.data.kyc.documents[0].name, 'identity.pdf');
+  assert.equal(Date.parse(result.data.kyc.expiresAt) - Date.parse(result.data.kyc.submittedAt), 30 * 24 * 60 * 60 * 1000);
+  result = await api(server, '/api/account/kyc', { cookie });
+  assert.equal(result.response.status, 200);
+  assert.equal(result.data.kyc.documents[0].slot, 'front');
+  assert.ok(result.data.kyc.expiresAt);
+  assert.equal(JSON.stringify(result.data).includes('encrypted'), false);
+  const storeText = fs.readFileSync(path.join(server.temporaryRoot, 'data', 'store.json'), 'utf8');
+  assert.equal(storeText.includes('private-test-id-marker'), false, 'ID content must not appear in workspace storage in plaintext');
+  assert.equal((await api(server, '/api/me', { cookie })).data.kyc, undefined);
+  result = await api(server, '/api/account/kyc', { method: 'POST', cookie, body: { documentType: 'National ID (NIN)', consent: false, front } });
+  assert.equal(result.response.status, 400, 'submission requires explicit consent');
+  for (let attempt = 0; attempt < 2; attempt++) {
+    result = await api(server, '/api/account/kyc', { method: 'POST', cookie, body: { documentType: 'National ID (NIN)', consent: true, front } });
+    assert.equal(result.response.status, 201);
+  }
+  result = await api(server, '/api/account/kyc', { method: 'POST', cookie, body: { documentType: 'National ID (NIN)', consent: true, front } });
+  assert.equal(result.response.status, 429, 'throttle repeated document submissions');
+  const storePath = path.join(server.temporaryRoot, 'data', 'store.json');
+  const state = decodeStore(fs.readFileSync(storePath, 'utf8'), Buffer.from(key, 'base64'), { requireEncryption: true });
+  delete state.installers.find(item => item.email === 'kyc@example.test').kyc.expiresAt;
+  fs.writeFileSync(storePath, encodeStore(state, Buffer.from(key, 'base64')));
+  result = await api(server, '/api/account/profile', { method: 'PUT', cookie, body: { name: 'KYC Installer', businessName: '', phone: '', address: '', serviceArea: '' } });
+  assert.equal(result.response.status, 200);
+  result = await api(server, '/api/account/kyc', { cookie });
+  assert.equal(Date.parse(result.data.kyc.expiresAt) - Date.parse(result.data.kyc.submittedAt), 30 * 24 * 60 * 60 * 1000, 'legacy submissions receive an expiry based on their original submission date');
+  const expiredState = decodeStore(fs.readFileSync(storePath, 'utf8'), Buffer.from(key, 'base64'), { requireEncryption: true });
+  expiredState.installers.find(item => item.email === 'kyc@example.test').kyc.expiresAt = new Date(Date.now() - 1000).toISOString();
+  fs.writeFileSync(storePath, encodeStore(expiredState, Buffer.from(key, 'base64')));
+  result = await api(server, '/api/account/profile', { method: 'PUT', cookie, body: { name: 'KYC Installer', businessName: '', phone: '', address: '', serviceArea: '' } });
+  assert.equal(result.response.status, 200);
+  assert.equal((await api(server, '/api/account/kyc', { cookie })).data.kyc, null, 'an expired submission is purged from active workspace data on the next save');
+  result = await api(server, '/api/account/kyc', { method: 'DELETE', cookie });
+  assert.equal(result.response.status, 200);
+  assert.equal((await api(server, '/api/account/kyc', { cookie })).data.kyc, null);
+});
+
+test('government ID upload is refused when encryption key is not configured', async t => {
+  const server = await startServer();
+  t.after(() => stopServer(server));
+  const registered = await api(server, '/api/register', { method: 'POST', body: { name: 'No Key Installer', email: 'nokey@example.test', password: 'Nokey-password-12345' } });
+  const cookie = registered.response.headers.get('set-cookie').split(';')[0];
+  const front = { name: 'identity.pdf', type: 'application/pdf', data: Buffer.from('%PDF-1.4\n%%EOF').toString('base64') };
+  const result = await api(server, '/api/account/kyc', { method: 'POST', cookie, body: { documentType: 'National ID (NIN)', consent: true, front } });
+  assert.equal(result.response.status, 503);
+  assert.match(result.data.error, /encrypted server storage/);
+});
+
+test('production government ID upload is refused without an explicit retention period', async t => {
+  const key = crypto.randomBytes(32).toString('base64');
+  const server = await startServer({ NODE_ENV: 'production', STORAGE_BACKEND: 'file', PUBLIC_ORIGIN: 'https://sunwise.example', DATA_ENCRYPTION_KEY: key });
+  t.after(() => stopServer(server));
+  const registered = await api(server, '/api/register', { method: 'POST', body: { name: 'Retention Installer', email: 'retention@example.test', password: 'Retention-password-12345' } });
+  const cookie = registered.response.headers.get('set-cookie').split(';')[0];
+  const front = { name: 'identity.pdf', type: 'application/pdf', data: Buffer.from('%PDF-1.4\n%%EOF').toString('base64') };
+  const result = await api(server, '/api/account/kyc', { method: 'POST', cookie, body: { documentType: 'National ID (NIN)', consent: true, front } });
+  assert.equal(result.response.status, 503);
+  assert.match(result.data.error, /KYC_RETENTION_DAYS/);
+});
+
+test('plain workspace migration creates a separate authenticated encrypted copy', () => {
+  const temporaryRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'sunwise-migration-'));
+  try {
+    const source = path.join(temporaryRoot, 'store.json');
+    const destination = path.join(temporaryRoot, 'encrypted.json');
+    const key = crypto.randomBytes(32).toString('base64');
+    const fixture = { installers: [{ email: 'private@example.test' }], sessions: [] };
+    fs.writeFileSync(source, JSON.stringify(fixture));
+    execFileSync(process.execPath, [path.join(root, 'encrypt-store.js'), source, destination], {
+      env: { ...process.env, DATA_ENCRYPTION_KEY: key },
+      stdio: 'pipe'
+    });
+    const encrypted = fs.readFileSync(destination, 'utf8');
+    assert.match(encrypted, /sunwise-aes-256-gcm-v1/);
+    assert.doesNotMatch(encrypted, /private@example\.test/);
+    assert.deepEqual(decodeStore(encrypted, Buffer.from(key, 'base64'), { requireEncryption: true }), fixture);
+    assert.equal(fs.readFileSync(source, 'utf8'), JSON.stringify(fixture), 'leave the plain source untouched');
+    const restoredDir = path.join(temporaryRoot, 'restored-data');
+    execFileSync(process.execPath, [path.join(root, 'restore-store.js'), destination, restoredDir], {
+      env: { ...process.env, DATA_ENCRYPTION_KEY: key },
+      stdio: 'pipe'
+    });
+    const restored = fs.readFileSync(path.join(restoredDir, 'store.json'), 'utf8');
+    assert.deepEqual(decodeStore(restored, Buffer.from(key, 'base64'), { requireEncryption: true }), fixture);
+    assert.throws(() => execFileSync(process.execPath, [path.join(root, 'restore-store.js'), destination, restoredDir], {
+      env: { ...process.env, DATA_ENCRYPTION_KEY: key },
+      stdio: 'pipe'
+    }), 'refuse to overwrite a non-empty restore directory');
+    assert.throws(() => execFileSync(process.execPath, [path.join(root, 'encrypt-store.js'), source, destination], {
+      env: { ...process.env, DATA_ENCRYPTION_KEY: key },
+      stdio: 'pipe'
+    }));
+  } finally {
+    fs.rmSync(temporaryRoot, { recursive: true, force: true });
+  }
+});
+
+test('production requires the encryption key and rejects an incorrect one', () => {
+  const temporaryRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'sunwise-key-check-'));
+  try {
+    const dataDir = path.join(temporaryRoot, 'data');
+    fs.mkdirSync(dataDir);
+    const key = crypto.randomBytes(32);
+    fs.writeFileSync(path.join(dataDir, 'store.json'), encodeStore({ installers: [], sessions: [] }, key));
+    const common = {
+      ...process.env,
+      NODE_ENV: 'production',
+      STORAGE_BACKEND: 'file',
+      HOST: '127.0.0.1',
+      PORT: '4178',
+      PUBLIC_ORIGIN: 'https://sunwise.example',
+      DATA_DIR: dataDir
+    };
+    const missingKey = spawnSync(process.execPath, [path.join(root, 'server.js')], {
+      env: { ...common, DATA_ENCRYPTION_KEY: '' }, encoding: 'utf8', timeout: 3000
+    });
+    assert.notEqual(missingKey.status, 0);
+    assert.match(missingKey.stderr, /DATA_ENCRYPTION_KEY/);
+
+    const wrongKey = spawnSync(process.execPath, [path.join(root, 'server.js')], {
+      env: { ...common, DATA_ENCRYPTION_KEY: crypto.randomBytes(32).toString('base64') },
+      encoding: 'utf8', timeout: 3000
+    });
+    assert.notEqual(wrongKey.status, 0);
+    assert.match(wrongKey.stderr, /Could not read workspace data/);
+
+    const invalidOrigin = spawnSync(process.execPath, [path.join(root, 'server.js')], {
+      env: { ...common, PUBLIC_ORIGIN: 'https://sunwise.example/untrusted-path', DATA_ENCRYPTION_KEY: key.toString('base64') },
+      encoding: 'utf8', timeout: 3000
+    });
+    assert.notEqual(invalidOrigin.status, 0);
+    assert.match(invalidOrigin.stderr, /PUBLIC_ORIGIN must be an HTTPS origin/);
+
+    const defaultProduction = { ...common, DATA_ENCRYPTION_KEY: key.toString('base64') };
+    delete defaultProduction.STORAGE_BACKEND;
+    delete defaultProduction.DATA_DIR;
+    delete defaultProduction.DATABASE_URL;
+    const missingDatabase = spawnSync(process.execPath, [path.join(root, 'server.js')], {
+      env: defaultProduction, encoding: 'utf8', timeout: 3000
+    });
+    assert.notEqual(missingDatabase.status, 0);
+    assert.match(missingDatabase.stderr, /PostgreSQL storage requires DATABASE_URL/);
+  } finally {
+    fs.rmSync(temporaryRoot, { recursive: true, force: true });
+  }
+});
+
+test('PostgreSQL storage is encrypted and serializes writers across server instances', async t => {
+  const databaseUrl = process.env.TEST_POSTGRES_URL;
+  if (!databaseUrl) return t.skip('Set TEST_POSTGRES_URL to run PostgreSQL integration checks.');
+
+  const { Pool } = require('pg');
+  const admin = new Pool({ connectionString: databaseUrl });
+  const schema = `sunwise_smoke_${crypto.randomUUID().replaceAll('-', '')}`;
+  const migrationSchema = `${schema}_migration`;
+  const servers = [];
+  t.after(async () => {
+    for (const server of servers) await stopServer(server);
+    await admin.query(`DROP SCHEMA IF EXISTS "${schema}" CASCADE`);
+    await admin.query(`DROP SCHEMA IF EXISTS "${migrationSchema}" CASCADE`);
+    await admin.end();
+  });
+
+  const migrationRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'sunwise-pg-migration-'));
+  t.after(() => fs.rmSync(migrationRoot, { recursive: true, force: true }));
+  const sourceStore = path.join(migrationRoot, 'store.json');
+  const encryptionKey = crypto.randomBytes(32).toString('base64');
+  const fixture = { installers: [{ id: 'migrated', email: 'migrated@example.test' }], sessions: [] };
+  fs.writeFileSync(sourceStore, JSON.stringify(fixture));
+  const migrationEnv = {
+    ...process.env,
+    NODE_ENV: 'test',
+    DATABASE_URL: databaseUrl,
+    DATABASE_SCHEMA: migrationSchema,
+    DATA_ENCRYPTION_KEY: encryptionKey
+  };
+  execFileSync(process.execPath, [path.join(root, 'migrate-to-postgres.js'), sourceStore], { env: migrationEnv, stdio: 'pipe' });
+  const migratedPayload = await admin.query(`SELECT payload FROM "${migrationSchema}"."sunwise_workspace_state" WHERE id = 1`);
+  assert.equal(migratedPayload.rows.length, 1);
+  assert.doesNotMatch(migratedPayload.rows[0].payload, /migrated@example\.test/);
+  assert.deepEqual(decodeStore(migratedPayload.rows[0].payload, Buffer.from(encryptionKey, 'base64'), { requireEncryption: true }), fixture);
+  assert.throws(() => execFileSync(process.execPath, [path.join(root, 'migrate-to-postgres.js'), sourceStore], { env: migrationEnv, stdio: 'pipe' }));
+  assert.equal(fs.readFileSync(sourceStore, 'utf8'), JSON.stringify(fixture), 'migration must leave the source store intact');
+
+  const rotatedKey = crypto.randomBytes(32).toString('base64');
+  const rotationEnv = {
+    ...migrationEnv,
+    OLD_DATA_ENCRYPTION_KEY: encryptionKey,
+    DATA_ENCRYPTION_KEY: rotatedKey
+  };
+  execFileSync(process.execPath, [path.join(root, 'rotate-postgres-key.js')], { env: rotationEnv, stdio: 'pipe' });
+  const rotatedPayload = await admin.query(`SELECT payload FROM "${migrationSchema}"."sunwise_workspace_state" WHERE id = 1`);
+  assert.deepEqual(decodeStore(rotatedPayload.rows[0].payload, Buffer.from(rotatedKey, 'base64'), { requireEncryption: true }), fixture);
+  assert.throws(() => decodeStore(rotatedPayload.rows[0].payload, Buffer.from(encryptionKey, 'base64'), { requireEncryption: true }));
+  assert.equal(fs.readFileSync(sourceStore, 'utf8'), JSON.stringify(fixture), 'key rotation must not alter the migration source');
+  const rotatedRuntime = await startServer({
+    STORAGE_BACKEND: 'postgres',
+    DATABASE_URL: databaseUrl,
+    DATABASE_SCHEMA: migrationSchema,
+    DATA_ENCRYPTION_KEY: rotatedKey
+  });
+  servers.push(rotatedRuntime);
+  assert.equal((await fetch(`${rotatedRuntime.base}/healthz`)).status, 200, 'the app must read the rotated database with the replacement key');
+
+  await admin.query(`CREATE SCHEMA "${schema}"`);
+  const env = {
+    STORAGE_BACKEND: 'postgres',
+    DATABASE_URL: databaseUrl,
+    DATABASE_SCHEMA: schema,
+    DATA_ENCRYPTION_KEY: encryptionKey
+  };
+  servers.push(await startServer(env));
+  servers.push(await startServer(env));
+
+  const registered = await api(servers[0], '/api/register', {
+    method: 'POST',
+    body: { name: 'Database Installer', email: 'database@example.test', password: 'Database-password-123' }
+  });
+  assert.equal(registered.response.status, 201);
+  const cookie = registered.response.headers.get('set-cookie').split(';')[0];
+  const first = await api(servers[0], '/api/workspace', {
+    method: 'PUT', cookie,
+    body: {
+      baseVersion: 1,
+      workspace: { projects: [{ id: 'pg-project', name: 'PostgreSQL Project' }], catalog: [], invoices: [] }
+    }
+  });
+  assert.equal(first.response.status, 200);
+  const shared = await api(servers[1], '/api/workspace', { cookie });
+  assert.equal(shared.response.status, 200);
+  assert.equal(shared.data.version, 2);
+
+  const conflicts = await Promise.all([
+    api(servers[0], '/api/workspace', {
+      method: 'PUT', cookie,
+      body: { baseVersion: 2, workspace: { projects: [{ id: 'writer-a', name: 'Writer A' }], catalog: [], invoices: [] } }
+    }),
+    api(servers[1], '/api/workspace', {
+      method: 'PUT', cookie,
+      body: { baseVersion: 2, workspace: { projects: [{ id: 'writer-b', name: 'Writer B' }], catalog: [], invoices: [] } }
+    })
+  ]);
+  assert.deepEqual(conflicts.map(item => item.response.status).sort(), [200, 409]);
+
+  const finalState = await api(servers[1], '/api/workspace', { cookie });
+  assert.equal(finalState.data.version, 3);
+  assert.ok(['writer-a', 'writer-b'].includes(finalState.data.workspace.projects[0].id));
+
+  const stored = await admin.query(`SELECT payload FROM "${schema}"."sunwise_workspace_state" WHERE id = 1`);
+  assert.equal(stored.rows.length, 1);
+  assert.match(stored.rows[0].payload, /sunwise-aes-256-gcm-v1/);
+  assert.doesNotMatch(stored.rows[0].payload, /database@example\.test/);
+  const decoded = decodeStore(stored.rows[0].payload, Buffer.from(encryptionKey, 'base64'), { requireEncryption: true });
+  assert.equal(decoded.installers[0].email, 'database@example.test');
+});
+
+test('installer, customer, invoice, security, and production smoke flows', async t => {
+  const dev = await startServer();
+  t.after(() => stopServer(dev));
+
+  const landing = await fetch(`${dev.base}/`);
+  assert.equal(landing.status, 200);
+  const head = await fetch(`${dev.base}/`, { method: 'HEAD' });
+  assert.equal(head.status, 200);
+  assert.equal(await head.text(), '', 'HEAD requests must not receive an asset body');
+  const unsupportedStaticMethod = await fetch(`${dev.base}/styles.css`, { method: 'POST' });
+  assert.equal(unsupportedStaticMethod.status, 405);
+  assert.match(unsupportedStaticMethod.headers.get('allow'), /GET, HEAD/);
+  for (const path of ['/workspace', '/index.html', '/landing.html', '/landing.js', '/styles.css', '/app.js', '/startup.js', '/dashboard-greeting.js', '/manifest.webmanifest', '/sunwise-icon.svg', '/service-worker.js', '/robots.txt']) {
+    assert.equal((await fetch(`${dev.base}${path}`)).status, 200, `Linked app resource ${path} must resolve`);
+  }
+  const health = await fetch(`${dev.base}/healthz`);
+  assert.equal(health.status, 200);
+  assert.equal((await health.json()).status, 'ok');
+  const workspacePage = await fetch(`${dev.base}/workspace`);
+  assert.equal(workspacePage.status, 200);
+  assert.match(workspacePage.headers.get('x-robots-tag'), /noindex/);
+  assert.match(await workspacePage.text(), /class="brand" href="\/workspace"/);
+  assert.equal((await fetch(`${dev.base}/dashboard-greeting.js`)).status, 200);
+  assert.equal((await fetch(`${dev.base}/data/store.json`)).status, 404);
+
+  const compressed = await rawGet(`${dev.base}/app.js`, { 'Accept-Encoding': 'gzip' });
+  assert.equal(compressed.response.statusCode, 200);
+  assert.equal(compressed.response.headers['content-encoding'], 'gzip');
+  assert.equal(compressed.response.headers.vary, 'Accept-Encoding');
+  const decoded = await gunzip(compressed.body);
+  assert.ok(decoded.length > 200_000);
+  assert.ok(compressed.body.length < decoded.length * 0.4);
+
+  let result = await api(dev, '/api/logout', { method: 'POST', body: {}, origin: 'https://attacker.example' });
+  assert.equal(result.response.status, 403, 'reject cross-origin state changes');
+
+  result = await api(dev, '/api/register', {
+    method: 'POST',
+    body: { name: 'Smoke Installer', email: 'installer@example.test', password: 'Test-password-123' }
+  });
+  assert.equal(result.response.status, 201);
+  const cookie = result.response.headers.get('set-cookie').split(';')[0];
+  assert.match(cookie, /^sunwise_session=/);
+  assert.ok(fs.readdirSync(path.join(dev.temporaryRoot, 'data')).some(file => /^store\.json\.\d{4}-\d{2}-\d{2}\.bak$/.test(file)));
+
+  for (let attempt = 0; attempt < 7; attempt++) {
+    result = await api(dev, '/api/register', { method: 'POST', body: { name: 'x' }, headers: { 'X-Forwarded-For': `203.0.113.${attempt + 1}` } });
+    assert.equal(result.response.status, 400);
+  }
+  result = await api(dev, '/api/register', { method: 'POST', body: { name: 'Smoke Installer', email: 'another@example.test', password: 'Test-password-123' }, headers: { 'X-Forwarded-For': '192.0.2.250' } });
+  assert.equal(result.response.status, 429, 'bound repeated account creation attempts from one IP');
+
+  result = await api(dev, '/api/workspace', {
+    method: 'PUT',
+    cookie,
+    body: {
+      baseVersion: 1,
+      workspace: {
+        projects: [{ id: 'project-1', name: 'Smoke Solar', customer: 'Test Customer', city: 'Lagos', status: 'Quote ready', items: [{ catalogId: 'battery-1', label: 'Example Battery', qty: 1, price: 1000, cost: 700 }], appliances: [], design: { battery: 5 } }],
+        catalog: [{ id: 'battery-1', category: 'Battery', brand: 'Example', name: 'Battery', price: 1000, cost: 700, warrantyYears: 8 }],
+        invoices: [{ id: 'invoice-1', projectId: 'project-1', stage: 'Deposit', amount: 1000, paid: 0, due: '2026-12-15', status: 'Unpaid', items: [{ catalogId: 'battery-1', label: 'Example Battery', qty: 1, price: 1000, cost: 700 }] }]
+      }
+    }
+  });
+  assert.equal(result.response.status, 200);
+  assert.equal(result.data.version, 2);
+
+  const conflict = await api(dev, '/api/workspace', {
+    method: 'PUT', cookie,
+    body: { baseVersion: 1, workspace: { projects: [], catalog: [], invoices: [] } }
+  });
+  assert.equal(conflict.response.status, 409, 'reject a stale workspace write');
+
+  result = await api(dev, '/api/projects/project-1/customer-link', { method: 'POST', cookie, body: {} });
+  assert.equal(result.response.status, 200);
+  const oldToken = result.data.token;
+  assert.equal(new URL(result.data.url).pathname, `/customer/${oldToken}`);
+  let customer = await api(dev, `/api/customer/${oldToken}`);
+  assert.equal(customer.response.status, 200);
+  assert.equal(customer.data.project.name, 'Smoke Solar');
+  assert.equal(customer.data.project.items[0].price, 1000);
+  assert.equal(customer.data.project.items[0].warrantyYears, 8);
+  assert.equal(Object.hasOwn(customer.data.project.items[0], 'cost'), false, 'never expose installer purchase cost');
+  assert.equal(Object.hasOwn(customer.data.invoices[0].items[0], 'cost'), false, 'strip private cost from invoice snapshots');
+
+  result = await api(dev, `/api/customer/${oldToken}/accept`, { method: 'POST', body: {} });
+  assert.equal(result.response.status, 200);
+  assert.equal(result.data.status, 'Customer accepted');
+
+  result = await api(dev, `/api/customer/${oldToken}/messages`, { method: 'POST', body: { message: 'Test customer message' } });
+  assert.equal(result.response.status, 200);
+  result = await api(dev, `/api/customer/${oldToken}/payment-notices`, {
+    method: 'POST', body: { invoiceId: 'invoice-1', amount: 250, reference: 'TRANSFER-001' }
+  });
+  assert.equal(result.response.status, 200);
+
+  let saved = await api(dev, '/api/workspace', { cookie });
+  assert.equal(saved.data.workspace.projects[0].customerMessages.at(-1).from, 'Customer');
+  assert.equal(saved.data.workspace.invoices[0].paymentNotices[0].reference, 'TRANSFER-001');
+  const workspace = saved.data.workspace;
+  workspace.projects[0].installationProgress = { stage: 'Installation scheduled', scheduledDate: '2026-12-20', note: 'Materials ready' };
+  workspace.invoices[0].paid = 250;
+  workspace.invoices[0].status = 'Part paid';
+  workspace.invoices[0].pendingRevision = { revision: 2, stage: 'Balance', amount: 1200, due: '2026-12-30', status: 'Awaiting customer', items: [] };
+  result = await api(dev, '/api/workspace', {
+    method: 'PUT', cookie,
+    body: { baseVersion: saved.data.version, workspace }
+  });
+  assert.equal(result.response.status, 200);
+
+  customer = await api(dev, `/api/customer/${oldToken}`);
+  assert.equal(customer.data.project.installationProgress.stage, 'Installation scheduled');
+  assert.equal(customer.data.invoices[0].paid, 250);
+  assert.equal(customer.data.invoices[0].status, 'Part paid');
+  assert.equal(customer.data.invoices[0].pendingRevision.amount, 1200);
+
+  result = await api(dev, `/api/customer/${oldToken}/accept-invoice`, { method: 'POST', body: { invoiceId: 'invoice-1' } });
+  assert.equal(result.response.status, 200);
+  customer = await api(dev, `/api/customer/${oldToken}`);
+  assert.equal(customer.data.invoices.length, 1);
+  assert.equal(customer.data.invoices[0].id, 'invoice-1-R2');
+  assert.equal(customer.data.invoices[0].paid, 250);
+
+  result = await api(dev, '/api/projects/project-1/customer-link', { method: 'POST', cookie, body: {} });
+  const newToken = result.data.token;
+  assert.equal((await api(dev, `/api/customer/${oldToken}`)).response.status, 404, 'rotate the old bearer link');
+  assert.equal((await api(dev, `/api/customer/${newToken}`)).response.status, 200);
+  result = await api(dev, `/api/projects/project-1/customer-link/revoke`, { method: 'POST', cookie, body: {} });
+  assert.equal(result.response.status, 200);
+  assert.equal((await api(dev, `/api/customer/${newToken}`)).response.status, 404);
+
+  result = await api(dev, '/api/logout', { method: 'POST', cookie, body: {} });
+  assert.equal(result.response.status, 200);
+  assert.equal((await api(dev, '/api/workspace', { cookie })).response.status, 401);
+
+  for (let attempt = 0; attempt < 8; attempt++) {
+    result = await api(dev, '/api/login', {
+      method: 'POST',
+      body: { email: 'installer@example.test', password: 'Incorrect-password' }
+    });
+    assert.equal(result.response.status, 401);
+  }
+  result = await api(dev, '/api/login', {
+    method: 'POST',
+    body: { email: 'installer@example.test', password: 'Incorrect-password' }
+  });
+  assert.equal(result.response.status, 429, 'limit repeated password failures');
+
+  fs.writeFileSync(path.join(dev.temporaryRoot, 'data', 'store.json'), '{corrupt');
+  assert.equal((await fetch(`${dev.base}/healthz`)).status, 503, 'report invalid persisted data as unavailable');
+
+  const productionKey = crypto.randomBytes(32).toString('base64');
+  const prod = await startServer({ NODE_ENV: 'production', STORAGE_BACKEND: 'file', PUBLIC_ORIGIN: 'https://sunwise.example', DATA_ENCRYPTION_KEY: productionKey });
+  t.after(() => stopServer(prod));
+  const productionHome = await fetch(`${prod.base}/`);
+  assert.equal(productionHome.status, 200);
+  const productionHtml = await productionHome.text();
+  assert.match(productionHtml, /rel="canonical" href="https:\/\/sunwise\.example\/"/);
+  assert.match(productionHtml, /property="og:url" content="https:\/\/sunwise\.example\/"/);
+  assert.match(productionHome.headers.get('strict-transport-security'), /max-age=/);
+  const sitemap = await fetch(`${prod.base}/sitemap.xml`);
+  assert.equal(sitemap.status, 200);
+  assert.match(await sitemap.text(), /<loc>https:\/\/sunwise\.example\/<\/loc>/);
+  const robots = await fetch(`${prod.base}/robots.txt`);
+  assert.match(await robots.text(), /Sitemap: https:\/\/sunwise\.example\/sitemap\.xml/);
+  const scriptPolicy = productionHome.headers.get('content-security-policy').match(/script-src[^;]+/)[0];
+  assert.doesNotMatch(scriptPolicy, /unsafe-inline/);
+  result = await api(prod, '/api/logout', { method: 'POST', body: {}, origin: 'https://attacker.example' });
+  assert.equal(result.response.status, 403, 'production rejects cross-origin writes');
+
+  result = await api(prod, '/api/register', {
+    method: 'POST',
+    origin: 'https://sunwise.example',
+    body: { name: 'Production Test', email: 'prod@example.test', password: 'Test-password-123' }
+  });
+  assert.equal(result.response.status, 201);
+  const prodCookie = result.response.headers.get('set-cookie');
+  assert.match(prodCookie, /; Secure/);
+  const encryptedStore = fs.readFileSync(path.join(prod.temporaryRoot, 'data', 'store.json'), 'utf8');
+  assert.match(encryptedStore, /sunwise-aes-256-gcm-v1/);
+  assert.doesNotMatch(encryptedStore, /prod@example\.test/);
+  const productionBackups = fs.readdirSync(path.join(prod.temporaryRoot, 'data')).filter(file => file.endsWith('.bak'));
+  assert.ok(productionBackups.length > 0);
+  for (const backup of productionBackups) {
+    const contents = fs.readFileSync(path.join(prod.temporaryRoot, 'data', backup), 'utf8');
+    assert.match(contents, /sunwise-aes-256-gcm-v1/);
+    assert.doesNotMatch(contents, /prod@example\.test/);
+  }
+  const prodSession = prodCookie.split(';')[0];
+  result = await api(prod, '/api/workspace', {
+    method: 'PUT', cookie: prodSession, origin: 'https://sunwise.example',
+    body: { baseVersion: 1, workspace: { projects: [{ id: 'prod-1', name: 'Public link', status: 'Quote ready', items: [], appliances: [], design: {} }], catalog: [], invoices: [] } }
+  });
+  assert.equal(result.response.status, 200);
+  result = await api(prod, '/api/projects/prod-1/customer-link', { method: 'POST', cookie: prodSession, body: {}, origin: 'https://sunwise.example' });
+  assert.equal(new URL(result.data.url).origin, 'https://sunwise.example');
+  const privateCustomerPage = await fetch(`${prod.base}/customer/${result.data.token}`);
+  assert.match(privateCustomerPage.headers.get('cache-control'), /no-store/);
+  assert.match(privateCustomerPage.headers.get('x-robots-tag'), /noindex/);
+});

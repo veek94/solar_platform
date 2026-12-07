@@ -1,0 +1,13 @@
+{
+  "name": "Sunwise Solar Workspace",
+  "short_name": "Sunwise",
+  "description": "Solar project and site survey workspace for Nigerian installers.",
+  "start_url": "/workspace",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#f7f8f3",
+  "theme_color": "#14372c",
+  "icons": [
+    { "src": "sunwise-icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any maskable" }
+  ]
+}

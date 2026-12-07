@@ -1,0 +1,119 @@
+# Deployment and production readiness
+
+## Current status
+
+The server now supports a PostgreSQL backend for production and an encrypted JSON file backend for local development or single-instance compatibility. PostgreSQL stores an AES-256-GCM encrypted state payload and serializes writes with a transaction row lock, so multiple app instances do not overwrite one another. The payload is still one shared document: writes serialize globally, and this design will become a throughput and size limit as the business grows.
+
+The application is not ready for a public launch until a managed PostgreSQL service, HTTPS domain, automated database backups, and a restore drill are configured. Account recovery, operational monitoring, incident response, and a qualified security review are also still needed. Validate the system-sizing assumptions and invoice wording with qualified installers and local accounting requirements.
+
+## Source control and hosting choice
+
+GitHub stores the project source code; Vercel and Render host deployments. They are different parts of the setup, and a GitHub repository is optional when deploying with the Vercel CLI. Vercel documents direct CLI deployment with `vercel` and `vercel --prod` ([CLI deployment guide](https://vercel.com/docs/projects/deploy-from-cli)).
+
+This codebase currently starts a conventional Node.js HTTP server with `server.js`, and is prepared for a long-running Node.js service backed by PostgreSQL. Use Render or another host that runs a persistent Node.js web service for the current architecture. Vercel's Node.js runtime runs function entrypoints ([Node.js runtime](https://vercel.com/docs/functions/runtimes/node-js)); deploying this app there requires adapting its server routes to Vercel Functions and connecting them to a separate managed PostgreSQL database. Do not treat a successful CLI upload as proof that the current server is compatible or production-ready.
+
+## PostgreSQL production setup
+
+Use Node.js 24 or 26. Install locked dependencies with `npm ci`. Create a managed PostgreSQL database in the same region as the web service, require TLS, enable automated backups or point-in-time recovery, and keep a separate protected copy of the application encryption key. Configure the app to use the provider's private/internal database URL. Restrict public database access; if you migrate from your computer using an external URL, allow only your current IP temporarily, then remove that rule and switch the deployed service to the internal URL.
+
+Use [.env.example](.env.example) as a variable checklist, then set values in the hosting provider's secret/configuration panel. It is only a reference file; the server does not load dotenv files. Do not commit secrets to this repository:
+
+- `NODE_ENV=production`
+- `NODE_VERSION=24.22.1` when the hosting provider needs an explicit Node.js runtime pin
+- `PUBLIC_ORIGIN=https://your-real-domain.example`
+- `DATABASE_URL` with a PostgreSQL connection URL
+- `DATA_ENCRYPTION_KEY` containing base64 encoding of exactly 32 cryptographically random bytes
+- `KYC_RETENTION_DAYS` set to a privacy-policy-approved integer from 1 to 36500 before production accepts government-ID submissions; database backups or the file backend's dated snapshots may retain encrypted copies until their own expiry
+- `DATABASE_SCHEMA` if the database should use a schema other than `public` (optional)
+- `DATABASE_CA_FILE` if the provider requires a custom server CA certificate (optional)
+- `TRUST_PROXY=true` only when a trusted host proxy sets/appends `X-Forwarded-For`; for Render, enable it so IP-based throttles use the visitor address forwarded by Render
+- `PORT` is assigned by the hosting platform; `4173` is only the local-development fallback
+- `HOST=0.0.0.0` if the platform requires an explicit bind address
+
+PostgreSQL is the default production backend. Startup fails if the HTTPS origin, database URL, or encryption key is missing. Production PostgreSQL connections require verified TLS; `sslmode=disable` is rejected. The server validates the certificate by default and supports `sslrootcert`, or the `DATABASE_CA_FILE` setting, for a custom CA. Connections and statements have bounded timeouts so database or lock stalls fail instead of leaving requests waiting indefinitely. Keep provider credentials and the encryption key in the host's secret manager. Losing the encryption key makes the application data unrecoverable.
+
+`PUBLIC_ORIGIN` must be the bare HTTPS origin, such as `https://sunwise.example`, without a path or query. The server uses it to publish the landing page's canonical and social URLs and to generate `/sitemap.xml` plus the sitemap entry in `/robots.txt`.
+
+### Migrate an existing local store
+
+Generate the key in PowerShell and keep it only in the current shell and the hosting secret manager:
+
+```powershell
+$env:DATA_ENCRYPTION_KEY = node -e "process.stdout.write(require('node:crypto').randomBytes(32).toString('base64'))"
+```
+
+Set `DATABASE_URL` to the destination database and run this once before starting the app:
+
+```powershell
+npm run migrate-to-postgres -- .\data\store.json
+```
+
+The command accepts a development JSON store or an existing encrypted JSON store, writes an encrypted copy to an empty PostgreSQL store, and leaves the source untouched. It refuses to overwrite a database that already has application state. Do not start the application against the destination until the migration finishes: a first startup initializes an empty state row if one is missing.
+
+### Rotate the PostgreSQL encryption key
+
+Take a provider backup first, stop every app instance, and keep the old key in the secret manager. Set `OLD_DATA_ENCRYPTION_KEY` to the current key and `DATA_ENCRYPTION_KEY` to a newly generated key in the command environment, then run:
+
+```powershell
+npm run rotate-postgres-key
+```
+
+The command locks the encrypted state row, verifies and decrypts it with the old key, and re-encrypts it with the new key in one transaction. If verification or the write fails, the transaction rolls back. After it succeeds, update the app's `DATA_ENCRYPTION_KEY` to the new value and restart every instance. Retain the old key for as long as any backups encrypted with it need to remain restorable. Do not rotate while app instances are running; they still hold the old key in memory.
+
+To restore PostgreSQL data, use the managed provider's point-in-time restore into a new database, then update `DATABASE_URL` and restart the app. Because the payload is encrypted before it enters PostgreSQL, database snapshots contain encrypted application state. Test the provider's restore process before onboarding real customers.
+
+## Legacy encrypted file backend
+
+The file backend is not safe for multiple app instances. To use it in production, explicitly set `STORAGE_BACKEND=file`, set `DATA_DIR` to a persistent writable volume, and run exactly one app instance. The store and dated snapshots are AES-256-GCM encrypted. This mode is for compatibility and small single-instance installations; PostgreSQL is preferred.
+
+Convert a plaintext local store to an encrypted file copy without modifying the source:
+
+```powershell
+npm run encrypt-store -- .\data\store.json .\migration\store.json
+```
+
+The destination must not already exist. Deploy it as `store.json` inside `DATA_DIR` and supply the same key through the host's secret configuration. To restore a dated encrypted snapshot, stop the app and run:
+
+```powershell
+npm run restore-store -- <snapshot-file> <empty-data-directory>
+```
+
+The restore command verifies the authentication tag and data structure, refuses to overwrite a non-empty directory, and leaves the snapshot untouched. It does not replace a managed backup service or a tested host recovery plan.
+
+## Container and CI
+
+The repository includes a non-root Node 24 container image and a `/healthz` readiness endpoint. Build with:
+
+```powershell
+docker build -t sunwise .
+```
+
+The image installs only locked production dependencies. For PostgreSQL, configure the environment variables above in the hosting provider and do not mount a local data volume. For file storage, mount a persistent writable volume at `/app/data` and set `STORAGE_BACKEND=file`.
+
+The GitHub Actions workflow runs on pushes, pull requests, and weekly; it can also be started manually. It runs `npm ci`, `npm audit`, and the smoke suite on Node 24 and 26, and builds the container. The test job starts PostgreSQL 18 and exercises encrypted migration, shared reads, and competing updates through two app instances. Local runs without `TEST_POSTGRES_URL` skip that database integration test:
+
+```powershell
+npm test
+```
+
+The suite does not replace browser-based interaction testing or a security review. Application rate limits for sign-in, account creation, KYC submissions, and customer writes are in memory and apply per app process; configure edge or provider rate limits for these routes when running multiple instances. Set `TRUST_PROXY=true` only when the app is reachable through a trusted proxy that overwrites or appends `X-Forwarded-For`; Render forwards the visitor address in that header. Do not enable it behind a proxy that allows clients to spoof the trusted rightmost address. Edge rate limits remain recommended.
+
+## Included protections
+
+- Passwords use salted asynchronous scrypt hashes; session cookies are HttpOnly, SameSite Strict, and Secure in production. Active sessions are capped at 20 per installer, with older sessions revoked first.
+- Signed-in installers can change their password after re-authenticating with the current password; the server revokes the account's other active sessions. Email-based password recovery is not configured.
+- Installer account settings include business profile fields and a government-ID submission form. Files accept PDF/JPEG/PNG up to 4 MB each, are separately AES-256-GCM encrypted before persistence, and are not returned by customer or profile APIs. Production uploads require both `DATA_ENCRYPTION_KEY` and `KYC_RETENTION_DAYS`; the expiry date is shown to installers, and expired submissions are removed from active workspace data on startup, during saves, and by a daily cleanup. Installers can remove submissions sooner; database backups or the file backend's dated snapshots may retain encrypted copies until their configured expiry.
+- Server-backed workspace data is not cached in browser local storage; the UI warns before leaving with unsynced edits.
+- Production state-changing API requests require a same-origin `Origin` header.
+- Public file serving is allowlisted; workspace data and database credentials are not served as static assets.
+- Responses include a content security policy, browser security headers, compression for text assets, and private-route noindex headers.
+- HTTP request and header timeouts are configured. In-memory abuse counters expire and have fixed size limits.
+- Unexpected API failures return a request ID and emit structured server logs without request bodies, cookies, or customer-link bearer tokens.
+- Corrupt or unreadable workspace data causes startup or health checks to fail rather than returning an empty workspace.
+- PostgreSQL payloads and legacy file stores are authenticated AES-256-GCM encrypted.
+- Customer portal updates refresh automatically; bearer links expire after 30 days and can be revoked or replaced.
+- Customer portal bearer URLs bypass the offline cache, and server responses for private portal pages are not stored by the browser.
+
+## Still required before public launch
+
+Provision the production database and hosting, configure the real HTTPS domain and secrets, enable monitored provider backups, and complete a restore drill. Before collecting real identity documents, publish a privacy notice that matches `KYC_RETENTION_DAYS` and the backup or snapshot expiry, restrict and define the human verification process, and confirm deletion and backup-expiry procedures. The app currently records submissions as pending; it does not include a reviewer/admin queue or automated identity checks. Add managed account recovery and an operational process for support, incident response, and data deletion. Customer reminders are not delivered by email or WhatsApp, online payment processing is not included, and bank transfers are confirmed manually by installers. Run visual browser checks for the installer and customer workflows and commission a security review before onboarding real users.

@@ -1,0 +1,21 @@
+{
+  "name": "sunwise-solar-workspace",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Solar installer project and customer workspace",
+  "scripts": {
+    "start": "node server.js",
+    "test": "node --test smoke-test.js",
+    "encrypt-store": "node encrypt-store.js",
+    "restore-store": "node restore-store.js",
+    "migrate-to-postgres": "node migrate-to-postgres.js",
+    "rotate-postgres-key": "node rotate-postgres-key.js"
+  },
+  "engines": {
+    "node": "^24 || ^26"
+  },
+  "dependencies": {
+    "nodemailer": "10.6.4",
+    "pg": "^8.23.1"
+  }
+}
