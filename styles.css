@@ -255,3 +255,9 @@ a.text-button{text-decoration:none;display:inline-block}
   .quote-print-document .portal-brand,.quote-print-document .portal-hero{break-inside:avoid!important;page-break-inside:avoid!important}
   .quote-print-document .portal-line{break-inside:avoid!important;page-break-inside:avoid!important}
 }
+/* Nested dialogs keep their parent workflow available through an explicit back control. */
+.modal-heading-group{display:flex;align-items:flex-start;gap:12px;min-width:0}
+.modal-back{flex:0 0 34px;width:34px;height:34px;margin-top:-3px;border:1px solid var(--line);border-radius:10px;background:#f7f9f5;color:var(--forest);font-size:22px;line-height:1;display:grid;place-items:center;transition:background-color .18s ease,transform .18s ease}
+.modal-back:hover{background:var(--mint);transform:translateX(-2px)}
+.modal-back:focus-visible{outline:3px solid #80b892;outline-offset:2px}
+@media(max-width:480px){.modal-head{gap:10px}.modal-heading-group{gap:8px}.modal-back{width:32px;height:32px;flex-basis:32px}}

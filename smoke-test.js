@@ -29,6 +29,58 @@ test('all shipped JavaScript files parse before deployment', () => {
   assert.match(server, /await scrypt\(/, 'account creation and sign-in must use asynchronous password derivation');
 });
 
+test('nested dialogs expose a back action that restores the prior dialog', () => {
+  const source = fs.readFileSync(path.join(root, 'app.js'), 'utf8');
+  const lines = source.split(/\r?\n/);
+  const definitions = [
+    lines.find(line => line.startsWith('const modalHistory=')),
+    lines.find(line => line.startsWith('function showModal(')),
+    lines.find(line => line.startsWith('function backModal(')),
+    lines.find(line => line.startsWith('function closeModal('))
+  ];
+  assert.ok(definitions.every(Boolean), 'dialog navigation functions should be present');
+  const modalRoot = {
+    html: '', modalScroll: 0, bodyScroll: 0,
+    set innerHTML(value) { this.html = value; this.modalScroll = 0; this.bodyScroll = 0; },
+    get innerHTML() { return this.html; },
+    querySelector(selector) {
+      if (selector === '.modal') {
+        if (!this.html.includes('class="modal ')) return null;
+        return {
+          get scrollTop() { return modalRoot.modalScroll; },
+          set scrollTop(value) { modalRoot.modalScroll = value; },
+          querySelector(innerSelector) {
+            if (innerSelector === '.modal-head h2') return { textContent: modalRoot.html.match(/<h2>(.*?)<\/h2>/)?.[1] || '' };
+            if (innerSelector === '.modal-body') return {
+              get scrollTop() { return modalRoot.bodyScroll; },
+              set scrollTop(value) { modalRoot.bodyScroll = value; }
+            };
+            return null;
+          }
+        };
+      }
+      return null;
+    }
+  };
+  const context = { document: { querySelector: selector => selector === '#modal-root' ? modalRoot : null }, esc: value => String(value) };
+  vm.runInNewContext(definitions.join('\n'), context);
+  context.showModal('Project details', 'Parent project', '<input value="draft">');
+  modalRoot.modalScroll = 84;
+  modalRoot.bodyScroll = 29;
+  context.showModal('Edit quotation', 'Update project quote', '<input value="child">');
+  assert.match(modalRoot.html, /data-action="back-modal" aria-label="Back to previous dialog"/);
+  context.backModal();
+  assert.match(modalRoot.html, /<h2>Project details<\/h2>/);
+  assert.match(modalRoot.html, /value="draft"/);
+  assert.doesNotMatch(modalRoot.html, /data-action="back-modal"/);
+  assert.equal(modalRoot.modalScroll, 84);
+  assert.equal(modalRoot.bodyScroll, 29);
+  assert.match(source, /if\(a==='back-modal'\)backModal\(\)/);
+  context.closeModal();
+  context.showModal('New project', 'Start fresh', '<form></form>');
+  assert.doesNotMatch(modalRoot.html, /data-action="back-modal"/);
+});
+
 test('deployment environment template lists required settings without secrets', () => {
   const template = fs.readFileSync(path.join(root, '.env.example'), 'utf8');
   const docs = fs.readFileSync(path.join(root, 'DEPLOYMENT.md'), 'utf8');
