@@ -81,6 +81,14 @@ test('nested dialogs expose a back action that restores the prior dialog', () =>
   assert.doesNotMatch(modalRoot.html, /data-action="back-modal"/);
 });
 
+test('sidebar quick guide is a real button wired directly to the guided tour', () => {
+  const shell = fs.readFileSync(path.join(root, 'index.html'), 'utf8');
+  const app = fs.readFileSync(path.join(root, 'app.js'), 'utf8');
+  assert.match(shell, /<button type="button" class="text-button" data-action="start-guide">Take the quick guide/);
+  assert.match(app, /link\.addEventListener\('click',event=>\{event\.preventDefault\(\);startGuidedTour\('installer'\)\}\)/);
+  assert.match(app, /link\.dataset\.guideBound!=='true'/);
+});
+
 test('deployment environment template lists required settings without secrets', () => {
   const template = fs.readFileSync(path.join(root, '.env.example'), 'utf8');
   const docs = fs.readFileSync(path.join(root, 'DEPLOYMENT.md'), 'utf8');
@@ -589,7 +597,7 @@ test('dashboard greeting uses the installer name and local time', () => {
   assert.match(appSource, /profile-copy strong'\)\.textContent='This device'/, 'device-only mode must not display a sample installer identity');
   assert.match(shell, /dashboard-greeting\.js"><\/script>\s*<script src="\/app\.js/);
   assert.match(shell, /<a class="brand" href="\/workspace"/);
-  assert.match(shell, /<a class="text-button" href="\/#workflow">/);
+  assert.match(shell, /<button type="button" class="text-button" data-action="start-guide">Take the quick guide/);
   assert.doesNotMatch(shell, /data-action="learn"|Tunde Adeyemi|class="icon-button notification"/);
   assert.match(fs.readFileSync(path.join(root, 'landing.html'), 'utf8'), /id="workflow"/);
 });
