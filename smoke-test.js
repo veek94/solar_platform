@@ -451,7 +451,7 @@ test('customer invoice print uses installer branding and flows across pages', ()
     assert.doesNotMatch(printFunction, /sunwise\.|INSTALLER WORKSPACE/);
   }
   assert.match(app, /brand\.textContent=businessName;const invoiceLabel=document\.createElement\('span'\)/);
-  assert.match(server, /businessName:String\(installer\.businessProfile\?\.businessName\|\|installer\.name/);
+  assert.match(server, /businessName:String\(profile\.businessName\|\|installer\.name/);
   assert.match(css, /body\.printing-customer-invoice>\.customer-print-document\{position:static!important/);
   assert.match(css, /\.customer-print-document tr\{break-inside:avoid!important/);
   assert.match(css, /\.detail-tabs\{display:none!important\}/);
@@ -546,9 +546,10 @@ test('customer tracker entry animation does not restart on polling refreshes', (
   assert.match(app, /setTimeout\(\(\)=>document\.body\.classList\.add\('customer-portal-seen'\),900\)/);
 });
 
-test('mobile project details keep the copilot out of the action footer and render projects as cards', () => {
+test('mobile project details keep the copilot available above dialogs and render projects as cards', () => {
   const css = fs.readFileSync(path.join(root, 'styles.css'), 'utf8');
-  assert.match(css, /body:has\(#modal-root \.modal-backdrop\) \.sunwise-copilot-launcher\{display:none!important\}/);
+  assert.match(css, /\.sunwise-copilot-launcher\{z-index:45\}/);
+  assert.doesNotMatch(css, /body:has\(#modal-root \.modal-backdrop\) \.sunwise-copilot-launcher\{display:none!important\}/);
   assert.match(css, /\.modal-foot>\.inline-actions\{display:contents\}/);
   assert.match(css, /\.projects-table tbody tr:not\(:has\(\.empty-state\)\)\{position:relative;display:grid/);
   assert.match(css, /\.projects-table tbody td::before\{content:attr\(data-label\)/);
@@ -925,7 +926,7 @@ test('AI features fail closed when no provider key is configured and load only i
   response = await api(server, '/api/catalog/import-preview', { method: 'POST', cookie, body: { consent: true, name: 'supplier.xlsx', contentType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', data: 'UEsDBA==' } });
   assert.equal(response.response.status, 503);
   const html = await (await fetch(`${server.base}/workspace`)).text();
-  assert.match(html, /workspace-features\.js\?v=5/);
+  assert.match(html, /workspace-features\.js\?v=6/);
   for (const route of ['/workspace-features.js', '/api/copilot/status']) {
     const result = route.startsWith('/api/') ? await api(server, route, { cookie }) : { response: await fetch(`${server.base}${route}`) };
     assert.equal(result.response.status, 200, `${route} must be available`);

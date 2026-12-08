@@ -1074,10 +1074,10 @@ async function handleApi(req, res) {
       return result.notFound ? json(res, 404, { error: 'The installer submission was not found.' }) : json(res, 200, result);
     }
     if (method === 'POST' && pathname === '/api/account/kyc') {
-      if (production && !contactVerificationStatus(installer).canSubmitKyc) return json(res, 409, { error: 'Complete the installer name, business name, and address, then verify the account email and business phone before submitting KYC.' });
       if (!encryptionKey) return json(res, 503, { error: 'Government ID uploads require encrypted server storage. Configure DATA_ENCRYPTION_KEY before submitting documents.' });
       if (production && !kycRetentionDays) return json(res, 503, { error: 'ID submissions are paused until KYC_RETENTION_DAYS is configured and the retention period is included in your privacy notice.' });
       if (production && !kycReviewerInstallerId) return json(res, 503, { error: 'ID submissions are paused until KYC_REVIEWER_INSTALLER_ID is set to the designated account ID.' });
+      if (production && !contactVerificationStatus(installer).canSubmitKyc) return json(res, 409, { error: 'Complete the installer name, business name, and address, then verify the account email and business phone before submitting KYC.' });
       if (isKycReviewer(installer)) return json(res, 403, { error: 'The designated reviewer account cannot submit identity documents for review.' });
       const rateKey = `${installer.id}:${requestIp(req)}`;
       const rate = kycSubmissionRate.get(rateKey) || { count: 0, start: Date.now() };
