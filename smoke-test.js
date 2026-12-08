@@ -544,6 +544,56 @@ test('device workspace restoration tolerates incomplete cached data', () => {
   assert.deepEqual(serverWorkspace.projects[0].items, []);
   assert.deepEqual(serverWorkspace.catalog, []);
   assert.deepEqual(serverWorkspace.invoices, []);
+  assert.deepEqual(normalize({ quoteDefaults: [{ catalogId: 'starter-item', qty: 2 }] }).quoteDefaults, [{ catalogId: 'starter-item', qty: 2 }], 'installer quote defaults persist with the workspace');
+});
+
+test('installer quote defaults prefer adequate core equipment and choose configured AC/DC size bands', () => {
+  const source = fs.readFileSync(path.join(root, 'app.js'), 'utf8');
+  const assignment = source.split('\n').filter(line => line.startsWith('quoteItems=function(design)')).at(-2);
+  const lineBuilder = source.split('\n').find(line => line.startsWith('function quoteLineFromCatalog('));
+  assert.ok(assignment && lineBuilder, 'find the default quote builder and catalog line mapper');
+  assert.match(source, /data-action="manage-quote-defaults"/, 'make quote defaults reachable from the inventory toolbar');
+  assert.match(source, /data-action="save-quote-defaults"/, 'provide a save action for installer defaults');
+  assert.match(source, /button\.dataset\.action==='manage-quote-defaults'/, 'route the open action');
+  assert.match(source, /quoteSizingWarnings/, 'retain visible warnings when no configured electrical size band fits');
+  const makeQuoteItems = new Function('db', 'quoteItemsBeforeInstallerDefaults', 'normalizedQuoteDefaults', 'aCapacity', 'quoteLineFromCatalog', `${lineBuilder}\n${assignment}\nreturn quoteItems;`);
+  const catalog = [
+    { id: 'inv-old', category: 'Inverter', brand: 'Old', name: 'Inverter', capacity: 1, unit: 'kVA', price: 100, cost: 70, stock: 'In stock' },
+    { id: 'inv-pref', category: 'Inverter', brand: 'Preferred', name: 'Hybrid', capacity: 2, unit: 'kVA', price: 200, cost: 140, stock: 'In stock' },
+    { id: 'bat', category: 'Battery', brand: 'Brand', name: 'Battery', capacity: 5, unit: 'kWh', price: 300, cost: 210, stock: 'In stock' },
+    { id: 'panel-old', category: 'Solar panel', brand: 'Old', name: 'Panel', capacity: 600, unit: 'W', price: 50, cost: 35, stock: 'In stock' },
+    { id: 'panel-pref', category: 'Solar panel', brand: 'Preferred', name: 'Panel', capacity: 550, unit: 'W', price: 55, cost: 38, stock: 'In stock' },
+    { id: 'ac-cable-small', category: 'Cable', name: 'AC cable', dimension: '4 mm²', price: 10, cost: 7, stock: 'In stock' },
+    { id: 'ac-cable-large', category: 'Cable', name: 'AC cable', dimension: '6 mm²', price: 15, cost: 11, stock: 'In stock' },
+    { id: 'ac-breaker-small', category: 'Breaker', name: 'AC breaker', dimension: '16 A', price: 20, cost: 14, stock: 'In stock' },
+    { id: 'ac-breaker-large', category: 'Breaker', name: 'AC breaker', dimension: '32 A', price: 30, cost: 21, stock: 'In stock' },
+    { id: 'dc-cable-small', category: 'Cable', name: 'DC cable', dimension: '4 mm²', price: 10, cost: 7, stock: 'In stock' },
+    { id: 'dc-cable-large', category: 'Cable', name: 'DC cable', dimension: '6 mm²', price: 15, cost: 11, stock: 'In stock' },
+    { id: 'dc-breaker-small', category: 'Breaker', name: 'DC breaker', dimension: '16 A', price: 20, cost: 14, stock: 'In stock' },
+    { id: 'dc-breaker-large', category: 'Breaker', name: 'DC breaker', dimension: '32 A', price: 30, cost: 21, stock: 'In stock' },
+    { id: 'bos', category: 'Balance of systems (BoS)', name: 'Pegs and screws', price: 8, cost: 5, stock: 'In stock' }
+  ];
+  const defaults = [
+    { catalogId: 'inv-pref' }, { catalogId: 'panel-pref' }, { catalogId: 'bos', qty: 2 },
+    { catalogId: 'ac-cable-small', maxInverterKva: 1.5 }, { catalogId: 'ac-cable-large', maxInverterKva: 3 },
+    { catalogId: 'ac-breaker-small', maxInverterKva: 1.5 }, { catalogId: 'ac-breaker-large', maxInverterKva: 3 },
+    { catalogId: 'dc-cable-small', maxSolarKw: 1.2 }, { catalogId: 'dc-cable-large', maxSolarKw: 3 },
+    { catalogId: 'dc-breaker-small', maxSolarKw: 1.2 }, { catalogId: 'dc-breaker-large', maxSolarKw: 3 }
+  ];
+  const design = { inverter: 1, battery: 5, pv: 1.1 };
+  const quoteItemsBeforeInstallerDefaults = () => [
+    { label: 'Old Inverter', qty: 1, price: 100, cost: 70 },
+    { label: 'Brand Battery', qty: 1, price: 300, cost: 210 },
+    { label: 'Old Panel 600W', qty: 2, price: 50, cost: 35 }
+  ];
+  const builder = makeQuoteItems({ catalog }, quoteItemsBeforeInstallerDefaults, () => defaults, item => Number(item.capacity) || 0, (item, qty) => ({ catalogId: item.id, label: [item.brand, item.name, item.dimension].filter(Boolean).join(' '), qty, price: item.price || 0, cost: item.cost || 0 }));
+  const items = builder(design);
+  assert.ok(items.some(item => item.catalogId === 'inv-pref'), 'uses installer preferred inverter when it is large enough');
+  assert.ok(!items.some(item => item.label === 'Old Inverter'), 'removes the automatic inverter when the preference is adequate');
+  assert.equal(items.find(item => item.catalogId === 'panel-pref').qty, 2, 'calculates quantity from the selected panel wattage');
+  for (const id of ['ac-cable-small', 'ac-breaker-small', 'dc-cable-small', 'dc-breaker-small']) assert.ok(items.some(item => item.catalogId === id), `selects smallest configured size band covering ${id}`);
+  assert.equal(items.find(item => item.catalogId === 'bos').qty, 2, 'copies configured accessory quantities into the quote');
+  assert.ok(items.filter(item => item.sizingBasis).every(item => item.reviewRequired), 'marks automatically selected electrical sizes for installer review');
 });
 
 test('background workspace refresh waits for pending or failed saves', () => {
