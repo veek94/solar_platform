@@ -197,8 +197,8 @@ test('equipment catalog keeps installation add-ons inside the main equipment flo
   assert.match(source, /customCategories:normalizeCustomCategories\(source\.customCategories\)/, 'custom categories are persisted with workspace data');
   assert.match(source, /\[\.\.\.equipmentCategories,\.\.\.normalizeCustomCategories\(db\.customCategories\)\]/, 'built-in categories appear for every account and custom categories are added per account');
   assert.match(source, /id="open-equipment-form"/);
-  assert.match(source, /catalog-import-inline/, 'catalog file upload is discoverable inside Add equipment');
-  assert.match(source, /data-action="open-catalog-import">↑ Upload equipment/, 'Add equipment opens the existing safe file import preview flow');
+  assert.match(source, /catalog-import-inline/, 'catalog file upload is discoverable inside Add inventory');
+  assert.match(source, /data-action="open-catalog-import">↑ Upload inventory list/, 'Add inventory opens the existing safe file import preview flow');
   const restoreSource = fs.readFileSync(path.join(root, 'catalog-restore.js'), 'utf8');
   assert.doesNotMatch(restoreSource, /showModal|data-action="open-catalog-restore"|Restore catalog/, 'catalog restore controls and dialog are removed from the UI');
 });
@@ -454,7 +454,7 @@ test('icon-only navigation and appliance controls have accessible names', () => 
   assert.match(shell, /id="menu-toggle"[^>]*aria-label="Open menu"[^>]*aria-controls="sidebar"[^>]*aria-expanded="false"/);
   assert.match(app, /setAttribute\('aria-expanded',String\(open\)\)/);
   assert.match(app, /aria-label="Start a new site survey"/);
-  assert.match(app, /aria-label="Open equipment catalog"/);
+  assert.match(app, /aria-label="Open inventory"/);
   assert.match(app, /aria-label="\$\{label\} quantity"/);
   assert.match(app, /aria-label="\$\{label\} watts each"/);
   assert.match(app, /aria-label="\$\{label\} daily use hours"/);
@@ -792,7 +792,7 @@ test('AI features fail closed when no provider key is configured and load only i
   assert.match(serverSource, /setTimeout\(\(\) => controller\.abort\(\), timeoutMs\)/, 'AI request timeout is configurable per workflow');
   assert.match(serverSource, /providerCode:\s*safeCode\(providerError\.code\)/, 'provider failure logs should keep safe error codes for diagnosis');
   assert.match(serverSource, /incomplete catalog preview/, 'truncated model output should tell the installer how to retry');
-  for (const stage of ['Site survey', 'Equipment purchased', 'Before installation', 'Installation in progress', 'Project completed']) assert.ok(featureSource.includes(stage), `journal includes the ${stage} stage`);
+  for (const stage of ['Site survey', 'Inventory purchased', 'Before installation', 'Installation in progress', 'Project completed']) assert.ok(featureSource.includes(stage), `journal includes the ${stage} stage`);
   assert.match(featureSource, /includeInPortfolio/);
   const registration = await api(server, '/api/register', { method: 'POST', body: { name: 'AI Installer', email: 'ai@example.test', password: 'AI-password-123' } });
   const cookie = registration.response.headers.get('set-cookie').split(';')[0];
@@ -1562,4 +1562,21 @@ test('installer, customer, invoice, security, and production smoke flows', async
   const privateCustomerPage = await fetch(`${prod.base}/customer/${result.data.token}`);
   assert.match(privateCustomerPage.headers.get('cache-control'), /no-store/);
   assert.match(privateCustomerPage.headers.get('x-robots-tag'), /noindex/);
+});
+
+
+test('inventory terminology is consistent while installation-stage API values stay compatible', () => {
+  const app = fs.readFileSync(path.join(root, 'app.js'), 'utf8');
+  const workspace = fs.readFileSync(path.join(root, 'workspace-features.js'), 'utf8');
+  const index = fs.readFileSync(path.join(root, 'index.html'), 'utf8');
+  const landing = fs.readFileSync(path.join(root, 'landing.html'), 'utf8');
+  const server = fs.readFileSync(path.join(root, 'server.js'), 'utf8');
+  assert.match(index, /My inventory/);
+  assert.match(app, /pageHead\('YOUR BUSINESS','Inventory'/);
+  assert.match(app, /Add inventory item/);
+  assert.match(workspace, /Import inventory from a file/);
+  assert.match(workspace, /\['equipment', 'Inventory purchased'\]/);
+  assert.match(app, /Preparing equipment'\?'Preparing inventory'/);
+  assert.match(server, /Preparing equipment/);
+  assert.doesNotMatch(landing, /equipment quotes|equipment quotations|Can I adjust equipment/i);
 });
