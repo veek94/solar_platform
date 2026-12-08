@@ -168,7 +168,7 @@
       event.preventDefault(); const form = event.target, file = form.elements.file.files?.[0];
       if (!file || !form.elements.consent.checked) { toast('Choose a supplier file and confirm the AI data notice.', true); return; }
       if (file.size > 8 * 1024 * 1024) { toast('Choose a file no larger than 8 MB.', true); return; }
-      const button = document.querySelector('#modal-root button[form="catalog-import-form"]'); if (button) { button.disabled = true; button.textContent = 'Reading supplier file…'; }
+      const button = document.querySelector('#modal-root button[form="catalog-import-form"]'); if (button) { button.disabled = true; button.textContent = 'Extracting catalog… (up to 75 seconds)'; }
       try {
         const response = await fetch('/api/catalog/import-preview', { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: file.name, contentType: file.type, data: await fileBase64(file), consent: true }) });
         const result = await response.json(); if (!response.ok) throw new Error(result.error || 'Could not prepare the catalog import.');

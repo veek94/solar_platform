@@ -199,6 +199,8 @@ test('equipment catalog keeps installation add-ons inside the main equipment flo
   assert.match(source, /id="open-equipment-form"/);
   assert.match(source, /catalog-import-inline/, 'catalog file upload is discoverable inside Add equipment');
   assert.match(source, /data-action="open-catalog-import">↑ Upload equipment/, 'Add equipment opens the existing safe file import preview flow');
+  const restoreSource = fs.readFileSync(path.join(root, 'catalog-restore.js'), 'utf8');
+  assert.doesNotMatch(restoreSource, /showModal|data-action="open-catalog-restore"|Restore catalog/, 'catalog restore controls and dialog are removed from the UI');
 });
 
 test('custom equipment categories normalize names and exclude built-in duplicates', () => {
@@ -212,7 +214,7 @@ test('custom equipment categories normalize names and exclude built-in duplicate
 test('catalog backup restore validates entries and merges without replacing live items', () => {
   const source = fs.readFileSync(path.join(root, 'catalog-restore.js'), 'utf8');
   const start = source.indexOf('function normalizeCatalogRestoreItems');
-  const end = source.indexOf('function openCatalogRestoreModal', start);
+  const end = source.indexOf('globalThis.SunwiseCatalogRestoreUtils', start);
   assert.ok(start >= 0 && end > start, 'catalog restore helpers must exist');
   let generatedId = 0;
   const helpers = new Function('crypto', `${source.slice(start, end)}\nreturn { normalizeCatalogRestoreItems, mergeCatalogRestoreItems };`)({ randomUUID: () => `restored-${++generatedId}` });
@@ -237,8 +239,6 @@ test('catalog backup restore validates entries and merges without replacing live
   const collision = helpers.mergeCatalogRestoreItems([{ ...clean, name: 'Different live product' }], [clean]);
   assert.equal(collision.imported, 1);
   assert.equal(collision.catalog[1].id, 'restored-1', 'conflicting IDs receive a fresh ID');
-  assert.match(source, /backup account email must match the signed-in installer/);
-  assert.match(source, /Projects, invoices, and customer data are ignored/);
 });
 
 test('every rendered data-action control has a delegated action route', () => {
@@ -738,7 +738,8 @@ test('AI features fail closed when no provider key is configured and load only i
   const serverSource = fs.readFileSync(path.join(root, 'server.js'), 'utf8');
   const featureSource = fs.readFileSync(path.join(root, 'workspace-features.js'), 'utf8');
   assert.match(serverSource, /store:\s*false/, 'AI requests should not store response state with the provider');
-  assert.match(serverSource, /sunwise_catalog_import',\s*\{\s*maxOutputTokens:\s*8000\s*\}/, 'catalog extraction must allow enough output for multi-item supplier files');
+  assert.match(serverSource, /sunwise_catalog_import',\s*\{\s*maxOutputTokens:\s*8000,\s*timeoutMs:\s*75_000\s*\}/, 'catalog extraction gets a longer timeout for image and document processing');
+  assert.match(serverSource, /setTimeout\(\(\) => controller\.abort\(\), timeoutMs\)/, 'AI request timeout is configurable per workflow');
   assert.match(serverSource, /providerCode:\s*safeCode\(providerError\.code\)/, 'provider failure logs should keep safe error codes for diagnosis');
   assert.match(serverSource, /incomplete catalog preview/, 'truncated model output should tell the installer how to retry');
   for (const stage of ['Site survey', 'Equipment purchased', 'Before installation', 'Installation in progress', 'Project completed']) assert.ok(featureSource.includes(stage), `journal includes the ${stage} stage`);
