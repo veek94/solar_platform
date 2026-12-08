@@ -353,13 +353,19 @@ test('interface motion is brief and respects reduced-motion preferences', () => 
   assert.match(worker, /sunwise-shell-v\d+/);
 });
 
-test('quote printing hides the full-height application shell to prevent a blank first PDF page', () => {
+test('quote printing uses a standalone flowing document without the scrollable modal', () => {
+  const app = fs.readFileSync(path.join(root, 'app.js'), 'utf8');
   const css = fs.readFileSync(path.join(root, 'styles.css'), 'utf8');
-  assert.match(css, /@media print\s*\{\.app-shell\s*\{display:none!important\}/);
-  assert.match(css, /#modal-root\s*\{display:block!important\}/);
-  assert.match(css, /#modal-root \.modal-body\{display:block!important;height:auto!important;min-height:0!important;max-height:none!important;overflow:visible!important/);
-  assert.match(css, /#modal-root \.modal-head,#modal-root \.project-detail-top\{display:none!important\}/);
-  assert.match(css, /#modal-root \.portal-lines\{overflow:visible!important;break-inside:auto!important/);
+  const printQuote = app.match(/function printQuote\(id\)\{[^\n]+/);
+  assert.ok(printQuote, 'quote print action exists');
+  assert.match(printQuote[0], /quote-print-document/);
+  assert.match(printQuote[0], /preview\.cloneNode\(true\)/);
+  assert.match(printQuote[0], /\.budget-tools/);
+  assert.match(printQuote[0], /afterprint/);
+  assert.match(css, /body\.printing-quote>:not\(\.quote-print-document\)\{display:none!important\}/);
+  assert.match(css, /body\.printing-quote>\.quote-print-document\{display:block!important/);
+  assert.match(css, /\.quote-print-document \.portal-lines\{display:block!important;width:100%!important;max-height:none!important;height:auto!important;margin:0!important;overflow:visible!important/);
+  assert.match(css, /\.quote-print-document \.portal-line\{break-inside:avoid!important;page-break-inside:avoid!important\}/);
 });
 
 test('customer invoice print uses installer branding and flows across pages', () => {
