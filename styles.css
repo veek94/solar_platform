@@ -193,3 +193,30 @@ a.text-button{text-decoration:none;display:inline-block}
 .customer-print-document{display:none}
 @media print{body.printing-customer-invoice> :not(.customer-print-document){display:none!important}body.printing-customer-invoice>.customer-print-document{display:block!important;position:absolute;inset:0;width:100%;max-width:none;padding:14mm 12mm}.customer-print-document .customer-card{width:100%;max-width:none;margin:16px 0 0;border:0;box-shadow:none;padding:0}.customer-print-document .customer-section-head{break-inside:avoid}.customer-print-document .portal-lines,.customer-print-document .invoice-spec-section{break-inside:avoid}.customer-print-document .portal-line{break-inside:avoid}}
 .project-balance-card{padding:22px 24px;border-color:#dce9dd;background:linear-gradient(135deg,#fff 0%,#f6faf5 100%)}.project-balance-note{margin:14px 0 0;padding:12px 14px;border-radius:10px;background:#eff5ed;color:#526c5c;font-size:13px;line-height:1.5}
+
+/* Keep invoice-line removal visible without scrolling across the row. */
+.invoice-edit-labels,.invoice-edit-line{min-width:800px;grid-template-columns:24px minmax(135px,1.05fr) minmax(130px,1fr) 48px minmax(90px,.75fr) minmax(90px,.75fr);gap:7px}
+.invoice-edit-line .delete-row{grid-column:1;grid-row:1;justify-self:center;position:sticky;left:0;z-index:2}
+
+/* Keep contextual help above open workspace dialogs. */
+.sunwise-copilot-launcher{z-index:45}
+.sunwise-copilot-overlay{z-index:60}
+
+/* Persistent account-scoped copilot conversation */
+.copilot-modal{width:min(760px,calc(100vw - 28px));max-height:min(90vh,900px)}
+.copilot-modal .modal-body{display:flex;flex-direction:column;min-height:420px;max-height:calc(90vh - 145px)}
+.copilot-modal .copilot-thread{flex:1;min-height:180px;max-height:none;display:flex;flex-direction:column;gap:10px;margin:4px 0 14px;padding:8px;overflow:auto;scroll-behavior:smooth}
+.copilot-message{width:min(90%,640px);padding:11px 13px;border:1px solid #e5eae3;border-radius:14px 14px 14px 4px;background:#f5f7f3;box-shadow:0 2px 8px #173d2e08}
+.copilot-message.user{align-self:flex-end;border-color:#cde7d4;border-radius:14px 14px 4px 14px;background:#eaf6ec}
+.copilot-message-byline{display:flex;justify-content:space-between;gap:12px;align-items:center}
+.copilot-message-byline strong{font-size:11px;color:#43614b}
+.copilot-message-byline time{font-size:10px;color:#8a968d}
+.copilot-modal #copilot-chat-form{position:sticky;bottom:0;grid-template-columns:minmax(0,1fr) auto;align-items:end;padding:10px;border:1px solid #e4eae2;border-radius:12px;background:#fff;box-shadow:0 -6px 20px #fff}
+.copilot-modal #copilot-chat-form>label{grid-column:1/-1}
+.copilot-modal #copilot-chat-form textarea{min-height:60px;max-height:140px}
+.copilot-modal #copilot-chat-form button{grid-column:2;grid-row:2}
+.copilot-disclosure[hidden],.copilot-modal [hidden]{display:none!important}
+.copilot-modal .modal-foot{display:flex;justify-content:space-between;gap:10px}
+@media(max-width:740px){.copilot-modal{width:calc(100vw - 18px);max-height:calc(100dvh - 18px)}.copilot-modal .modal-body{min-height:55vh;max-height:calc(100dvh - 130px);padding:12px}.copilot-message{width:96%}.copilot-modal .modal-foot{flex-wrap:wrap}.copilot-modal .modal-foot button{flex:1}.copilot-modal #copilot-chat-form{grid-template-columns:minmax(0,1fr)}.copilot-modal #copilot-chat-form button{grid-column:1;grid-row:auto;justify-self:stretch}}
+
+.catalog-import-inline{display:flex;align-items:center;justify-content:space-between;gap:14px;margin:0 0 14px;padding:12px 14px;border:1px solid #e3ebdf;border-radius:11px;background:#f7faf5}.catalog-import-inline strong{display:block;color:#244334;font-size:13px}.catalog-import-inline p{margin:4px 0 0;color:#768278;font-size:12px;line-height:1.45}.catalog-import-inline .button-secondary{flex:0 0 auto;white-space:nowrap}@media(max-width:560px){.catalog-import-inline{align-items:stretch;flex-direction:column}.catalog-import-inline .button-secondary{justify-content:center}}

@@ -197,6 +197,8 @@ test('equipment catalog keeps installation add-ons inside the main equipment flo
   assert.match(source, /customCategories:normalizeCustomCategories\(source\.customCategories\)/, 'custom categories are persisted with workspace data');
   assert.match(source, /\[\.\.\.equipmentCategories,\.\.\.normalizeCustomCategories\(db\.customCategories\)\]/, 'built-in categories appear for every account and custom categories are added per account');
   assert.match(source, /id="open-equipment-form"/);
+  assert.match(source, /catalog-import-inline/, 'catalog file upload is discoverable inside Add equipment');
+  assert.match(source, /data-action="open-catalog-import">↑ Upload equipment/, 'Add equipment opens the existing safe file import preview flow');
 });
 
 test('custom equipment categories normalize names and exclude built-in duplicates', () => {
@@ -260,6 +262,33 @@ test('every rendered data-action control has a delegated action route', () => {
   for (const button of [...shell.matchAll(/<button\b[^>]*>/g)].map(match => match[0])) {
     assert.ok(routeButton(button, source), `Shell button has no click or submit route: ${button}`);
   }
+});
+
+test('inventory imports and Sunwise help stay reachable from pages and dialogs', () => {
+  const app = fs.readFileSync(path.join(root, 'app.js'), 'utf8');
+  const features = fs.readFileSync(path.join(root, 'workspace-features.js'), 'utf8');
+  const styles = fs.readFileSync(path.join(root, 'styles.css'), 'utf8');
+  assert.match(app, /Import from file/);
+  assert.match(app, /sunwise:open-catalog-import/);
+  assert.match(features, /document\.addEventListener\('sunwise:open-catalog-import', openCatalogImportModal\)/);
+  assert.match(features, /id="sunwise-copilot-overlay"/);
+  assert.match(features, /closeCopilotPanel\(\); closeModal\(\)/);
+  assert.match(styles, /sunwise-copilot-launcher\{z-index:45\}/);
+  assert.match(styles, /sunwise-copilot-overlay\{z-index:60\}/);
+  assert.match(features, /\/api\/copilot\/status/);
+  assert.match(features, /data-action="accept-copilot-consent"/);
+  assert.match(features, /data-action="revoke-copilot-consent"/);
+  assert.match(features, /account_settings/);
+  assert.match(features, /edit_quote/);
+});
+
+test('invoice revision delete controls stay at the leading edge of scrollable rows', () => {
+  const app = fs.readFileSync(path.join(root, 'app.js'), 'utf8');
+  const styles = fs.readFileSync(path.join(root, 'styles.css'), 'utf8');
+  assert.match(app, /invoice-edit-line"><button type="button" class="delete-row" data-action="remove-invoice-line"/);
+  assert.match(app, /invoice-edit-labels"><span><\/span><span>Catalog component/);
+  assert.match(app, /b\.dataset\.action==='remove-invoice-line'\).*updateInvoiceRevisionTotal\(\)/);
+  assert.match(styles, /invoice-edit-line \.delete-row\{grid-column:1;grid-row:1/);
 });
 
 test('all landing-page section links resolve to a page anchor', () => {
@@ -709,6 +738,9 @@ test('AI features fail closed when no provider key is configured and load only i
   const serverSource = fs.readFileSync(path.join(root, 'server.js'), 'utf8');
   const featureSource = fs.readFileSync(path.join(root, 'workspace-features.js'), 'utf8');
   assert.match(serverSource, /store:\s*false/, 'AI requests should not store response state with the provider');
+  assert.match(serverSource, /sunwise_catalog_import',\s*\{\s*maxOutputTokens:\s*8000\s*\}/, 'catalog extraction must allow enough output for multi-item supplier files');
+  assert.match(serverSource, /providerCode:\s*safeCode\(providerError\.code\)/, 'provider failure logs should keep safe error codes for diagnosis');
+  assert.match(serverSource, /incomplete catalog preview/, 'truncated model output should tell the installer how to retry');
   for (const stage of ['Site survey', 'Equipment purchased', 'Before installation', 'Installation in progress', 'Project completed']) assert.ok(featureSource.includes(stage), `journal includes the ${stage} stage`);
   assert.match(featureSource, /includeInPortfolio/);
   const registration = await api(server, '/api/register', { method: 'POST', body: { name: 'AI Installer', email: 'ai@example.test', password: 'AI-password-123' } });
@@ -716,16 +748,88 @@ test('AI features fail closed when no provider key is configured and load only i
   let response = await api(server, '/api/copilot/status', { cookie });
   assert.equal(response.response.status, 200);
   assert.equal(response.data.configured, false);
+  assert.equal(response.data.consentAccepted, false);
+  response = await api(server, '/api/copilot/consent', { method: 'POST', cookie, body: { accepted: true } });
+  assert.equal(response.response.status, 200);
+  response = await api(server, '/api/copilot/status', { cookie });
+  assert.equal(response.data.consentAccepted, true, 'AI consent is persisted to this installer account');
+  const otherRegistration = await api(server, '/api/register', { method: 'POST', body: { name: 'Other Installer', email: 'other-ai@example.test', password: 'Other-AI-password-123' } });
+  const otherCookie = otherRegistration.response.headers.get('set-cookie').split(';')[0];
+  response = await api(server, '/api/copilot/status', { cookie: otherCookie });
+  assert.equal(response.data.consentAccepted, false, 'consent is not shared between installer accounts');
+  response = await api(server, '/api/copilot/consent', { method: 'POST', body: { accepted: true } });
+  assert.equal(response.response.status, 401, 'consent cannot be changed without an authenticated installer session');
   response = await api(server, '/api/copilot', { method: 'POST', cookie, body: { consent: true, messages: [{ role: 'user', content: 'help' }] } });
   assert.equal(response.response.status, 503);
+  response = await api(server, '/api/copilot/consent', { method: 'POST', cookie, body: { accepted: false } });
+  assert.equal(response.response.status, 200);
+  response = await api(server, '/api/copilot/status', { cookie });
+  assert.equal(response.data.consentAccepted, false, 'withdrawing consent clears the account chat and agreement state');
   response = await api(server, '/api/catalog/import-preview', { method: 'POST', cookie, body: { consent: true, name: 'supplier.xlsx', contentType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', data: 'UEsDBA==' } });
   assert.equal(response.response.status, 503);
   const html = await (await fetch(`${server.base}/workspace`)).text();
-  assert.match(html, /workspace-features\.js\?v=3/);
+  assert.match(html, /workspace-features\.js\?v=5/);
   for (const route of ['/workspace-features.js', '/api/copilot/status']) {
     const result = route.startsWith('/api/') ? await api(server, route, { cookie }) : { response: await fetch(`${server.base}${route}`) };
     assert.equal(result.response.status, 200, `${route} must be available`);
   }
+});
+
+test('catalog image import sends a Responses API vision request and gives a usable error when the provider rejects it', async t => {
+  let providerStatus = 200;
+  let providerResponseMode = 'valid';
+  let capturedRequest;
+  const provider = http.createServer((req, res) => {
+    let body = '';
+    req.setEncoding('utf8');
+    req.on('data', chunk => { body += chunk; });
+    req.on('end', () => {
+      capturedRequest = { authorization: req.headers.authorization, body: JSON.parse(body) };
+      res.writeHead(providerStatus, { 'Content-Type': 'application/json' });
+      if (providerStatus === 200 && providerResponseMode === 'valid') res.end(JSON.stringify({ output_text: JSON.stringify({ items: [{ category: 'Cable', brand: '', name: 'DC cable', spec: '6 mm²', capacity: null, unit: '', warrantyYears: null, purchaseCost: null, sellingPrice: null, sourceText: 'row 1', confidence: 0.9, duplicateId: null }] }) }));
+      else if (providerStatus === 200 && providerResponseMode === 'wrapped') res.end(JSON.stringify({ output_text: 'Catalog preview:\n```json\n{"items":[]}\n```' }));
+      else if (providerStatus === 200 && providerResponseMode === 'incomplete') res.end(JSON.stringify({ status: 'incomplete', output_text: '{"items":[]}' }));
+      else res.end(JSON.stringify({ error: { code: 'invalid_image', type: 'invalid_request_error', param: 'input[0].content[1]' } }));
+    });
+  });
+  provider.listen(0, '127.0.0.1');
+  await once(provider, 'listening');
+  const providerUrl = `http://127.0.0.1:${provider.address().port}/v1/responses`;
+  const server = await startServer({ NODE_ENV: 'test', OPENAI_API_KEY: 'test-only-key', OPENAI_TEST_ENDPOINT: providerUrl });
+  t.after(async () => {
+    await stopServer(server);
+    await new Promise(resolve => provider.close(resolve));
+  });
+
+  const registration = await api(server, '/api/register', { method: 'POST', body: { name: 'Catalog Test', email: 'catalog-image@example.test', password: 'Catalog-image-123' } });
+  const cookie = registration.response.headers.get('set-cookie').split(';')[0];
+  const jpeg = Buffer.from([0xff, 0xd8, 0xff, 0x00, 0x01, 0x02, 0xff, 0xd9]);
+  const body = { consent: true, name: 'supplier.jpeg', contentType: 'image/jpeg', data: jpeg.toString('base64') };
+
+  let response = await api(server, '/api/catalog/import-preview', { method: 'POST', cookie, body });
+  assert.equal(response.response.status, 200);
+  assert.equal(response.data.items[0].name, 'DC cable');
+  assert.equal(capturedRequest.authorization, 'Bearer test-only-key');
+  assert.equal(capturedRequest.body.model, 'gpt-6-luna');
+  assert.equal(capturedRequest.body.max_output_tokens, 8000);
+  assert.equal(capturedRequest.body.input[0].content[1].type, 'input_image');
+  assert.match(capturedRequest.body.input[0].content[1].image_url, /^data:image\/jpeg;base64,/);
+
+  providerResponseMode = 'wrapped';
+  response = await api(server, '/api/catalog/import-preview', { method: 'POST', cookie, body });
+  assert.equal(response.response.status, 200, 'a complete JSON object wrapped in a code block is still recoverable');
+  assert.deepEqual(response.data.items, []);
+
+  providerResponseMode = 'incomplete';
+  response = await api(server, '/api/catalog/import-preview', { method: 'POST', cookie, body });
+  assert.equal(response.response.status, 502);
+  assert.match(response.data.error, /incomplete catalog preview/i);
+
+  providerStatus = 400;
+  providerResponseMode = 'valid';
+  response = await api(server, '/api/catalog/import-preview', { method: 'POST', cookie, body });
+  assert.equal(response.response.status, 422);
+  assert.match(response.data.error, /could not process this file/i);
 });
 
 test('installer password changes verify the current password and revoke other sessions', async t => {

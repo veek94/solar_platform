@@ -15,6 +15,8 @@
   let copilotMessages = [];
   let copilotActions = [];
   let copilotProjectId = '';
+  let copilotConfigured = false;
+  let copilotConsentAccepted = false;
   const el = (selector, root = document) => root.querySelector(selector);
   const safeText = value => String(value || '');
 
@@ -160,9 +162,7 @@
     const categories = [...new Set([...allEquipmentCategories(), ...items.map(item => item.category).filter(Boolean)])];
     return `<p class="muted catalog-import-source">Source file: ${esc(sourceName)}. Confirm each selected row. Low-confidence fields may be blank or incorrect.</p><form id="catalog-import-review-form" data-source-name="${esc(sourceName)}"><div class="catalog-import-rows">${items.map((item, index) => `<article class="catalog-import-row"><header><label><input type="checkbox" name="include-${index}" ${item.duplicateId ? '' : 'checked'}><strong>Import item ${index + 1}</strong></label><span class="catalog-confidence ${item.confidence < 0.65 ? 'low' : ''}">${Math.round(item.confidence * 100)}% confidence</span></header><div class="catalog-import-fields"><label>Category<select name="category-${index}">${categories.map(category => `<option ${category.toLowerCase() === item.category.toLowerCase() ? 'selected' : ''}>${esc(category)}</option>`).join('')}<option value="__custom__">Add custom category…</option></select></label><label>Brand<input name="brand-${index}" maxlength="80" value="${esc(item.brand)}"></label><label>Model / item name<input name="name-${index}" required maxlength="120" value="${esc(item.name)}"></label><label>Dimension / spec<input name="spec-${index}" maxlength="160" value="${esc(item.spec)}"></label><label>Capacity<input name="capacity-${index}" type="number" min="0" step="any" value="${item.capacity ?? ''}"></label><label>Unit<input name="unit-${index}" maxlength="20" value="${esc(item.unit)}"></label><label>Warranty (years)<input name="warranty-${index}" type="number" min="0" max="100" step="any" value="${item.warrantyYears ?? ''}"></label><label>Purchase cost (₦)<input name="cost-${index}" type="number" min="0" step="1" value="${item.purchaseCost ?? ''}"></label><label>Selling price (₦)<input name="price-${index}" type="number" min="0" step="1" value="${item.sellingPrice ?? ''}"></label></div><p class="catalog-import-citation"><strong>Source:</strong> ${esc(item.sourceText || 'Source location not identified. Verify against the original file.')}</p>${item.duplicateId ? '<p class="notice">Possible duplicate detected. Confirm before importing or leave unchecked to skip it.</p>' : ''}</article>`).join('') || '<div class="empty-state">No catalog items were confidently extracted. Try a clearer source file.</div>'}</div></form>`;
   }
-  document.addEventListener('click', event => {
-    if (event.target.closest('[data-action="open-catalog-import"]')) openCatalogImportModal();
-  });
+  document.addEventListener('sunwise:open-catalog-import', openCatalogImportModal);
   document.addEventListener('submit', async event => {
     if (event.target.id === 'catalog-import-form') {
       event.preventDefault(); const form = event.target, file = form.elements.file.files?.[0];
@@ -193,45 +193,75 @@
     }
   });
 
+  function closeCopilotPanel() { el('#sunwise-copilot-overlay')?.remove(); }
   function openCopilot() {
+    closeCopilotPanel();
     copilotMessages = []; copilotActions = []; copilotProjectId = detailProjectId && findProject(detailProjectId) ? detailProjectId : '';
-    showModal('Sunwise AI copilot', 'Ask for guidance or let the copilot prepare the next step. You review before any change is saved.', `<div class="copilot-disclosure"><strong>AI data processing</strong><p>Your prompts and the current project’s basic survey, item, and selling-price details may be sent to the configured AI provider. Internal costs, customer contact details, and journal photos are excluded. Do not include government ID or payment credentials.</p><label><input id="copilot-consent" type="checkbox"><span>I understand and want to send my prompts and the selected project context to the AI provider.</span></label></div><div id="copilot-thread" class="copilot-thread" aria-live="polite"><p class="muted">I can explain Sunwise, guide you to a section, or open a project workflow for your review.</p></div><form id="copilot-chat-form"><label for="copilot-prompt">What would you like help with?</label><textarea id="copilot-prompt" name="prompt" maxlength="2000" required placeholder="For example: Prepare a staged invoice for the remaining balance on this project"></textarea><button class="button-primary" type="submit">Ask Sunwise</button></form>`, '<button class="button-quiet" data-action="close-modal">Close</button>', true);
-    fetch('/api/copilot/status', { credentials: 'same-origin' }).then(response => response.json()).then(state => {
-      const disclosure = el('.copilot-disclosure');
-      if (!state.configured && disclosure) { disclosure.insertAdjacentHTML('afterbegin', '<p class="notice">AI is not enabled on this server yet. The workspace owner must configure OPENAI_API_KEY in the hosting environment.</p>'); const submit = el('#copilot-chat-form button'); if (submit) submit.disabled = true; }
-    }).catch(() => {});
+    document.body.insertAdjacentHTML('beforeend', `<div class="modal-backdrop sunwise-copilot-overlay" id="sunwise-copilot-overlay"><section class="modal wide copilot-modal" role="dialog" aria-modal="true" aria-labelledby="sunwise-copilot-title"><div class="modal-head"><div><h2 id="sunwise-copilot-title">Sunwise AI copilot</h2><p>Your ongoing installer workspace conversation. You review every suggested change.</p></div><button class="modal-close" type="button" data-action="close-copilot" aria-label="Close help">×</button></div><div class="modal-body"><div id="copilot-gate" class="copilot-disclosure" hidden><strong>One-time AI data agreement</strong><p>Your messages and the selected project's name, status, basic survey, equipment, and customer-facing prices may be sent to the configured AI provider. Chat messages are saved to this installer account so you can continue later. We don't include account email or phone, internal costs, government IDs, payment details, or journal photos. Anything you type is sent as written, so don't include sensitive details. You can delete the saved chat and withdraw consent at any time.</p><button class="button-primary" type="button" data-action="accept-copilot-consent">Accept and continue</button></div><div id="copilot-unavailable" class="notice" hidden>AI assistance is not configured on this server yet. Workspace navigation and account settings remain available from their usual controls.</div><div id="copilot-thread" class="copilot-thread" aria-live="polite"></div><form id="copilot-chat-form" hidden><label for="copilot-prompt">Message Sunwise</label><textarea id="copilot-prompt" name="prompt" maxlength="2000" required placeholder="For example: Update the quotation for the project I'm viewing"></textarea><button class="button-primary" type="submit">Send message</button></form></div><div class="modal-foot"><button class="button-quiet" type="button" data-action="close-copilot">Close</button><button class="button-quiet copilot-revoke" type="button" data-action="revoke-copilot-consent" hidden>Delete chat &amp; withdraw consent</button></div></section></div>`);
+    const status = el('#copilot-thread'); if (status) status.innerHTML = '<p class="muted">Loading your private chat…</p>';
+    fetch('/api/copilot/status', { credentials: 'same-origin', cache: 'no-store' }).then(async response => {
+      const state = await response.json(); if (!response.ok) throw new Error(state.error || 'Could not load your copilot session.');
+      copilotConfigured = Boolean(state.configured); copilotConsentAccepted = Boolean(state.consentAccepted); copilotMessages = Array.isArray(state.messages) ? state.messages : [];
+      el('#copilot-gate').hidden = copilotConsentAccepted;
+      el('#copilot-chat-form').hidden = !copilotConsentAccepted || !copilotConfigured;
+      el('#copilot-unavailable').hidden = copilotConfigured;
+      el('.copilot-revoke').hidden = !copilotConsentAccepted;
+      if (!copilotConsentAccepted) { el('#copilot-thread').innerHTML = '<p class="muted">Accept the agreement to start a chat. You will only be asked once for this installer account.</p>'; }
+      else if (!copilotMessages.length) { copilotMessages.push({ role: 'assistant', content: 'Hi! I can guide you through Sunwise, open account settings, help with a project quotation, or prepare an invoice for your review.' }); renderCopilotThread(); }
+      else renderCopilotThread();
+      if (copilotConfigured && copilotConsentAccepted) el('#copilot-prompt')?.focus();
+    }).catch(error => { const root = el('#copilot-thread'); if (root) root.textContent = error.message; });
   }
   function renderCopilotThread() {
     const root = el('#copilot-thread'); if (!root) return;
-    root.innerHTML = copilotMessages.map((message, index) => `<div class="copilot-message ${message.role}"><strong>${message.role === 'user' ? 'You' : 'Sunwise'}</strong><p>${esc(message.content)}</p>${message.role === 'assistant' && message.actions?.length ? `<div class="copilot-actions">${message.actions.map((action, actionIndex) => `<button type="button" class="button-secondary" data-action="run-copilot-action" data-message-index="${index}" data-action-index="${actionIndex}">${esc(action.label || action.type)}</button>`).join('')}</div>` : ''}</div>`).join('');
+    root.innerHTML = copilotMessages.map((message, index) => `<div class="copilot-message ${message.role === 'user' ? 'user' : 'assistant'}"><div class="copilot-message-byline"><strong>${message.role === 'user' ? 'You' : 'Sunwise'}</strong>${message.createdAt && Number.isFinite(Date.parse(message.createdAt)) ? `<time>${esc(new Date(message.createdAt).toLocaleString())}</time>` : ''}</div><p>${esc(message.content)}</p>${message.role === 'assistant' && message.actions?.length ? `<div class="copilot-actions">${message.actions.map((action, actionIndex) => `<button type="button" class="button-secondary" data-action="run-copilot-action" data-message-index="${index}" data-action-index="${actionIndex}">${esc(action.label || action.type)}</button>`).join('')}</div>` : ''}</div>`).join('');
     root.scrollTop = root.scrollHeight;
   }
   document.addEventListener('click', event => {
     if (event.target.closest('[data-action="open-sunwise-copilot"]')) { openCopilot(); return; }
+    if (event.target.id === 'sunwise-copilot-overlay') { closeCopilotPanel(); return; }
+    if (event.target.closest('[data-action="close-copilot"]')) { closeCopilotPanel(); return; }
+    const acceptConsent = event.target.closest('[data-action="accept-copilot-consent"]');
+    if (acceptConsent) {
+      acceptConsent.disabled = true;
+      fetch('/api/copilot/consent', { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ accepted: true }) }).then(async response => { const result = await response.json(); if (!response.ok) throw new Error(result.error || 'Could not save your choice.'); copilotConsentAccepted = true; el('#copilot-gate').hidden = true; el('#copilot-chat-form').hidden = !copilotConfigured; el('.copilot-revoke').hidden = false; copilotMessages = []; copilotMessages.push({ role: 'assistant', content: 'Hi! I can guide you through Sunwise, open account settings, help with a project quotation, or prepare an invoice for your review.' }); renderCopilotThread(); el('#copilot-prompt')?.focus(); }).catch(error => toast(error.message, true)).finally(() => { if (acceptConsent.isConnected) acceptConsent.disabled = false; });
+      return;
+    }
+    const revokeConsent = event.target.closest('[data-action="revoke-copilot-consent"]');
+    if (revokeConsent) {
+      revokeConsent.disabled = true;
+      fetch('/api/copilot/consent', { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ accepted: false }) }).then(async response => { const result = await response.json(); if (!response.ok) throw new Error(result.error || 'Could not delete the chat.'); copilotConsentAccepted = false; copilotMessages = []; el('#copilot-gate').hidden = false; el('#copilot-chat-form').hidden = true; el('#copilot-thread').innerHTML = '<p class="muted">Your saved chat was deleted and consent withdrawn.</p>'; el('.copilot-revoke').hidden = true; }).catch(error => toast(error.message, true)).finally(() => { if (revokeConsent.isConnected) revokeConsent.disabled = false; });
+      return;
+    }
     const actionButton = event.target.closest('[data-action="run-copilot-action"]'); if (!actionButton) return;
     const action = copilotMessages[Number(actionButton.dataset.messageIndex)]?.actions?.[Number(actionButton.dataset.actionIndex)]; if (!action) return;
-    closeModal();
+    closeCopilotPanel(); closeModal();
     if (action.type === 'navigate') setView(action.view);
     else if (action.type === 'new_project') newProjectModal();
     else if (action.type === 'catalog_import') { setView('catalog'); openCatalogImportModal(); }
+    else if (action.type === 'account_settings') openAccountSettings();
     else {
       const project = findProject(action.projectId); if (!project) { toast('That project is no longer available. Refresh the workspace and try again.', true); return; }
+      if (action.type === 'edit_quote') { if (activeInvoices().some(invoice => invoice.projectId === project.id && !invoice.replacedBy && !invoice.closedAt)) { const invoice = activeInvoices().find(item => item.projectId === project.id && !item.replacedBy && !item.closedAt); reviseInvoiceModal(invoice.id); } else editQuoteModal(project.id); return; }
       openProject(project.id);
       if (action.type === 'open_journal') { detailTab = 'journal'; renderProjectModal(project); }
       if (action.type === 'invoice_project') { closeModal(); if (typeof invoiceChoiceModal === 'function') invoiceChoiceModal(project); else toast('Open Invoices to prepare a draft invoice.'); }
     }
   });
+  document.addEventListener('keydown', event => {
+    if (event.key === 'Escape' && el('#sunwise-copilot-overlay')) { event.preventDefault(); closeCopilotPanel(); }
+  });
   document.addEventListener('submit', async event => {
     if (event.target.id !== 'copilot-chat-form') return;
-    event.preventDefault(); const form = event.target, consent = el('#copilot-consent');
-    if (!consent?.checked) { toast('Confirm the AI data processing notice before sending your prompt.', true); return; }
+    event.preventDefault(); const form = event.target;
+    if (!copilotConsentAccepted) { toast('Accept the AI data agreement before chatting.', true); return; }
     const prompt = String(form.elements.prompt.value || '').trim(); if (!prompt) return;
-    copilotMessages.push({ role: 'user', content: prompt }); renderCopilotThread();
+    copilotMessages.push({ role: 'user', content: prompt, createdAt: new Date().toISOString() }); renderCopilotThread();
     const input = form.elements.prompt, button = form.querySelector('button[type="submit"]'); input.value = ''; input.disabled = true; button.disabled = true; button.textContent = 'Working…';
     try {
-      const response = await fetch('/api/copilot', { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ messages: copilotMessages.slice(-12).map(({ role, content }) => ({ role, content })), projectId: copilotProjectId || null, currentView, consent: true }) });
+      const response = await fetch('/api/copilot', { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ prompt, projectId: copilotProjectId || null, currentView }) });
       const result = await response.json(); if (!response.ok) throw new Error(result.error || 'The copilot could not answer.');
-      copilotMessages.push({ role: 'assistant', content: result.answer, actions: result.actions || [] }); renderCopilotThread();
+      copilotMessages = Array.isArray(result.messages) ? result.messages : [...copilotMessages, { role: 'assistant', content: result.answer, actions: result.actions || [] }]; renderCopilotThread();
     } catch (error) { copilotMessages.push({ role: 'assistant', content: error.message || 'The copilot could not answer. Please try again.' }); renderCopilotThread(); }
     finally { if (input.isConnected) { input.disabled = false; button.disabled = false; button.textContent = 'Ask Sunwise'; input.focus(); } }
   });
