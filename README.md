@@ -37,7 +37,7 @@ Sunwise is a browser-based workspace for the Nigerian solar installation workflo
 
 ## Contact verification setup
 
-Email verification reuses the SMTP settings listed in `.env.example` (`SMTP_HOST`, `SMTP_PORT`, `SMTP_FROM`, and credentials when required). Business phone verification requires a Twilio account and a verified sender number; set `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, and `TWILIO_FROM_NUMBER` in the hosting environment. Keep credentials out of source control. Account profile edits save directly to the server database; new email addresses take effect only after their code is confirmed.
+Email verification reuses the SMTP settings listed in `.env.example` (`SMTP_HOST`, `SMTP_PORT`, `SMTP_FROM`, and credentials when required). For Nigerian phone verification, configure `MESSAGING_NG_PUBLIC_KEY`, `MESSAGING_NG_SECRET_KEY`, and an approved `MESSAGING_NG_SENDER_ID` in the hosting environment; when all three are present, Messaging.ng is selected ahead of Twilio. Twilio remains available as a fallback through `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, and `TWILIO_FROM_NUMBER`. Keep provider credentials out of source control. Account profile edits save directly to the server database; new email addresses take effect only after their code is confirmed.
 - Landing-page SEO includes structured application metadata, a dynamic canonical URL, Open Graph metadata, `robots.txt`, and a sitemap when a production HTTPS origin is configured. The interface uses expressive, lightweight motion for page entrances and feedback while respecting reduced-motion preferences.
 
 ## Important implementation boundary

@@ -25,6 +25,9 @@ const smtpSecure = process.env.SMTP_SECURE === 'true';
 const smtpUser = process.env.SMTP_USER || '';
 const smtpPass = process.env.SMTP_PASS || '';
 const smtpFrom = (process.env.SMTP_FROM || '').trim();
+const messagingNgPublicKey = (process.env.MESSAGING_NG_PUBLIC_KEY || '').trim();
+const messagingNgSecretKey = (process.env.MESSAGING_NG_SECRET_KEY || '').trim();
+const messagingNgSenderId = (process.env.MESSAGING_NG_SENDER_ID || '').trim();
 const twilioAccountSid = (process.env.TWILIO_ACCOUNT_SID || '').trim();
 const twilioAuthToken = process.env.TWILIO_AUTH_TOKEN || '';
 const twilioFromNumber = (process.env.TWILIO_FROM_NUMBER || '').trim();
@@ -239,7 +242,49 @@ function contactVerificationStatus(installer) {
   const emailVerified = verified.email?.address === installer?.email && !!verified.email?.verifiedAt;
   const phoneVerified = verified.phone?.number === profile.phone && !!verified.phone?.verifiedAt;
   const profileComplete = !!String(installer?.name || '').trim() && !!String(profile.businessName || '').trim() && !!String(profile.phone || '').trim() && !!String(profile.address || '').trim();
-  return { emailVerified, phoneVerified, profileComplete, emailConfigured: !!passwordResetMailer, phoneConfigured: !!(twilioAccountSid && twilioAuthToken && twilioFromNumber), canSubmitKyc: profileComplete && emailVerified && phoneVerified };
+  const phoneProvider = activePhoneVerificationProvider();
+  return { emailVerified, phoneVerified, profileComplete, emailConfigured: !!passwordResetMailer, phoneConfigured: !!phoneProvider, phoneProvider: phoneProvider || null, canSubmitKyc: profileComplete && emailVerified && phoneVerified };
+}
+function activePhoneVerificationProvider() {
+  if (messagingNgPublicKey && messagingNgSecretKey && messagingNgSenderId) return 'messaging.ng';
+  if (twilioAccountSid && twilioAuthToken && twilioFromNumber) return 'twilio';
+  return '';
+}
+function messagingNgApiBaseUrl() {
+  if (process.env.NODE_ENV === 'test' && process.env.MESSAGING_NG_TEST_BASE_URL) {
+    try {
+      const url = new URL(process.env.MESSAGING_NG_TEST_BASE_URL);
+      if (url.protocol === 'http:' && ['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname)) return url.toString().replace(/\/$/, '');
+    } catch {}
+  }
+  return 'https://messaging.ng/api/v1';
+}
+async function sendPhoneVerificationCode(phone, code) {
+  if (activePhoneVerificationProvider() === 'messaging.ng') {
+    const response = await fetch(`${messagingNgApiBaseUrl()}/messages/send`, {
+      method: 'POST',
+      headers: { 'X-Public-Key': messagingNgPublicKey, Authorization: `Bearer ${messagingNgSecretKey}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ recipients: [phone.replace(/^\+/, '')], body: `Your Sunwise verification code is ${code}. It expires in 10 minutes.`, sender_id: messagingNgSenderId, channel: 'sms', route: 'transactional' }),
+      signal: AbortSignal.timeout(10000)
+    });
+    const result = await response.json().catch(() => null);
+    const failures = result?.failures || result?.failed || result?.data?.failures || [];
+    if (!response.ok || result?.success === false || result?.error || (Array.isArray(failures) && failures.length)) {
+      throw new Error('Messaging.ng could not accept the SMS. Check the API credentials, wallet balance, and approved sender ID.');
+    }
+    return;
+  }
+  if (activePhoneVerificationProvider() === 'twilio') {
+    const response = await fetch(`https://api.twilio.com/2010-04-01/Accounts/${encodeURIComponent(twilioAccountSid)}/Messages.json`, {
+      method: 'POST',
+      headers: { Authorization: `Basic ${Buffer.from(`${twilioAccountSid}:${twilioAuthToken}`).toString('base64')}`, 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({ To: phone, From: twilioFromNumber, Body: `Your Sunwise verification code is ${code}. It expires in 10 minutes.` }),
+      signal: AbortSignal.timeout(10000)
+    });
+    if (!response.ok) throw new Error('The SMS provider could not send the code. Check the Twilio sender and destination settings.');
+    return;
+  }
+  throw new Error('Phone verification is unavailable until a messaging provider is configured.');
 }
 function normalizePhone(value) {
   let phone = String(value || '').trim().replace(/[\s().-]/g, '');
@@ -820,7 +865,7 @@ async function handleApi(req, res) {
       const [, kind, operation] = contactVerificationRoute;
       if (operation === 'request') {
         if (kind === 'email' && !passwordResetMailer) return json(res, 503, { error: 'Email verification is unavailable until SMTP_HOST, SMTP_PORT, SMTP_FROM, and any required SMTP credentials are configured.' });
-        if (kind === 'phone' && !(twilioAccountSid && twilioAuthToken && twilioFromNumber)) return json(res, 503, { error: 'Phone verification is unavailable until Twilio credentials and a verified sender number are configured.' });
+        if (kind === 'phone' && !activePhoneVerificationProvider()) return json(res, 503, { error: 'Phone verification is unavailable until Messaging.ng credentials and an approved sender ID, or Twilio credentials and a verified sender number, are configured.' });
         const body = await requestJson(req, 4000), target = kind === 'email' ? String(body.email || '').trim().toLowerCase() : normalizePhone(body.phone);
         if (kind === 'email' && (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(target) || target.length > 254)) return json(res, 400, { error: 'Enter a valid email address.' });
         if (kind === 'phone' && !target) return json(res, 400, { error: 'Enter a phone number with its country code, for example +2348012345678.' });
@@ -843,8 +888,7 @@ async function handleApi(req, res) {
           if (kind === 'email') {
             await passwordResetMailer.sendMail({ from: smtpFrom, to: target, subject: 'Your Sunwise verification code', text: `Your Sunwise verification code is ${code}. It expires in 10 minutes. If you did not request this, ignore this message.` });
           } else {
-            const response = await fetch(`https://api.twilio.com/2010-04-01/Accounts/${encodeURIComponent(twilioAccountSid)}/Messages.json`, { method: 'POST', headers: { Authorization: `Basic ${Buffer.from(`${twilioAccountSid}:${twilioAuthToken}`).toString('base64')}`, 'Content-Type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ To: target, From: twilioFromNumber, Body: `Your Sunwise verification code is ${code}. It expires in 10 minutes.` }), signal: AbortSignal.timeout(10000) });
-            if (!response.ok) throw new Error('The SMS provider could not send the code. Check the Twilio sender and destination settings.');
+            await sendPhoneVerificationCode(target, code);
           }
         } catch (error) {
           await updateStore(data => { const account = data.installers.find(item => item.id === installer.id);if (account?.contactVerificationChallenges?.[kind]?.hash === hash) delete account.contactVerificationChallenges[kind];return true; });

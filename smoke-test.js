@@ -1094,6 +1094,55 @@ test('installer profile settings persist business contact details without changi
   assert.equal(result.response.status, 400, 'reject JSON null as an invalid request object');
 });
 
+test('Messaging.ng delivers phone verification codes through the approved transactional route', async t => {
+  let smsRequest = null, smsStatus = 200;
+  const provider = http.createServer(async (req, res) => {
+    let body = '';
+    for await (const chunk of req) body += chunk;
+    smsRequest = { url: req.url, headers: req.headers, body: JSON.parse(body) };
+    res.writeHead(smsStatus, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify(smsStatus === 200 ? { accepted: [{ recipient: '2348012345678' }], failures: [] } : { error: 'sender id not approved' }));
+  });
+  provider.listen(0, '127.0.0.1');
+  await once(provider, 'listening');
+  t.after(() => new Promise(resolve => provider.close(resolve)));
+  const providerBase = `http://127.0.0.1:${provider.address().port}/api/v1`;
+  const server = await startServer({
+    NODE_ENV: 'test',
+    MESSAGING_NG_PUBLIC_KEY: 'pk_test_sunwise',
+    MESSAGING_NG_SECRET_KEY: 'secret_test_sunwise',
+    MESSAGING_NG_SENDER_ID: 'Sunwise',
+    MESSAGING_NG_TEST_BASE_URL: providerBase
+  });
+  t.after(() => stopServer(server));
+  const registered = await api(server, '/api/register', { method: 'POST', body: { name: 'Messaging Installer', email: 'messaging@example.test', password: 'Messaging-password-12345' } });
+  const cookie = registered.response.headers.get('set-cookie').split(';')[0];
+  let result = await api(server, '/api/account/verification', { cookie });
+  assert.equal(result.data.phoneConfigured, true);
+  assert.equal(result.data.phoneProvider, 'messaging.ng');
+  result = await api(server, '/api/account/verification/phone/request', { method: 'POST', cookie, body: { phone: '+2348012345678' } });
+  assert.equal(result.response.status, 200, JSON.stringify({ data: result.data, logs: server.output() }));
+  assert.equal(smsRequest.url, '/api/v1/messages/send');
+  assert.equal(smsRequest.headers['x-public-key'], 'pk_test_sunwise');
+  assert.equal(smsRequest.headers.authorization, 'Bearer secret_test_sunwise');
+  assert.deepEqual(smsRequest.body.recipients, ['2348012345678']);
+  assert.equal(smsRequest.body.sender_id, 'Sunwise');
+  assert.equal(smsRequest.body.channel, 'sms');
+  assert.equal(smsRequest.body.route, 'transactional');
+  const code = smsRequest.body.body.match(/code is (\d{6})/)?.[1];
+  assert.ok(code, 'send a six-digit code in the SMS body');
+  assert.doesNotMatch(JSON.stringify(result.data), new RegExp(code), 'do not return the verification code to the browser');
+  result = await api(server, '/api/account/verification/phone/confirm', { method: 'POST', cookie, body: { code } });
+  assert.equal(result.response.status, 200);
+  assert.equal(result.data.contactVerification.phoneVerified, true);
+  assert.equal(result.data.businessProfile.phone, '+2348012345678');
+
+  smsStatus = 403;
+  result = await api(server, '/api/account/verification/phone/request', { method: 'POST', cookie, body: { phone: '+2348098765432' } });
+  assert.equal(result.response.status, 502);
+  assert.match(result.data.error, /approved sender ID/);
+});
+
 test('government ID documents require encryption, remain private, and can be removed', async t => {
   const key = crypto.randomBytes(32).toString('base64');
   const server = await startServer({ DATA_ENCRYPTION_KEY: key, KYC_RETENTION_DAYS: '30' });
