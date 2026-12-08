@@ -1580,3 +1580,23 @@ test('inventory terminology is consistent while installation-stage API values st
   assert.match(server, /Preparing equipment/);
   assert.doesNotMatch(landing, /equipment quotes|equipment quotations|Can I adjust equipment/i);
 });
+
+
+test('a smaller in-stock battery model is included in enough units to meet the recommendation', () => {
+  const source = fs.readFileSync(path.join(root, 'app.js'), 'utf8');
+  const selectedLine = source.split('\n').find(line => line.startsWith('function selectedEquipment('));
+  const capacityLine = source.split('\n').find(line => line.startsWith('function aCapacity('));
+  const warningLine = source.split('\n').find(line => line.startsWith('function equipmentWarnings(d){'));
+  const quoteLine = source.split('\n').find(line => line.startsWith('function quoteItems(d){'));
+  assert.ok(selectedLine && capacityLine && warningLine && quoteLine);
+  const build = new Function('db', selectedLine + '\n' + capacityLine + '\n' + warningLine + '\n' + quoteLine + '\nreturn { selectedEquipment, quoteItems, equipmentWarnings };');
+  const { selectedEquipment, quoteItems, equipmentWarnings } = build({ catalog: [
+    { category: 'Inverter', brand: 'Test', name: 'Inverter', capacity: 1, stock: 'In stock', price: 1, cost: 1 },
+    { category: 'Battery', brand: 'Test', name: '5 kWh battery', capacity: 5, stock: 'In stock', price: 100, cost: 80 },
+    { category: 'Solar panel', brand: 'Test', name: 'Panel', capacity: 600, unit: 'W', stock: 'In stock', price: 1, cost: 1 }
+  ] });
+  const battery = selectedEquipment('Battery', 5.5);
+  assert.equal(battery.capacity, 5);
+  assert.equal(quoteItems({ inverter: 1, battery: 5.5, pv: 1.5 }).find(item => item.label.includes('battery')).qty, 2);
+  assert.ok(equipmentWarnings({ inverter: 1, battery: 5.5 }).some(warning => warning.includes('2 × 5 kWh')));
+});
