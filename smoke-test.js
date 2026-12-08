@@ -202,6 +202,16 @@ test('customer-facing installation progress is validated and bounded', () => {
   assert.equal(bounded.updatedAt.length, 40);
 });
 
+test('installation progress waits for the workspace save before confirming success', () => {
+  const app = fs.readFileSync(path.join(root, 'app.js'), 'utf8');
+  const handler = app.split('\n').find(line => line.startsWith("document.addEventListener('submit',async event=>{const form=event.target;if(form?.id!=='installation-progress-form')"));
+  assert.ok(handler, 'find the single capture-phase progress save handler');
+  assert.match(handler, /const saved=await saveState\(\)/, 'do not announce success before persistence finishes');
+  assert.match(handler, /if\(!saved\)\{project\.installationProgress=prior;project\.status=priorStatus/, 'restore the previous stage and status when persistence fails');
+  assert.match(handler, /project\.status=stage==='Completed'\?'Completed':'In progress'/, 'keep the project status in sync with its saved stage');
+  assert.match(app.split('\n').find(line => line.startsWith('function saveState()')) || '', /return syncQueue/, 'expose completion of queued workspace saves');
+});
+
 test('installer sessions stay bounded and the oldest session is revoked first', async t => {
   const server = await startServer();
   t.after(() => stopServer(server));
@@ -534,6 +544,14 @@ test('customer tracker entry animation does not restart on polling refreshes', (
   assert.match(app, /customerPortalRenderedOnce=!!document\.querySelector\('\.customer-hero'\)/);
   assert.match(app, /customer-portal-seen/);
   assert.match(app, /setTimeout\(\(\)=>document\.body\.classList\.add\('customer-portal-seen'\),900\)/);
+});
+
+test('mobile project details keep the copilot out of the action footer and render projects as cards', () => {
+  const css = fs.readFileSync(path.join(root, 'styles.css'), 'utf8');
+  assert.match(css, /body:has\(#modal-root \.modal-backdrop\) \.sunwise-copilot-launcher\{display:none!important\}/);
+  assert.match(css, /\.modal-foot>\.inline-actions\{display:contents\}/);
+  assert.match(css, /\.projects-table tbody tr:not\(:has\(\.empty-state\)\)\{position:relative;display:grid/);
+  assert.match(css, /\.projects-table tbody td::before\{content:attr\(data-label\)/);
 });
 
 test('icon-only navigation and appliance controls have accessible names', () => {

@@ -260,4 +260,37 @@ a.text-button{text-decoration:none;display:inline-block}
 .modal-back{flex:0 0 34px;width:34px;height:34px;margin-top:-3px;border:1px solid var(--line);border-radius:10px;background:#f7f9f5;color:var(--forest);font-size:22px;line-height:1;display:grid;place-items:center;transition:background-color .18s ease,transform .18s ease}
 .modal-back:hover{background:var(--mint);transform:translateX(-2px)}
 .modal-back:focus-visible{outline:3px solid #80b892;outline-offset:2px}
+
+/* Mobile modal actions and project list reflow without colliding with the helper. */
+@media(max-width:740px){
+  body:has(#modal-root .modal-backdrop) .sunwise-copilot-launcher{display:none!important}
+  .modal-backdrop{align-items:flex-end;justify-content:center;padding:0;overflow:hidden}
+  .modal,.modal.wide{display:flex;flex-direction:column;width:100%;max-width:none;max-height:calc(100dvh - env(safe-area-inset-top));margin:0;border-radius:18px 18px 0 0;overflow:hidden}
+  .modal-head{flex:0 0 auto}
+  .modal-body{flex:1 1 auto;min-height:0;overflow-y:auto;overscroll-behavior:contain;padding-bottom:18px}
+  .modal-foot{flex:0 0 auto;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:9px;align-items:stretch;padding-bottom:calc(12px + env(safe-area-inset-bottom));background:#fff}
+  .modal-foot>.inline-actions{display:contents}
+  .modal-foot>button,.modal-foot .button-primary,.modal-foot .button-secondary,.modal-foot .button-quiet,.modal-foot .button-danger{width:100%;min-width:0;min-height:42px;justify-content:center;padding:10px 9px;font-size:12px;white-space:normal;overflow-wrap:anywhere}
+  .modal-foot .button-danger{grid-column:1}
+  .modal-foot .button-quiet[data-action="close-modal"]{grid-column:2}
+  .projects-table{width:100%;min-width:0;border-collapse:separate;border-spacing:0}
+  .projects-table thead{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}
+  .projects-table tbody{display:grid;gap:10px;padding:10px}
+  .projects-table tbody tr:not(:has(.empty-state)){position:relative;display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:7px 12px;padding:12px;border:1px solid var(--line);border-radius:12px;background:#fff}
+  .projects-table tbody td{display:grid;grid-template-columns:minmax(65px,.45fr) minmax(0,1fr);gap:7px;align-items:start;min-width:0;padding:3px 0;border:0;font-size:12px;overflow-wrap:anywhere}
+  .projects-table tbody td::before{content:attr(data-label);color:#89958c;font-size:10px;font-weight:600;line-height:1.4}
+  .projects-table tbody td:first-child{grid-column:1/-1;padding-right:34px}
+  .projects-table tbody td:first-child::before{content:"Project"}
+  .projects-table tbody td:last-child{position:absolute;top:8px;right:8px;display:block;padding:0}
+  .projects-table tbody td:last-child::before{content:none}
+  .projects-table .status-pill{white-space:normal}
+  .table-scroll:has(.projects-table){overflow:visible}
+}
+@media(max-width:420px){
+  .modal-head{padding-top:16px;padding-bottom:13px}
+  .modal-head h2{font-size:18px}
+  .modal-foot{gap:7px;padding-left:12px;padding-right:12px}
+  .modal-foot>button,.modal-foot .button-primary,.modal-foot .button-secondary,.modal-foot .button-quiet,.modal-foot .button-danger{font-size:11px}
+  .projects-table tbody td{grid-template-columns:1fr;gap:2px}
+}
 @media(max-width:480px){.modal-head{gap:10px}.modal-heading-group{gap:8px}.modal-back{width:32px;height:32px;flex-basis:32px}}
