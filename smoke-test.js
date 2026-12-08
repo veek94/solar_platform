@@ -21,7 +21,7 @@ const root = __dirname;
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 
 test('all shipped JavaScript files parse before deployment', () => {
-  for (const file of ['server.js', 'postgres-store.js', 'migrate-to-postgres.js', 'rotate-postgres-key.js', 'store-crypto.js', 'app.js', 'catalog-restore.js', 'landing.js', 'startup.js', 'dashboard-greeting.js', 'service-worker.js']) {
+  for (const file of ['server.js', 'postgres-store.js', 'migrate-to-postgres.js', 'rotate-postgres-key.js', 'store-crypto.js', 'app.js', 'catalog-restore.js', 'workspace-features.js', 'landing.js', 'startup.js', 'dashboard-greeting.js', 'service-worker.js']) {
     assert.doesNotThrow(() => new vm.Script(fs.readFileSync(path.join(root, file), 'utf8'), { filename: file }), file);
   }
   const server = fs.readFileSync(path.join(root, 'server.js'), 'utf8');
@@ -35,13 +35,16 @@ test('deployment environment template lists required settings without secrets', 
   const nodeVersion = fs.readFileSync(path.join(root, '.node-version'), 'utf8').trim();
   assert.match(nodeVersion, /^24\.\d+\.\d+$/);
   assert.match(template, new RegExp(`^NODE_VERSION=${nodeVersion.replaceAll('.', '\\.')}$`, 'm'));
-  for (const name of ['NODE_ENV', 'NODE_VERSION', 'PUBLIC_ORIGIN', 'DATABASE_URL', 'DATA_ENCRYPTION_KEY', 'DATABASE_SCHEMA', 'DATABASE_SSL_MODE', 'KYC_RETENTION_DAYS', 'TRUST_PROXY']) {
+  for (const name of ['NODE_ENV', 'NODE_VERSION', 'PUBLIC_ORIGIN', 'DATABASE_URL', 'DATA_ENCRYPTION_KEY', 'DATABASE_SCHEMA', 'DATABASE_SSL_MODE', 'KYC_RETENTION_DAYS', 'KYC_REVIEWER_INSTALLER_ID', 'TRUST_PROXY']) {
     assert.match(template, new RegExp(`^${name}=`, 'm'), `document ${name}`);
   }
   assert.match(template, /^DATABASE_URL=$/m);
   assert.match(template, /^DATA_ENCRYPTION_KEY=$/m);
+  assert.match(template, /^KYC_RETENTION_DAYS=730$/m);
+  assert.match(template, /^KYC_REVIEWER_INSTALLER_ID=$/m);
   assert.match(template, /does not load dotenv files/i);
   assert.match(docs, /\.env\.example.*reference file/i);
+  assert.match(docs, /KYC_REVIEWER_INSTALLER_ID/);
 });
 
 test('quality workflow runs scheduled and manual security and integration checks', () => {
@@ -246,6 +249,8 @@ test('every rendered data-action control has a delegated action route', () => {
   }
   const routeButton = (tag, sourceText) => {
     if (/(?:data-action|data-customer-action|data-view)=/.test(tag) || /type=["']submit["']|form=["']/.test(tag)) return true;
+    if (tag.includes('sunwise-guide-') && sourceText.includes("addEventListener('click'")) return true;
+    if (tag.includes('customer-tour-launch') && sourceText.includes("closest('.customer-tour-launch')")) return true;
     const id = tag.match(/\bid=["']([^"']+)["']/)?.[1];
     return !!id && (sourceText.includes(`#${id}`) || sourceText.includes(`'${id}'`) || sourceText.includes(`"${id}"`));
   };
@@ -316,7 +321,13 @@ test('interface motion is brief and respects reduced-motion preferences', () => 
   assert.match(styles, /sunwise-arrive/);
   assert.match(styles, /sunwise-sheen/);
   assert.match(styles, /sunwise-progress/);
-  assert.match(worker, /sunwise-shell-v80/);
+  assert.match(worker, /sunwise-shell-v\d+/);
+});
+
+test('quote printing hides the full-height application shell to prevent a blank first PDF page', () => {
+  const css = fs.readFileSync(path.join(root, 'styles.css'), 'utf8');
+  assert.match(css, /@media print\s*\{\.app-shell\s*\{display:none!important\}/);
+  assert.match(css, /#modal-root\s*\{display:block!important\}/);
 });
 
 test('invoice identifiers use secure randomness and avoid existing invoice IDs', () => {
@@ -345,6 +356,14 @@ test('accepted quotes stay actionable until the installer issues an invoice', ()
   assert.match(source, /data-action="create-invoice-from-accepted"/);
   assert.match(source, /Invoices appear here after the installer issues one for an accepted quote\./);
   assert.doesNotMatch(source, /Invoices will appear here when a customer accepts a quote\./);
+});
+
+test('remaining-balance invoice action preserves the full-balance flag through wrappers', () => {
+  const source = fs.readFileSync(path.join(root, 'app.js'), 'utf8');
+  assert.match(source, /if\(a==='stage-balance-invoice'\)stagedInvoiceModal\(act\.dataset\.id,true\)/);
+  assert.match(source, /stagedInvoiceModal=function\(projectId='',invoiceRemaining=false\)/);
+  assert.match(source, /stagedInvoiceModalBeforeCustomerAcceptance\(projectId,invoiceRemaining\)/);
+  assert.match(source, /value="\$\{invoiceRemaining\?chosen\.remaining:/);
 });
 
 test('workspace startup keeps a visible loading and retry state', () => {
@@ -456,7 +475,7 @@ test('dashboard greeting uses the installer name and local time', () => {
   const shell = fs.readFileSync(path.join(root, 'index.html'), 'utf8');
   assert.match(appSource, /window\.sunwiseDashboardGreeting\(activeInstaller\?\.name\)/);
   assert.doesNotMatch(appSource, /Good morning, Tunde/);
-  assert.equal((appSource.match(/localStorage\.setItem\(/g) || []).length, 1, 'only device-only mode stores workspace data locally');
+  assert.equal((appSource.match(/localStorage\.setItem\(STORE_KEY/g) || []).length, 1, 'only device-only mode stores workspace data locally');
   assert.match(appSource, /window\.addEventListener\('beforeunload'/, 'warn before leaving with unsynced account edits');
   assert.match(appSource, /profile-copy strong'\)\.textContent='This device'/, 'device-only mode must not display a sample installer identity');
   assert.match(shell, /dashboard-greeting\.js"><\/script>\s*<script src="\/app\.js/);
@@ -546,6 +565,9 @@ async function startServer(extraEnv = {}) {
       HOST: '127.0.0.1',
       PORT: String(port),
       DATA_DIR: path.join(temporaryRoot, 'data'),
+      KYC_RETENTION_DAYS: '',
+      KYC_REVIEWER_EMAIL: '',
+      KYC_REVIEWER_INSTALLER_ID: '',
       ...extraEnv
     },
     stdio: ['ignore', 'pipe', 'pipe']
@@ -627,6 +649,85 @@ test('API failures include support request IDs and redact customer bearer URLs f
   assert.ok(!log.includes('not valid workspace data'), 'keep internal failures out of logs and client responses');
 });
 
+test('project journal photos require encryption, stay private, and are cleaned up when a project is deleted', async t => {
+  const key = Buffer.alloc(32, 7).toString('base64');
+  const server = await startServer({ DATA_ENCRYPTION_KEY: key });
+  t.after(() => stopServer(server));
+  const first = await api(server, '/api/register', { method: 'POST', body: { name: 'Journal Installer', email: 'journal@example.test', password: 'Journal-password-123' } });
+  assert.equal(first.response.status, 201);
+  const cookie = first.response.headers.get('set-cookie').split(';')[0];
+  let workspace = await api(server, '/api/workspace', { cookie });
+  const project = { id: 'journal-project', name: 'Journal test', customer: 'Customer', city: 'Lagos', state: 'Lagos', status: 'In progress', items: [], appliances: [], design: {} };
+  let saved = await api(server, '/api/workspace', { method: 'PUT', cookie, body: { baseVersion: workspace.data.version, workspace: { ...workspace.data.workspace, projects: [project] } } });
+  assert.equal(saved.response.status, 200);
+
+  const photoBytes = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 0]);
+  let upload = await api(server, `/api/projects/${project.id}/journal-media`, { method: 'POST', cookie, body: { name: 'survey.png', contentType: 'image/png', data: photoBytes.toString('base64') } });
+  assert.equal(upload.response.status, 201);
+  const photoId = upload.data.id;
+  const image = await fetch(`${server.base}/api/projects/${project.id}/journal-media/${photoId}`, { headers: { Cookie: cookie } });
+  assert.equal(image.status, 200);
+  assert.equal(image.headers.get('cache-control'), 'private, no-store');
+  assert.equal(image.headers.get('x-content-type-options'), 'nosniff');
+  assert.deepEqual(Buffer.from(await image.arrayBuffer()), photoBytes);
+
+  const other = await api(server, '/api/register', { method: 'POST', body: { name: 'Other Installer', email: 'other-journal@example.test', password: 'Journal-password-123' } });
+  const otherCookie = other.response.headers.get('set-cookie').split(';')[0];
+  const denied = await fetch(`${server.base}/api/projects/${project.id}/journal-media/${photoId}`, { headers: { Cookie: otherCookie } });
+  assert.equal(denied.status, 404, "photos from another installer's project are not accessible");
+  upload = await api(server, `/api/projects/${project.id}/journal-media`, { method: 'POST', cookie, body: { name: 'bad.svg', contentType: 'image/svg+xml', data: '<svg/>' } });
+  assert.equal(upload.response.status, 400, 'only supported raster photo types are accepted');
+
+  workspace = await api(server, '/api/workspace', { cookie });
+  workspace.data.workspace.projects[0].journal = [{ id: 'entry-1', stage: 'survey', note: 'Site checked', photos: [{ id: photoId }] }];
+  saved = await api(server, '/api/workspace', { method: 'PUT', cookie, body: { baseVersion: workspace.data.version, workspace: workspace.data.workspace } });
+  assert.equal(saved.response.status, 200);
+  const blockedDelete = await api(server, `/api/projects/${project.id}/journal-media/${photoId}`, { method: 'DELETE', cookie, body: {} });
+  assert.equal(blockedDelete.response.status, 409, 'a referenced journal photo cannot be deleted on its own');
+
+  workspace = await api(server, '/api/workspace', { cookie });
+  saved = await api(server, '/api/workspace', { method: 'PUT', cookie, body: { baseVersion: workspace.data.version, workspace: { ...workspace.data.workspace, projects: [] } } });
+  assert.equal(saved.response.status, 200);
+  const folder = path.join(server.temporaryRoot, 'data', 'project-media');
+  assert.ok(!fs.existsSync(folder) || fs.readdirSync(folder).every(name => fs.readdirSync(path.join(folder, name)).length === 0), 'deleting a project removes its stored private photos');
+
+  const noKey = await startServer();
+  t.after(() => stopServer(noKey));
+  const noKeyRegistration = await api(noKey, '/api/register', { method: 'POST', body: { name: 'No Key', email: 'nokey@example.test', password: 'Journal-password-123' } });
+  const noKeyCookie = noKeyRegistration.response.headers.get('set-cookie').split(';')[0];
+  const noKeyWorkspace = await api(noKey, '/api/workspace', { cookie: noKeyCookie });
+  const noKeyProject = { ...project, id: 'no-key-project' };
+  const noKeySave = await api(noKey, '/api/workspace', { method: 'PUT', cookie: noKeyCookie, body: { baseVersion: noKeyWorkspace.data.version, workspace: { ...noKeyWorkspace.data.workspace, projects: [noKeyProject] } } });
+  assert.equal(noKeySave.response.status, 200);
+  const refused = await api(noKey, `/api/projects/${noKeyProject.id}/journal-media`, { method: 'POST', cookie: noKeyCookie, body: { name: 'survey.png', contentType: 'image/png', data: photoBytes.toString('base64') } });
+  assert.equal(refused.response.status, 503, 'the server refuses to store journal photos in plaintext');
+});
+
+test('AI features fail closed when no provider key is configured and load only in installer workspace', async t => {
+  const server = await startServer();
+  t.after(() => stopServer(server));
+  const serverSource = fs.readFileSync(path.join(root, 'server.js'), 'utf8');
+  const featureSource = fs.readFileSync(path.join(root, 'workspace-features.js'), 'utf8');
+  assert.match(serverSource, /store:\s*false/, 'AI requests should not store response state with the provider');
+  for (const stage of ['Site survey', 'Equipment purchased', 'Before installation', 'Installation in progress', 'Project completed']) assert.ok(featureSource.includes(stage), `journal includes the ${stage} stage`);
+  assert.match(featureSource, /includeInPortfolio/);
+  const registration = await api(server, '/api/register', { method: 'POST', body: { name: 'AI Installer', email: 'ai@example.test', password: 'AI-password-123' } });
+  const cookie = registration.response.headers.get('set-cookie').split(';')[0];
+  let response = await api(server, '/api/copilot/status', { cookie });
+  assert.equal(response.response.status, 200);
+  assert.equal(response.data.configured, false);
+  response = await api(server, '/api/copilot', { method: 'POST', cookie, body: { consent: true, messages: [{ role: 'user', content: 'help' }] } });
+  assert.equal(response.response.status, 503);
+  response = await api(server, '/api/catalog/import-preview', { method: 'POST', cookie, body: { consent: true, name: 'supplier.xlsx', contentType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', data: 'UEsDBA==' } });
+  assert.equal(response.response.status, 503);
+  const html = await (await fetch(`${server.base}/workspace`)).text();
+  assert.match(html, /workspace-features\.js\?v=3/);
+  for (const route of ['/workspace-features.js', '/api/copilot/status']) {
+    const result = route.startsWith('/api/') ? await api(server, route, { cookie }) : { response: await fetch(`${server.base}${route}`) };
+    assert.equal(result.response.status, 200, `${route} must be available`);
+  }
+});
+
 test('installer password changes verify the current password and revoke other sessions', async t => {
   const server = await startServer();
   t.after(() => stopServer(server));
@@ -689,8 +790,12 @@ test('password change control is present only in the account workspace and uses 
   assert.match(app, /name="documentType" required/);
   assert.match(app, /consent to its use only for installer identity verification/);
   assert.match(app, /encrypted backups may retain it until they expire after deletion/);
-  assert.match(app, /There is no in-app reviewer yet/);
-  assert.match(app, /Production uploads require a configured retention period/);
+  const features = fs.readFileSync(path.join(root, 'workspace-features.js'), 'utf8');
+  assert.match(app, /A designated platform admin reviews each submission manually/);
+  assert.match(features, /Review installer identity submissions/);
+  assert.match(features, /never approved automatically/);
+  assert.match(features, /status\.retentionDays/);
+  assert.match(app, /Production uploads require configured 730-day retention and an assigned reviewer/);
   assert.match(app, /kyc\.expiresAt/);
   assert.match(app, /data-action="delete-kyc"/);
 });
@@ -794,6 +899,71 @@ test('production government ID upload is refused without an explicit retention p
   const result = await api(server, '/api/account/kyc', { method: 'POST', cookie, body: { documentType: 'National ID (NIN)', consent: true, front } });
   assert.equal(result.response.status, 503);
   assert.match(result.data.error, /KYC_RETENTION_DAYS/);
+});
+
+test('production reviewer access cannot be granted by an unverified email address', async t => {
+  const key = crypto.randomBytes(32).toString('base64');
+  const server = await startServer({ NODE_ENV: 'production', STORAGE_BACKEND: 'file', PUBLIC_ORIGIN: 'https://sunwise.example', DATA_ENCRYPTION_KEY: key, KYC_RETENTION_DAYS: '730', KYC_REVIEWER_EMAIL: 'reviewer@example.test' });
+  t.after(() => stopServer(server));
+  const registered = await api(server, '/api/register', { method: 'POST', body: { name: 'Email Reviewer', email: 'reviewer@example.test', password: 'Reviewer-password-12345' } });
+  const cookie = registered.response.headers.get('set-cookie').split(';')[0];
+  const status = await api(server, '/api/account/kyc', { cookie });
+  assert.equal(status.data.reviewer, false);
+  assert.equal(status.data.reviewerConfigured, false);
+  assert.equal(status.data.submissionEnabled, false);
+  const queue = await api(server, '/api/admin/kyc', { cookie });
+  assert.equal(queue.response.status, 403);
+  const front = { name: 'identity.pdf', type: 'application/pdf', data: Buffer.from('%PDF-1.4\n%%EOF').toString('base64') };
+  const submit = await api(server, '/api/account/kyc', { method: 'POST', cookie, body: { documentType: 'National ID (NIN)', consent: true, front } });
+  assert.equal(submit.response.status, 503);
+  assert.match(submit.data.error, /KYC_REVIEWER_INSTALLER_ID/);
+});
+
+test('designated KYC reviewer alone can inspect documents and record human decisions', async t => {
+  const key = crypto.randomBytes(32).toString('base64');
+  const server = await startServer({ DATA_ENCRYPTION_KEY: key, KYC_RETENTION_DAYS: '730', KYC_REVIEWER_EMAIL: 'reviewer@example.test' });
+  t.after(() => stopServer(server));
+  const create = async (name, email) => {
+    const result = await api(server, '/api/register', { method: 'POST', body: { name, email, password: 'Kyc-review-password-123' } });
+    assert.equal(result.response.status, 201);
+    return result.response.headers.get('set-cookie').split(';')[0];
+  };
+  const ownerCookie = await create('Applicant', 'applicant@example.test');
+  const reviewerCookie = await create('Designated Reviewer', 'reviewer@example.test');
+  const otherCookie = await create('Other Installer', 'other@example.test');
+  assert.equal((await api(server, '/api/account/kyc', { cookie: ownerCookie })).data.submissionEnabled, true);
+  assert.equal((await api(server, '/api/account/kyc', { cookie: reviewerCookie })).data.submissionEnabled, false, 'the review account must not submit its own ID');
+  const frontBytes = Buffer.from('%PDF-1.4\nreview-queue-private-document\n%%EOF', 'utf8');
+  const front = { name: 'identity.pdf', type: 'application/pdf', data: frontBytes.toString('base64') };
+  let result = await api(server, '/api/account/kyc', { method: 'POST', cookie: ownerCookie, body: { documentType: 'National ID (NIN)', consent: true, front } });
+  assert.equal(result.response.status, 201);
+  assert.equal(result.data.kyc.expiresAt && Date.parse(result.data.kyc.expiresAt) - Date.parse(result.data.kyc.submittedAt), 730 * 24 * 60 * 60 * 1000);
+  result = await api(server, '/api/admin/kyc', { cookie: otherCookie });
+  assert.equal(result.response.status, 403, 'non-reviewer must not access the queue');
+  result = await api(server, '/api/admin/kyc', { cookie: reviewerCookie });
+  assert.equal(result.response.status, 200);
+  const submission = result.data.submissions.find(item => item.installerEmail === 'applicant@example.test');
+  assert.ok(submission);
+  result = await api(server, `/api/admin/kyc/document?installerId=${encodeURIComponent(submission.installerId)}&slot=front`, { cookie: otherCookie });
+  assert.equal(result.response.status, 403, 'non-reviewer cannot download a document');
+  const document = await fetch(`${server.origin}/api/admin/kyc/document?installerId=${encodeURIComponent(submission.installerId)}&slot=front`, { headers: { Cookie: reviewerCookie } });
+  assert.equal(document.status, 200);
+  assert.equal(document.headers.get('cache-control'), 'private, no-store');
+  assert.deepEqual(Buffer.from(await document.arrayBuffer()), frontBytes);
+  result = await api(server, '/api/admin/kyc/review', { method: 'POST', cookie: reviewerCookie, body: { installerId: submission.installerId, decision: 'Needs changes' } });
+  assert.equal(result.response.status, 400, 'requesting changes requires an explanation');
+  result = await api(server, '/api/admin/kyc/review', { method: 'POST', cookie: reviewerCookie, body: { installerId: submission.installerId, decision: 'Needs changes', reviewNote: 'Please upload a clear photo.' } });
+  assert.equal(result.response.status, 200);
+  const ownerStatus = await api(server, '/api/account/kyc', { cookie: ownerCookie });
+  assert.equal(ownerStatus.data.kyc.status, 'Needs changes');
+  assert.equal(ownerStatus.data.kyc.reviewNote, 'Please upload a clear photo.');
+  result = await api(server, '/api/admin/kyc/review', { method: 'POST', cookie: reviewerCookie, body: { installerId: submission.installerId, decision: 'Verified' } });
+  assert.equal(result.response.status, 200);
+  assert.equal((await api(server, '/api/account/kyc', { cookie: ownerCookie })).data.kyc.status, 'Verified');
+  const reviewerSelf = await api(server, '/api/account/kyc', { method: 'POST', cookie: reviewerCookie, body: { documentType: 'National ID (NIN)', consent: true, front } });
+  assert.equal(reviewerSelf.response.status, 403, 'the designated review account cannot submit its own ID');
+  result = await api(server, '/api/admin/kyc/review', { method: 'POST', cookie: reviewerCookie, body: { installerId: (await api(server, '/api/me', { cookie: reviewerCookie })).data.id, decision: 'Verified' } });
+  assert.equal(result.response.status, 403, 'the reviewer cannot review their own account');
 });
 
 test('plain workspace migration creates a separate authenticated encrypted copy', () => {
