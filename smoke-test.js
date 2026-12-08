@@ -359,6 +359,24 @@ test('quote printing hides the full-height application shell to prevent a blank 
   assert.match(css, /#modal-root\s*\{display:block!important\}/);
 });
 
+test('customer invoice print uses installer branding and flows across pages', () => {
+  const app = fs.readFileSync(path.join(root, 'app.js'), 'utf8');
+  const server = fs.readFileSync(path.join(root, 'server.js'), 'utf8');
+  const css = fs.readFileSync(path.join(root, 'styles.css'), 'utf8');
+  const printFunctions = app.match(/function printInvoice\(id\)\{[^\n]+/g) || [];
+  assert.ok(printFunctions.length >= 2, 'installer invoice print flows should exist');
+  for (const printFunction of printFunctions) {
+    assert.match(printFunction, /businessProfile\?\.businessName/);
+    assert.match(printFunction, /<span>INVOICE<\/span>/);
+    assert.doesNotMatch(printFunction, /sunwise\.|INSTALLER WORKSPACE/);
+  }
+  assert.match(app, /brand\.textContent=businessName;const invoiceLabel=document\.createElement\('span'\)/);
+  assert.match(server, /businessName:String\(installer\.businessProfile\?\.businessName\|\|installer\.name/);
+  assert.match(css, /body\.printing-customer-invoice>\.customer-print-document\{position:static!important/);
+  assert.match(css, /\.customer-print-document tr\{break-inside:avoid!important/);
+  assert.match(css, /\.detail-tabs\{display:none!important\}/);
+});
+
 test('invoice identifiers use secure randomness and avoid existing invoice IDs', () => {
   const source = fs.readFileSync(path.join(root, 'app.js'), 'utf8');
   const start = source.indexOf('function newInvoiceId()');
