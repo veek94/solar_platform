@@ -25,6 +25,9 @@ const smtpSecure = process.env.SMTP_SECURE === 'true';
 const smtpUser = process.env.SMTP_USER || '';
 const smtpPass = process.env.SMTP_PASS || '';
 const smtpFrom = (process.env.SMTP_FROM || '').trim();
+const twilioAccountSid = (process.env.TWILIO_ACCOUNT_SID || '').trim();
+const twilioAuthToken = process.env.TWILIO_AUTH_TOKEN || '';
+const twilioFromNumber = (process.env.TWILIO_FROM_NUMBER || '').trim();
 const openAiApiKey = (process.env.OPENAI_API_KEY || '').trim();
 const openAiModel = (process.env.OPENAI_MODEL || 'gpt-6-luna').trim();
 const openAiTestEndpoint = process.env.NODE_ENV === 'test' ? process.env.OPENAI_TEST_ENDPOINT || '' : '';
@@ -98,6 +101,8 @@ const passwordChangeFailures = new Map();
 const passwordResetRequests = new Map();
 const passwordResetEmails = new Map();
 const passwordResetCompletions = new Map();
+const contactVerificationRequests = new Map();
+const contactVerificationAttempts = new Map();
 const customerRate = new Map();
 const kycSubmissionRate = new Map();
 const journalMediaRate = new Map();
@@ -229,6 +234,22 @@ const kycRetentionCleanup = production && kycRetentionDays
   : null;
 kycRetentionCleanup?.unref();
 function sha256(value) { return crypto.createHash('sha256').update(value).digest('hex'); }
+function contactVerificationStatus(installer) {
+  const profile = installer?.businessProfile || {}, verified = installer?.contactVerification || {};
+  const emailVerified = verified.email?.address === installer?.email && !!verified.email?.verifiedAt;
+  const phoneVerified = verified.phone?.number === profile.phone && !!verified.phone?.verifiedAt;
+  const profileComplete = !!String(installer?.name || '').trim() && !!String(profile.businessName || '').trim() && !!String(profile.phone || '').trim() && !!String(profile.address || '').trim();
+  return { emailVerified, phoneVerified, profileComplete, emailConfigured: !!passwordResetMailer, phoneConfigured: !!(twilioAccountSid && twilioAuthToken && twilioFromNumber), canSubmitKyc: profileComplete && emailVerified && phoneVerified };
+}
+function normalizePhone(value) {
+  let phone = String(value || '').trim().replace(/[\s().-]/g, '');
+  if (/^0\d{10}$/.test(phone)) phone = `+234${phone.slice(1)}`;
+  return /^\+[1-9]\d{7,14}$/.test(phone) ? phone : '';
+}
+function makeContactCode() {
+  const code = String(crypto.randomInt(0, 1_000_000)).padStart(6, '0'), salt = crypto.randomBytes(16).toString('hex');
+  return { code, salt, hash: sha256(`sunwise-contact-verification-v1:${salt}:${code}`) };
+}
 function encryptKycDocument(installerId, slot, value) {
   if (!encryptionKey) throw Object.assign(new Error('Government ID uploads require encrypted production storage. Set DATA_ENCRYPTION_KEY before uploading.'), { status: 503 });
   const iv = crypto.randomBytes(12);
@@ -543,7 +564,9 @@ function customerView(installer, project) {
     surveyMode:i.surveyMode || project.surveyMode || 'appliances', aggregateLoad:i.aggregateLoad || project.aggregateLoad || null,
     pendingRevision:i.pendingRevision ? { revision:i.pendingRevision.revision, stage:i.pendingRevision.stage, amount:i.pendingRevision.amount, due:i.pendingRevision.due, status:i.pendingRevision.status, items:publicItems(i.pendingRevision.items) } : null
   }));
-  return { businessName:String(installer.businessProfile?.businessName||installer.name||'Installer').slice(0,120), project:{id:project.id,name:project.name,customer:project.customer,city:project.city,state:project.state,address:project.address,status:project.status,validity:project.validity || '14 days',design:project.design,appliances:project.appliances || [],surveyMode:project.surveyMode || 'appliances',aggregateLoad:project.aggregateLoad || null,items:publicItems(project.items),budgetOffers:(project.budgetOffers||[]).map(o=>({id:o.id,title:o.title,amount:o.amount,description:o.description})),customerRequest:project.customerRequest?{status:project.customerRequest.status,message:project.customerRequest.message,budget:project.customerRequest.budget,selectedOfferId:project.customerRequest.selectedOfferId,selectedOfferTitle:project.customerRequest.selectedOfferTitle,selectedOfferAmount:project.customerRequest.selectedOfferAmount}:null,messages:(project.customerMessages || []).map(m=>({from:m.from,message:m.message,createdAt:m.createdAt}))},invoices };
+  const profile = installer.businessProfile || {}, verification = contactVerificationStatus(installer);
+  const businessContact = { businessName:String(profile.businessName||installer.name||'Installer').slice(0,120), email:installer.email, phone:String(profile.phone||'').slice(0,40), address:String(profile.address||'').slice(0,200), verified:verification.canSubmitKyc&&installer.kyc?.status==='Verified' };
+  return { businessName:businessContact.businessName, businessContact, project:{id:project.id,name:project.name,customer:project.customer,city:project.city,state:project.state,address:project.address,status:project.status,validity:project.validity || '14 days',design:project.design,appliances:project.appliances || [],surveyMode:project.surveyMode || 'appliances',aggregateLoad:project.aggregateLoad || null,items:publicItems(project.items),budgetOffers:(project.budgetOffers||[]).map(o=>({id:o.id,title:o.title,amount:o.amount,description:o.description})),customerRequest:project.customerRequest?{status:project.customerRequest.status,message:project.customerRequest.message,budget:project.customerRequest.budget,selectedOfferId:project.customerRequest.selectedOfferId,selectedOfferTitle:project.customerRequest.selectedOfferTitle,selectedOfferAmount:project.customerRequest.selectedOfferAmount}:null,messages:(project.customerMessages || []).map(m=>({from:m.from,message:m.message,createdAt:m.createdAt}))},invoices };
 }
 function queuePasswordResetEmail(req, email, token, tokenHash, installerId) {
   const requestProtocol = req.socket.encrypted || req.headers['x-forwarded-proto'] === 'https' ? 'https' : 'http';
@@ -789,8 +812,82 @@ async function handleApi(req, res) {
       return json(res,200,{ok:true,status:result.status});
     }
     const installer = await installerFor(req);
-    if (method === 'GET' && pathname === '/api/me') return installer ? json(res, 200, { id: installer.id, name: installer.name, email: installer.email, businessProfile: installer.businessProfile || {} }) : json(res, 401, { error: 'Sign in required.' });
+    if (method === 'GET' && pathname === '/api/me') return installer ? json(res, 200, { id: installer.id, name: installer.name, email: installer.email, businessProfile: installer.businessProfile || {}, contactVerification: contactVerificationStatus(installer) }) : json(res, 401, { error: 'Sign in required.' });
     if (!installer) return json(res, 401, { error: 'Sign in required.' });
+    if (method === 'GET' && pathname === '/api/account/verification') return json(res, 200, { ...contactVerificationStatus(installer), email: installer.email, phone: installer.businessProfile?.phone || '' });
+    const contactVerificationRoute = pathname.match(/^\/api\/account\/verification\/(email|phone)\/(request|confirm)$/);
+    if (method === 'POST' && contactVerificationRoute) {
+      const [, kind, operation] = contactVerificationRoute;
+      if (operation === 'request') {
+        if (kind === 'email' && !passwordResetMailer) return json(res, 503, { error: 'Email verification is unavailable until SMTP_HOST, SMTP_PORT, SMTP_FROM, and any required SMTP credentials are configured.' });
+        if (kind === 'phone' && !(twilioAccountSid && twilioAuthToken && twilioFromNumber)) return json(res, 503, { error: 'Phone verification is unavailable until Twilio credentials and a verified sender number are configured.' });
+        const body = await requestJson(req, 4000), target = kind === 'email' ? String(body.email || '').trim().toLowerCase() : normalizePhone(body.phone);
+        if (kind === 'email' && (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(target) || target.length > 254)) return json(res, 400, { error: 'Enter a valid email address.' });
+        if (kind === 'phone' && !target) return json(res, 400, { error: 'Enter a phone number with its country code, for example +2348012345678.' });
+        const rateKey = `${installer.id}:${kind}:${requestIp(req)}`;
+        if (!takeRateLimit(contactVerificationRequests, rateKey, 4, 60 * 60 * 1000)) return json(res, 429, { error: 'Too many verification codes requested. Try again in one hour.' });
+        if (kind === 'email' && target !== installer.email) {
+          const existing = await readStore();
+          if (existing.installers.some(item => item.email === target)) return json(res, 409, { error: 'That email address is already used by another account.' });
+        }
+        const { code, salt, hash } = makeContactCode(), expiresAt = Date.now() + 10 * 60 * 1000;
+        const saved = await updateStore(data => {
+          const account = data.installers.find(item => item.id === installer.id);
+          if (!account) return false;
+          account.contactVerificationChallenges = account.contactVerificationChallenges || {};
+          account.contactVerificationChallenges[kind] = { target, salt, hash, expiresAt, attempts: 0 };
+          return true;
+        });
+        if (!saved) return json(res, 401, { error: 'Sign in again to verify your contact details.' });
+        try {
+          if (kind === 'email') {
+            await passwordResetMailer.sendMail({ from: smtpFrom, to: target, subject: 'Your Sunwise verification code', text: `Your Sunwise verification code is ${code}. It expires in 10 minutes. If you did not request this, ignore this message.` });
+          } else {
+            const response = await fetch(`https://api.twilio.com/2010-04-01/Accounts/${encodeURIComponent(twilioAccountSid)}/Messages.json`, { method: 'POST', headers: { Authorization: `Basic ${Buffer.from(`${twilioAccountSid}:${twilioAuthToken}`).toString('base64')}`, 'Content-Type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ To: target, From: twilioFromNumber, Body: `Your Sunwise verification code is ${code}. It expires in 10 minutes.` }), signal: AbortSignal.timeout(10000) });
+            if (!response.ok) throw new Error('The SMS provider could not send the code. Check the Twilio sender and destination settings.');
+          }
+        } catch (error) {
+          await updateStore(data => { const account = data.installers.find(item => item.id === installer.id);if (account?.contactVerificationChallenges?.[kind]?.hash === hash) delete account.contactVerificationChallenges[kind];return true; });
+          console.error(`Sunwise ${kind} verification delivery failed:`, error.message);
+          return json(res, 502, { error: kind === 'email' ? 'The email code could not be sent. Check SMTP configuration and try again.' : error.message });
+        }
+        return json(res, 200, { ok: true, message: `A verification code was sent to ${kind === 'email' ? target : `${target.slice(0, 4)}••••${target.slice(-2)}`}. It expires in 10 minutes.` });
+      }
+      const body = await requestJson(req, 4000), code = String(body.code || '').trim();
+      if (!/^\d{6}$/.test(code)) return json(res, 400, { error: 'Enter the six-digit verification code.' });
+      if (!takeRateLimit(contactVerificationAttempts, `${installer.id}:${kind}:${requestIp(req)}`, 8, 15 * 60 * 1000)) return json(res, 429, { error: 'Too many code attempts. Request a new code later.' });
+      const result = await updateStore(data => {
+        const account = data.installers.find(item => item.id === installer.id), challenge = account?.contactVerificationChallenges?.[kind];
+        if (!account || !challenge || challenge.expiresAt <= Date.now()) { if (account?.contactVerificationChallenges) delete account.contactVerificationChallenges[kind];return { invalid: true }; }
+        const actualHash = Buffer.from(sha256(`sunwise-contact-verification-v1:${challenge.salt}:${code}`));
+        const expectedHash = Buffer.from(challenge.hash);
+        if (actualHash.length !== expectedHash.length || !crypto.timingSafeEqual(actualHash, expectedHash)) {
+          challenge.attempts = (Number(challenge.attempts) || 0) + 1;
+          if (challenge.attempts >= 5) delete account.contactVerificationChallenges[kind];
+          return { incorrect: true, locked: challenge.attempts >= 5 };
+        }
+        const changed = kind === 'email' ? account.email !== challenge.target : account.businessProfile?.phone !== challenge.target;
+        if (kind === 'email') {
+          const duplicate = data.installers.some(item => item.id !== account.id && item.email === challenge.target);
+          if (duplicate) { delete account.contactVerificationChallenges[kind];return { duplicate: true }; }
+          account.email = challenge.target;
+          account.contactVerification = account.contactVerification || {};
+          account.contactVerification.email = { address: challenge.target, verifiedAt: new Date().toISOString() };
+        } else {
+          account.businessProfile = account.businessProfile || {};
+          account.businessProfile.phone = challenge.target;
+          account.contactVerification = account.contactVerification || {};
+          account.contactVerification.phone = { number: challenge.target, verifiedAt: new Date().toISOString() };
+        }
+        delete account.contactVerificationChallenges[kind];
+        if (changed && account.kyc?.status === 'Verified') { account.kyc.status = 'Needs changes';account.kyc.reviewNote = 'Contact details changed. Review the updated contact information.'; }
+        return { ok: true, email: account.email, businessProfile: account.businessProfile || {}, contactVerification: contactVerificationStatus(account) };
+      });
+      if (result.invalid) return json(res, 400, { error: 'That code is missing or expired. Request a new one.' });
+      if (result.incorrect) return json(res, 400, { error: result.locked ? 'Too many incorrect codes. Request a new one.' : 'That code is incorrect. Check the message and try again.' });
+      if (result.duplicate) return json(res, 409, { error: 'That email address is already used by another account.' });
+      return json(res, 200, result);
+    }
     if (method === 'GET' && pathname === '/api/copilot/status') {
       const copilot = installer.copilot && typeof installer.copilot === 'object' ? installer.copilot : {};
       return json(res, 200, { configured: Boolean(openAiApiKey), model: openAiApiKey ? openAiModel : null, consentAccepted: copilot.consentVersion === '2026-12-v1', messages: copilot.consentVersion === '2026-12-v1' && Array.isArray(copilot.messages) ? copilot.messages.slice(-80) : [] });
@@ -931,7 +1028,8 @@ async function handleApi(req, res) {
     if (method === 'GET' && pathname === '/api/account/kyc') {
       const submission = installer.kyc || null;
       const reviewer = isKycReviewer(installer);
-      return json(res, 200, { kyc: submission ? { status: submission.status, documentType: submission.documentType, submittedAt: submission.submittedAt, expiresAt: submission.expiresAt || null, reviewNote: submission.reviewNote || '', reviewedAt: submission.reviewedAt || null, documents: (submission.documents || []).map(doc => ({ slot: doc.slot, name: doc.name })) } : null, installerId: installer.id, reviewerConfigured: !!kycReviewerInstallerId, retentionDays: kycRetentionDays || null, reviewer, submissionEnabled: !reviewer && !!encryptionKey && (!production || (!!kycRetentionDays && !!kycReviewerInstallerId)) });
+      const contacts = contactVerificationStatus(installer);
+      return json(res, 200, { kyc: submission ? { status: submission.status, documentType: submission.documentType, submittedAt: submission.submittedAt, expiresAt: submission.expiresAt || null, reviewNote: submission.reviewNote || '', reviewedAt: submission.reviewedAt || null, documents: (submission.documents || []).map(doc => ({ slot: doc.slot, name: doc.name })) } : null, installerId: installer.id, reviewerConfigured: !!kycReviewerInstallerId, retentionDays: kycRetentionDays || null, reviewer, contacts, submissionEnabled: !reviewer && !!encryptionKey && (!production || (contacts.canSubmitKyc && !!kycRetentionDays && !!kycReviewerInstallerId)) });
     }
     if (method === 'GET' && pathname === '/api/admin/kyc') {
       if (!isKycReviewer(installer)) return json(res, 403, { error: 'KYC review access is not enabled for this account.' });
@@ -965,15 +1063,18 @@ async function handleApi(req, res) {
       const result = await updateStore(data => {
         const target = data.installers.find(item => item.id === installerId);
         if (!target?.kyc) return { notFound: true };
+        if (production && decision === 'Verified' && !contactVerificationStatus(target).canSubmitKyc) return { contactsIncomplete: true };
         target.kyc.status = decision;
         target.kyc.reviewNote = decision === 'Verified' ? '' : reviewNote;
         target.kyc.reviewedAt = new Date().toISOString();
         target.kyc.reviewedBy = installer.email;
         return { ok: true, status: target.kyc.status, reviewedAt: target.kyc.reviewedAt };
       });
+      if (result.contactsIncomplete) return json(res, 409, { error: 'Verify the account email and business phone, and complete the installer name, business name, and business address before approving KYC.' });
       return result.notFound ? json(res, 404, { error: 'The installer submission was not found.' }) : json(res, 200, result);
     }
     if (method === 'POST' && pathname === '/api/account/kyc') {
+      if (production && !contactVerificationStatus(installer).canSubmitKyc) return json(res, 409, { error: 'Complete the installer name, business name, and address, then verify the account email and business phone before submitting KYC.' });
       if (!encryptionKey) return json(res, 503, { error: 'Government ID uploads require encrypted server storage. Configure DATA_ENCRYPTION_KEY before submitting documents.' });
       if (production && !kycRetentionDays) return json(res, 503, { error: 'ID submissions are paused until KYC_RETENTION_DAYS is configured and the retention period is included in your privacy notice.' });
       if (production && !kycReviewerInstallerId) return json(res, 503, { error: 'ID submissions are paused until KYC_REVIEWER_INSTALLER_ID is set to the designated account ID.' });
@@ -1018,18 +1119,24 @@ async function handleApi(req, res) {
       const body = await requestJson(req, 12000);
       const name = String(body.name || '').trim();
       const businessName = String(body.businessName || '').trim();
-      const phone = String(body.phone || '').trim();
+      const rawPhone = String(body.phone || '').trim();
+      const phone = rawPhone ? normalizePhone(rawPhone) : '';
       const address = String(body.address || '').trim();
       const serviceArea = String(body.serviceArea || '').trim();
       if (name.length < 2 || name.length > 100 || businessName.length > 120 || phone.length > 40 || address.length > 200 || serviceArea.length > 300) {
         return json(res, 400, { error: 'Check your name and business profile fields; some entries are too long or incomplete.' });
       }
+      if (rawPhone && !phone) return json(res, 400, { error: 'Enter a valid phone number with its country code, for example +2348012345678.' });
       const result = await updateStore(data => {
         const target = data.installers.find(x => x.id === installer.id);
         if (!target) return { notFound: true };
+        const priorProfile = target.businessProfile || {};
+        const identityChanged = target.name !== name || priorProfile.businessName !== businessName || priorProfile.address !== address || priorProfile.phone !== phone;
+        if (priorProfile.phone !== phone && target.contactVerification?.phone) delete target.contactVerification.phone;
         target.name = name;
         target.businessProfile = { businessName, phone, address, serviceArea };
-        return { id: target.id, name: target.name, email: target.email, businessProfile: target.businessProfile };
+        if (identityChanged && target.kyc?.status === 'Verified') { target.kyc.status = 'Needs changes';target.kyc.reviewNote = 'Installer business details changed. Review the updated identity information.'; }
+        return { id: target.id, name: target.name, email: target.email, businessProfile: target.businessProfile, contactVerification: contactVerificationStatus(target) };
       });
       if (result.notFound) return json(res, 401, { error: 'Sign in again to update your profile.' });
       return json(res, 200, result);

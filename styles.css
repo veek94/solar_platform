@@ -201,6 +201,15 @@ a.text-button{text-decoration:none;display:inline-block}
 /* Keep contextual help above open workspace dialogs. */
 .sunwise-copilot-launcher{z-index:45}
 .sunwise-copilot-overlay{z-index:60}
+.quote-installer-contact{display:grid;gap:3px;margin:12px 0;padding:12px 14px;border:1px solid #e5ebe3;border-radius:10px;background:#fbfcf9;color:#647268;font-size:12px;line-height:1.45;overflow-wrap:anywhere}
+.quote-installer-contact strong{color:#213a2d;font-size:14px}
+.quote-installer-contact .verified-business{color:#347449;font-weight:700}
+.quote-powered{margin:12px 0 2px;color:#8a958d;font-size:10px;text-align:right;letter-spacing:.02em}
+.contact-code-entry{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:8px;align-items:center;margin-top:6px}
+.contact-code-entry input{min-width:0}
+.contact-code-send{justify-content:center;font-size:11px;padding:8px 10px}
+.account-verification-note{margin:12px 0;padding:11px 12px;border:1px solid #e4ebe1;border-radius:10px;background:#f7faf5}
+.account-verification-note p{margin:5px 0 0;color:#66766a;font-size:12px;line-height:1.5}
 
 /* Persistent account-scoped copilot conversation */
 .copilot-modal{width:min(760px,calc(100vw - 28px));max-height:min(90vh,900px)}
@@ -263,16 +272,19 @@ a.text-button{text-decoration:none;display:inline-block}
 
 /* Mobile modal actions and project list reflow without colliding with the helper. */
 @media(max-width:740px){
-  body:has(#modal-root .modal-backdrop) .sunwise-copilot-launcher{display:none!important}
   .modal-backdrop{align-items:flex-end;justify-content:center;padding:0;overflow:hidden}
   .modal,.modal.wide{display:flex;flex-direction:column;width:100%;max-width:none;max-height:calc(100dvh - env(safe-area-inset-top));margin:0;border-radius:18px 18px 0 0;overflow:hidden}
   .modal-head{flex:0 0 auto}
   .modal-body{flex:1 1 auto;min-height:0;overflow-y:auto;overscroll-behavior:contain;padding-bottom:18px}
-  .modal-foot{flex:0 0 auto;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:9px;align-items:stretch;padding-bottom:calc(12px + env(safe-area-inset-bottom));background:#fff}
+  .modal-foot{flex:0 0 auto;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:9px;align-items:stretch;padding-bottom:calc(68px + env(safe-area-inset-bottom));background:#fff}
   .modal-foot>.inline-actions{display:contents}
   .modal-foot>button,.modal-foot .button-primary,.modal-foot .button-secondary,.modal-foot .button-quiet,.modal-foot .button-danger{width:100%;min-width:0;min-height:42px;justify-content:center;padding:10px 9px;font-size:12px;white-space:normal;overflow-wrap:anywhere}
-  .modal-foot .button-danger{grid-column:1}
-  .modal-foot .button-quiet[data-action="close-modal"]{grid-column:2}
+  .modal-foot>button[type="submit"]{grid-column:2;grid-row:1}
+  .modal-foot>button[data-action="close-modal"]{grid-column:1;grid-row:1}
+  .modal-foot:has(>.button-danger)>button.button-danger{grid-column:1;grid-row:1}
+  .modal-foot:has(>.button-danger)>button[data-action="close-modal"]{grid-column:2;grid-row:1}
+  .modal-foot:has(>[form="new-project-form"])>button[data-action="close-modal"]{grid-column:1;grid-row:1}
+  .modal-foot:has(>[form="new-project-form"])>button[form="new-project-form"]{grid-column:2;grid-row:1}
   .projects-table{width:100%;min-width:0;border-collapse:separate;border-spacing:0}
   .projects-table thead{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}
   .projects-table tbody{display:grid;gap:10px;padding:10px}
@@ -289,8 +301,43 @@ a.text-button{text-decoration:none;display:inline-block}
 @media(max-width:420px){
   .modal-head{padding-top:16px;padding-bottom:13px}
   .modal-head h2{font-size:18px}
-  .modal-foot{gap:7px;padding-left:12px;padding-right:12px}
+  .modal-foot{gap:7px;padding-left:12px;padding-right:12px;padding-bottom:calc(62px + env(safe-area-inset-bottom))}
   .modal-foot>button,.modal-foot .button-primary,.modal-foot .button-secondary,.modal-foot .button-quiet,.modal-foot .button-danger{font-size:11px}
+  .form-field>span,.form-field>label,.form-field>label span{font-size:12px}
+  .notice{font-size:11px;line-height:1.5}
   .projects-table tbody td{grid-template-columns:1fr;gap:2px}
 }
 @media(max-width:480px){.modal-head{gap:10px}.modal-heading-group{gap:8px}.modal-back{width:32px;height:32px;flex-basis:32px}}
+
+/* Keep the create-project actions together and predictable on phones. */
+@media(max-width:740px){
+  .modal-foot:has(>[form="new-project-form"]){
+    display:flex;
+    flex-wrap:nowrap;
+    align-items:stretch;
+    gap:10px;
+    padding-left:17px;
+    padding-right:17px;
+  }
+  .modal-foot:has(>[form="new-project-form"])>button[data-action="close-modal"]{
+    order:0;
+    flex:0 1 34%;
+    grid-column:auto;
+    grid-row:auto;
+  }
+  .modal-foot:has(>[form="new-project-form"])>button[form="new-project-form"]{
+    order:1;
+    flex:1 1 66%;
+    grid-column:auto;
+    grid-row:auto;
+    line-height:1.25;
+  }
+  .modal:has(#new-project-form) .modal-head{gap:12px;padding-top:17px;padding-bottom:14px}
+  .modal:has(#new-project-form) .modal-head h2{font-size:19px;line-height:1.2}
+  .modal:has(#new-project-form) .modal-head p{max-width:34ch;line-height:1.4}
+}
+@media(max-width:380px){
+  .modal-foot:has(>[form="new-project-form"]){gap:7px;padding-left:12px;padding-right:12px}
+  .modal-foot:has(>[form="new-project-form"])>button[data-action="close-modal"]{flex-basis:30%}
+  .modal-foot:has(>[form="new-project-form"])>button[form="new-project-form"]{flex-basis:70%;font-size:11px}
+}

@@ -7,7 +7,8 @@ Sunwise is a browser-based workspace for the Nigerian solar installation workflo
 - Installer overview with project pipeline and outstanding balances.
 - Installer registration and sign-in; passwords are stored as salted scrypt hashes, with HttpOnly session cookies.
 - Signed-in installers can change their password after confirming the current one; other active sessions are revoked.
-- Installer account settings manage personal and business contact details. Government ID submissions are encrypted and restricted to installer account APIs; they remain pending because an in-app reviewer queue and automated checks are not included.
+- Installer account settings persist personal and business details on the server. Account email and business phone can be verified using expiring one-time codes; production KYC submission and approval require a complete business profile and verified contacts. Government ID review remains a human decision.
+- Customer quotations show the installer's business name, account email, business phone, and business address from the saved profile, with a “Powered by Sunwise” attribution.
 - Installer-owned server workspaces with version checks to detect concurrent edits.
 - New customer and site survey form with separate daily-use and per-appliance standby-hour inputs; battery sizing uses the sum of each appliance's standby energy.
 - Private installer equipment catalog with internal purchase costs and customer-facing selling prices.
@@ -33,6 +34,10 @@ Sunwise is a browser-based workspace for the Nigerian solar installation workflo
 - Transfer notices do not mark an invoice paid; installers must verify and record payments.
 - Device-only mode stores its workspace in that browser; signed-in workspace data stays on the server and is not copied into browser storage.
 - Installable app shell caches the interface for quick return visits; customer portal bearer URLs and private portal pages are excluded from offline caches, and server-backed account/customer updates require a connection.
+
+## Contact verification setup
+
+Email verification reuses the SMTP settings listed in `.env.example` (`SMTP_HOST`, `SMTP_PORT`, `SMTP_FROM`, and credentials when required). Business phone verification requires a Twilio account and a verified sender number; set `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, and `TWILIO_FROM_NUMBER` in the hosting environment. Keep credentials out of source control. Account profile edits save directly to the server database; new email addresses take effect only after their code is confirmed.
 - Landing-page SEO includes structured application metadata, a dynamic canonical URL, Open Graph metadata, `robots.txt`, and a sitemap when a production HTTPS origin is configured. The interface uses expressive, lightweight motion for page entrances and feedback while respecting reduced-motion preferences.
 
 ## Important implementation boundary
