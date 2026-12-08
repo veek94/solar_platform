@@ -360,6 +360,7 @@ test('quote printing uses a standalone flowing document without the scrollable m
   assert.ok(printQuote, 'quote print action exists');
   assert.match(printQuote[0], /quote-print-document/);
   assert.match(printQuote[0], /preview\.cloneNode\(true\)/);
+  assert.match(printQuote[0], /content\.querySelector\('\.portal-brand'\)\?\.remove\(\)/);
   assert.match(printQuote[0], /\.budget-tools/);
   assert.match(printQuote[0], /afterprint/);
   assert.match(css, /body\.printing-quote>:not\(\.quote-print-document\)\{display:none!important\}/);

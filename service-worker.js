@@ -1,5 +1,5 @@
-const CACHE_NAME = 'sunwise-shell-v98';
-const APP_FILES = ['./', './index.html', './landing.html', './landing.js', './styles.css?v=99', './startup.js', './dashboard-greeting.js', './app.js?v=99', './catalog-restore.js', './workspace-features.js?v=5', './manifest.webmanifest', './sunwise-icon.svg', './robots.txt'];
+const CACHE_NAME = 'sunwise-shell-v99';
+const APP_FILES = ['./', './index.html', './landing.html', './landing.js', './styles.css?v=99', './startup.js', './dashboard-greeting.js', './app.js?v=100', './catalog-restore.js', './workspace-features.js?v=5', './manifest.webmanifest', './sunwise-icon.svg', './robots.txt'];
 
 self.addEventListener('install', event => {
   event.waitUntil(caches.open(CACHE_NAME).then(cache => cache.addAll(APP_FILES)));
