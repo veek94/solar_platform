@@ -357,6 +357,9 @@ test('quote printing hides the full-height application shell to prevent a blank 
   const css = fs.readFileSync(path.join(root, 'styles.css'), 'utf8');
   assert.match(css, /@media print\s*\{\.app-shell\s*\{display:none!important\}/);
   assert.match(css, /#modal-root\s*\{display:block!important\}/);
+  assert.match(css, /#modal-root \.modal-body\{display:block!important;height:auto!important;min-height:0!important;max-height:none!important;overflow:visible!important/);
+  assert.match(css, /#modal-root \.modal-head,#modal-root \.project-detail-top\{display:none!important\}/);
+  assert.match(css, /#modal-root \.portal-lines\{overflow:visible!important;break-inside:auto!important/);
 });
 
 test('customer invoice print uses installer branding and flows across pages', () => {

@@ -244,3 +244,16 @@ a.text-button{text-decoration:none;display:inline-block}
   .print-document .detail-lines{width:100%;break-inside:auto!important;page-break-inside:auto!important}
   .print-document .detail-lines tr,.print-payment-note,.print-footer{break-inside:avoid!important;page-break-inside:avoid!important}
 }
+
+/* Let the installer quote preview escape its scrollable dialog while printing. */
+@media print{
+  #modal-root,#modal-root *{animation:none!important;transition:none!important;opacity:1!important;transform:none!important}
+  #modal-root{position:static!important;height:auto!important;overflow:visible!important}
+  #modal-root .modal-backdrop{position:static!important;inset:auto!important;display:block!important;width:auto!important;height:auto!important;min-height:0!important;padding:0!important;overflow:visible!important;background:transparent!important}
+  #modal-root .modal{position:static!important;width:100%!important;height:auto!important;max-height:none!important;overflow:visible!important;box-shadow:none!important;border-radius:0!important}
+  #modal-root .modal-head,#modal-root .project-detail-top{display:none!important}
+  #modal-root .modal-body{display:block!important;height:auto!important;min-height:0!important;max-height:none!important;overflow:visible!important;overflow-x:visible!important;padding:12px 0!important}
+  #modal-root .modal-foot{display:none!important}
+  #modal-root .portal-preview,#modal-root .portal-lines{overflow:visible!important;break-inside:auto!important;page-break-inside:auto!important}
+  #modal-root .portal-hero,#modal-root .portal-line{break-inside:avoid!important;page-break-inside:avoid!important}
+}
