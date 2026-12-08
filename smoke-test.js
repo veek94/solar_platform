@@ -787,7 +787,7 @@ test('catalog image import sends a Responses API vision request and gives a usab
     req.on('end', () => {
       capturedRequest = { authorization: req.headers.authorization, body: JSON.parse(body) };
       res.writeHead(providerStatus, { 'Content-Type': 'application/json' });
-      if (providerStatus === 200 && providerResponseMode === 'valid') res.end(JSON.stringify({ output_text: JSON.stringify({ items: [{ category: 'Cable', brand: '', name: 'DC cable', spec: '6 mm²', capacity: null, unit: '', warrantyYears: null, purchaseCost: null, sellingPrice: null, sourceText: 'row 1', confidence: 0.9, duplicateId: null }] }) }));
+      if (providerStatus === 200 && providerResponseMode === 'valid') res.end(JSON.stringify({ output_text: JSON.stringify({ items: [{ category: 'Solar panel', brand: '', name: 'RT 600W Mono', spec: '', capacity: 600, unit: 'W', warrantyYears: 15, purchaseCost: 20000, sellingPrice: null, sourceText: 'Panel table row 1: RT 600W Mono · Price (NGN/pc): 20,000', confidence: 0.9, duplicateId: null }] }) }));
       else if (providerStatus === 200 && providerResponseMode === 'wrapped') res.end(JSON.stringify({ output_text: 'Catalog preview:\n```json\n{"items":[]}\n```' }));
       else if (providerStatus === 200 && providerResponseMode === 'incomplete') res.end(JSON.stringify({ status: 'incomplete', output_text: '{"items":[]}' }));
       else res.end(JSON.stringify({ error: { code: 'invalid_image', type: 'invalid_request_error', param: 'input[0].content[1]' } }));
@@ -809,12 +809,16 @@ test('catalog image import sends a Responses API vision request and gives a usab
 
   let response = await api(server, '/api/catalog/import-preview', { method: 'POST', cookie, body });
   assert.equal(response.response.status, 200);
-  assert.equal(response.data.items[0].name, 'DC cable');
+  assert.equal(response.data.items[0].name, 'RT 600W Mono');
+  assert.equal(response.data.items[0].purchaseCost, 20000, 'supplier-list prices are returned as purchase costs');
+  assert.equal(response.data.items[0].sellingPrice, null, 'supplier price is not duplicated into selling price');
+  assert.match(response.data.items[0].sourceText, /Price \(NGN\/pc\): 20,000/);
   assert.equal(capturedRequest.authorization, 'Bearer test-only-key');
   assert.equal(capturedRequest.body.model, 'gpt-6-luna');
   assert.equal(capturedRequest.body.max_output_tokens, 8000);
   assert.equal(capturedRequest.body.input[0].content[1].type, 'input_image');
   assert.match(capturedRequest.body.input[0].content[1].image_url, /^data:image\/jpeg;base64,/);
+  assert.match(capturedRequest.body.input[0].content[0].text, /purchaseCost when the heading says Price.*Price \(NGN\/pc\)/i, 'the model is instructed to map supplier price columns to purchase cost');
 
   providerResponseMode = 'wrapped';
   response = await api(server, '/api/catalog/import-preview', { method: 'POST', cookie, body });
