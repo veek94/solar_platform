@@ -160,9 +160,7 @@
     const categories = [...new Set([...allEquipmentCategories(), ...items.map(item => item.category).filter(Boolean)])];
     return `<p class="muted catalog-import-source">Source file: ${esc(sourceName)}. Confirm each selected row. Low-confidence fields may be blank or incorrect.</p><form id="catalog-import-review-form" data-source-name="${esc(sourceName)}"><div class="catalog-import-rows">${items.map((item, index) => `<article class="catalog-import-row"><header><label><input type="checkbox" name="include-${index}" ${item.duplicateId ? '' : 'checked'}><strong>Import item ${index + 1}</strong></label><span class="catalog-confidence ${item.confidence < 0.65 ? 'low' : ''}">${Math.round(item.confidence * 100)}% confidence</span></header><div class="catalog-import-fields"><label>Category<select name="category-${index}">${categories.map(category => `<option ${category.toLowerCase() === item.category.toLowerCase() ? 'selected' : ''}>${esc(category)}</option>`).join('')}<option value="__custom__">Add custom category…</option></select></label><label>Brand<input name="brand-${index}" maxlength="80" value="${esc(item.brand)}"></label><label>Model / item name<input name="name-${index}" required maxlength="120" value="${esc(item.name)}"></label><label>Dimension / spec<input name="spec-${index}" maxlength="160" value="${esc(item.spec)}"></label><label>Capacity<input name="capacity-${index}" type="number" min="0" step="any" value="${item.capacity ?? ''}"></label><label>Unit<input name="unit-${index}" maxlength="20" value="${esc(item.unit)}"></label><label>Warranty (years)<input name="warranty-${index}" type="number" min="0" max="100" step="any" value="${item.warrantyYears ?? ''}"></label><label>Purchase cost (₦)<input name="cost-${index}" type="number" min="0" step="1" value="${item.purchaseCost ?? ''}"></label><label>Selling price (₦)<input name="price-${index}" type="number" min="0" step="1" value="${item.sellingPrice ?? ''}"></label></div><p class="catalog-import-citation"><strong>Source:</strong> ${esc(item.sourceText || 'Source location not identified. Verify against the original file.')}</p>${item.duplicateId ? '<p class="notice">Possible duplicate detected. Confirm before importing or leave unchecked to skip it.</p>' : ''}</article>`).join('') || '<div class="empty-state">No catalog items were confidently extracted. Try a clearer source file.</div>'}</div></form>`;
   }
-  document.addEventListener('click', event => {
-    if (event.target.closest('[data-action="open-catalog-import"]')) openCatalogImportModal();
-  });
+  document.addEventListener('sunwise:open-catalog-import', openCatalogImportModal);
   document.addEventListener('submit', async event => {
     if (event.target.id === 'catalog-import-form') {
       event.preventDefault(); const form = event.target, file = form.elements.file.files?.[0];
@@ -193,9 +191,12 @@
     }
   });
 
+  function closeCopilotPanel() { el('#sunwise-copilot-overlay')?.remove(); }
   function openCopilot() {
+    closeCopilotPanel();
     copilotMessages = []; copilotActions = []; copilotProjectId = detailProjectId && findProject(detailProjectId) ? detailProjectId : '';
-    showModal('Sunwise AI copilot', 'Ask for guidance or let the copilot prepare the next step. You review before any change is saved.', `<div class="copilot-disclosure"><strong>AI data processing</strong><p>Your prompts and the current project’s basic survey, item, and selling-price details may be sent to the configured AI provider. Internal costs, customer contact details, and journal photos are excluded. Do not include government ID or payment credentials.</p><label><input id="copilot-consent" type="checkbox"><span>I understand and want to send my prompts and the selected project context to the AI provider.</span></label></div><div id="copilot-thread" class="copilot-thread" aria-live="polite"><p class="muted">I can explain Sunwise, guide you to a section, or open a project workflow for your review.</p></div><form id="copilot-chat-form"><label for="copilot-prompt">What would you like help with?</label><textarea id="copilot-prompt" name="prompt" maxlength="2000" required placeholder="For example: Prepare a staged invoice for the remaining balance on this project"></textarea><button class="button-primary" type="submit">Ask Sunwise</button></form>`, '<button class="button-quiet" data-action="close-modal">Close</button>', true);
+    document.body.insertAdjacentHTML('beforeend', `<div class="modal-backdrop sunwise-copilot-overlay" id="sunwise-copilot-overlay"><section class="modal wide" role="dialog" aria-modal="true" aria-labelledby="sunwise-copilot-title"><div class="modal-head"><div><h2 id="sunwise-copilot-title">Sunwise AI copilot</h2><p>Ask for guidance or let the copilot prepare the next step. You review before any change is saved.</p></div><button class="modal-close" type="button" data-action="close-copilot" aria-label="Close help">×</button></div><div class="modal-body"><div class="copilot-disclosure"><strong>AI data processing</strong><p>Your prompts and the current project’s basic survey, item, and selling-price details may be sent to the configured AI provider. Internal costs, customer contact details, and journal photos are excluded. Do not include government ID or payment credentials.</p><label><input id="copilot-consent" type="checkbox"><span>I understand and want to send my prompts and the selected project context to the AI provider.</span></label></div><div id="copilot-thread" class="copilot-thread" aria-live="polite"><p class="muted">I can explain this screen, guide you to a section, or prepare an action for your review.</p></div><form id="copilot-chat-form"><label for="copilot-prompt">What would you like help with?</label><textarea id="copilot-prompt" name="prompt" maxlength="2000" required placeholder="For example: Prepare a staged invoice for the remaining balance on this project"></textarea><button class="button-primary" type="submit">Ask Sunwise</button></form></div><div class="modal-foot"><button class="button-quiet" type="button" data-action="close-copilot">Close help</button></div></section></div>`);
+    el('#copilot-prompt')?.focus();
     fetch('/api/copilot/status', { credentials: 'same-origin' }).then(response => response.json()).then(state => {
       const disclosure = el('.copilot-disclosure');
       if (!state.configured && disclosure) { disclosure.insertAdjacentHTML('afterbegin', '<p class="notice">AI is not enabled on this server yet. The workspace owner must configure OPENAI_API_KEY in the hosting environment.</p>'); const submit = el('#copilot-chat-form button'); if (submit) submit.disabled = true; }
@@ -208,9 +209,11 @@
   }
   document.addEventListener('click', event => {
     if (event.target.closest('[data-action="open-sunwise-copilot"]')) { openCopilot(); return; }
+    if (event.target.id === 'sunwise-copilot-overlay') { closeCopilotPanel(); return; }
+    if (event.target.closest('[data-action="close-copilot"]')) { closeCopilotPanel(); return; }
     const actionButton = event.target.closest('[data-action="run-copilot-action"]'); if (!actionButton) return;
     const action = copilotMessages[Number(actionButton.dataset.messageIndex)]?.actions?.[Number(actionButton.dataset.actionIndex)]; if (!action) return;
-    closeModal();
+    closeCopilotPanel(); closeModal();
     if (action.type === 'navigate') setView(action.view);
     else if (action.type === 'new_project') newProjectModal();
     else if (action.type === 'catalog_import') { setView('catalog'); openCatalogImportModal(); }
@@ -220,6 +223,9 @@
       if (action.type === 'open_journal') { detailTab = 'journal'; renderProjectModal(project); }
       if (action.type === 'invoice_project') { closeModal(); if (typeof invoiceChoiceModal === 'function') invoiceChoiceModal(project); else toast('Open Invoices to prepare a draft invoice.'); }
     }
+  });
+  document.addEventListener('keydown', event => {
+    if (event.key === 'Escape' && el('#sunwise-copilot-overlay')) { event.preventDefault(); closeCopilotPanel(); }
   });
   document.addEventListener('submit', async event => {
     if (event.target.id !== 'copilot-chat-form') return;

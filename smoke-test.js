@@ -262,6 +262,19 @@ test('every rendered data-action control has a delegated action route', () => {
   }
 });
 
+test('inventory imports and Sunwise help stay reachable from pages and dialogs', () => {
+  const app = fs.readFileSync(path.join(root, 'app.js'), 'utf8');
+  const features = fs.readFileSync(path.join(root, 'workspace-features.js'), 'utf8');
+  const styles = fs.readFileSync(path.join(root, 'styles.css'), 'utf8');
+  assert.match(app, /Import from file/);
+  assert.match(app, /sunwise:open-catalog-import/);
+  assert.match(features, /document\.addEventListener\('sunwise:open-catalog-import', openCatalogImportModal\)/);
+  assert.match(features, /id="sunwise-copilot-overlay"/);
+  assert.match(features, /closeCopilotPanel\(\); closeModal\(\)/);
+  assert.match(styles, /sunwise-copilot-launcher\{z-index:45\}/);
+  assert.match(styles, /sunwise-copilot-overlay\{z-index:60\}/);
+});
+
 test('all landing-page section links resolve to a page anchor', () => {
   const landing = fs.readFileSync(path.join(root, 'landing.html'), 'utf8');
   const ids = new Set([...landing.matchAll(/\bid="([^"]+)"/g)].map(match => match[1]));
@@ -721,7 +734,7 @@ test('AI features fail closed when no provider key is configured and load only i
   response = await api(server, '/api/catalog/import-preview', { method: 'POST', cookie, body: { consent: true, name: 'supplier.xlsx', contentType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', data: 'UEsDBA==' } });
   assert.equal(response.response.status, 503);
   const html = await (await fetch(`${server.base}/workspace`)).text();
-  assert.match(html, /workspace-features\.js\?v=3/);
+  assert.match(html, /workspace-features\.js\?v=4/);
   for (const route of ['/workspace-features.js', '/api/copilot/status']) {
     const result = route.startsWith('/api/') ? await api(server, route, { cookie }) : { response: await fetch(`${server.base}${route}`) };
     assert.equal(result.response.status, 200, `${route} must be available`);

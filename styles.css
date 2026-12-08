@@ -193,3 +193,7 @@ a.text-button{text-decoration:none;display:inline-block}
 .customer-print-document{display:none}
 @media print{body.printing-customer-invoice> :not(.customer-print-document){display:none!important}body.printing-customer-invoice>.customer-print-document{display:block!important;position:absolute;inset:0;width:100%;max-width:none;padding:14mm 12mm}.customer-print-document .customer-card{width:100%;max-width:none;margin:16px 0 0;border:0;box-shadow:none;padding:0}.customer-print-document .customer-section-head{break-inside:avoid}.customer-print-document .portal-lines,.customer-print-document .invoice-spec-section{break-inside:avoid}.customer-print-document .portal-line{break-inside:avoid}}
 .project-balance-card{padding:22px 24px;border-color:#dce9dd;background:linear-gradient(135deg,#fff 0%,#f6faf5 100%)}.project-balance-note{margin:14px 0 0;padding:12px 14px;border-radius:10px;background:#eff5ed;color:#526c5c;font-size:13px;line-height:1.5}
+
+/* Keep contextual help above open workspace dialogs. */
+.sunwise-copilot-launcher{z-index:45}
+.sunwise-copilot-overlay{z-index:60}
