@@ -1,0 +1,291 @@
+(() => {
+  'use strict';
+  const journalStages = [
+    ['survey', 'Site survey'],
+    ['equipment', 'Equipment purchased'],
+    ['before-install', 'Before installation'],
+    ['installing', 'Installation in progress'],
+    ['completed', 'Project completed']
+  ];
+  let journalProject = '';
+  let journalStage = 'survey';
+  let journalFilter = 'all';
+  let journalImageUrls = [];
+  let journalPhotoObserver = null;
+  let copilotMessages = [];
+  let copilotActions = [];
+  let copilotProjectId = '';
+  const el = (selector, root = document) => root.querySelector(selector);
+  const safeText = value => String(value || '');
+
+  function ensureCopilotLauncher() {
+    if (portalMode || !activeInstaller || document.querySelector('.sunwise-copilot-launcher')) return;
+    document.body.insertAdjacentHTML('beforeend', '<button class="sunwise-copilot-launcher" type="button" data-action="open-sunwise-copilot" aria-label="Open Sunwise AI copilot"><span aria-hidden="true">✦</span> Ask Sunwise</button>');
+  }
+  const launcherCheck = setInterval(() => {
+    ensureCopilotLauncher();
+    if (activeInstaller || portalMode) clearInterval(launcherCheck);
+  }, 500);
+
+  function journalEntryMarkup(project, entry) {
+    const stage = journalStages.find(item => item[0] === entry.stage)?.[1] || 'Project update';
+    const date = Number.isFinite(Date.parse(entry.createdAt || '')) ? new Date(entry.createdAt).toLocaleString() : 'Date not recorded';
+    const photos = (entry.photos || []).map(photo => `<a class="journal-photo-link" href="/api/projects/${encodeURIComponent(project.id)}/journal-media/${encodeURIComponent(photo.id)}" target="_blank" rel="noopener" aria-label="Open project photo: ${esc(photo.name || stage)}"><img data-journal-photo="${esc(photo.id)}" alt="${esc(photo.name || stage)}" loading="lazy"></a>`).join('');
+    return `<article class="journal-entry"><div class="journal-entry-head"><div><span class="journal-stage-tag">${esc(stage)}</span><time>${esc(date)}</time></div><label class="journal-portfolio-toggle"><input type="checkbox" data-action="journal-portfolio-toggle" data-entry-id="${esc(entry.id)}" ${entry.includeInPortfolio ? 'checked' : ''}><span>Include in portfolio</span></label></div><p class="journal-note">${esc(entry.note)}</p>${photos ? `<div class="journal-photos">${photos}</div>` : ''}<small class="journal-privacy">Private project journal · Photos are visible to this installer account.</small></article>`;
+  }
+  function journalBody(project) {
+    project.journal = Array.isArray(project.journal) ? project.journal : [];
+    const byStage = stage => project.journal.some(entry => entry.stage === stage && (entry.photos || []).length > 0);
+    const entries = project.journal.filter(entry => journalFilter === 'all' || (journalFilter === 'portfolio' && entry.includeInPortfolio));
+    const ordered = [...entries].sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
+    return `<div class="project-detail-top"><div><h2>${esc(project.name)}</h2><p>${esc(project.customer)} · ${esc(project.city)}, ${esc(project.state)}</p></div><div>${pill(project.status)}</div></div><div class="detail-tabs"><button class="detail-tab" data-action="detail-tab" data-tab="overview">Overview</button><button class="detail-tab" data-action="detail-tab" data-tab="survey">Site survey</button><button class="detail-tab" data-action="detail-tab" data-tab="quote">Quotation</button><button class="detail-tab active" data-action="detail-tab" data-tab="journal">Journal &amp; portfolio</button></div><section class="journal-intro"><div><h3>Project journal</h3><p>Build a dated record of the work. Add a photo and a short note at each stage.</p></div><p class="journal-privacy-note">Photos stay private in your installer account. Add an entry to your portfolio only when you choose. Avoid uploading IDs or images that expose private customer details.</p></section><div class="journal-stage-grid">${journalStages.map(([key, title], index) => `<button type="button" class="journal-stage ${journalStage === key ? 'selected' : ''} ${byStage(key) ? 'complete' : ''}" data-action="journal-select-stage" data-stage="${key}"><span>${index + 1}</span><strong>${esc(title)}</strong><small>${byStage(key) ? 'Photo added' : 'Evidence needed'}</small></button>`).join('')}</div><form id="project-journal-form" class="journal-form" data-project-id="${esc(project.id)}"><div class="journal-form-heading"><h3>Add to the journal</h3><span>${esc(journalStages.find(item => item[0] === journalStage)?.[1] || '')}</span></div><input type="hidden" name="stage" value="${esc(journalStage)}"><label class="form-field"><span>What happened at this stage?</span><textarea name="note" required minlength="4" maxlength="1200" placeholder="Add a short project note…"></textarea></label><label class="form-field"><span>Project photos <small>JPEG, PNG, or WebP · up to 4 photos</small></span><input name="photos" type="file" accept="image/jpeg,image/png,image/webp" multiple required><small>Sunwise resizes photos before encrypted upload. Each stage entry needs at least one photo.</small></label><label class="journal-consent"><input name="includeInPortfolio" type="checkbox"><span>Include this entry in my private work portfolio</span></label><button class="button-primary" type="submit">Save journal entry</button></form><section class="journal-portfolio"><div class="journal-portfolio-head"><div><h3>${journalFilter === 'portfolio' ? 'Portfolio selections' : 'Project timeline'}</h3><p>${project.journal.filter(entry => entry.includeInPortfolio).length} entries selected for the private portfolio</p></div><div class="journal-filter"><button type="button" data-action="journal-filter" data-filter="all" class="${journalFilter === 'all' ? 'active' : ''}">All updates</button><button type="button" data-action="journal-filter" data-filter="portfolio" class="${journalFilter === 'portfolio' ? 'active' : ''}">Portfolio</button></div></div><div class="journal-entry-list">${ordered.map(entry => journalEntryMarkup(project, entry)).join('') || `<div class="empty-state">${journalFilter === 'portfolio' ? 'No entries selected yet. Tick “Include in portfolio” on any journal entry.' : 'Your project journal is empty. Start with the site survey photos.'}</div>`}</div></section>`;
+  }
+  function loadJournalPhotos() {
+    journalPhotoObserver?.disconnect();
+    journalImageUrls.forEach(URL.revokeObjectURL);
+    journalImageUrls = [];
+    const images = [...document.querySelectorAll('.modal img[data-journal-photo]')];
+    const load = async img => {
+      try {
+        const response = await fetch(`/api/projects/${encodeURIComponent(journalProject)}/journal-media/${encodeURIComponent(img.dataset.journalPhoto)}`, { credentials: 'same-origin' });
+        if (!response.ok) throw new Error('Photo unavailable');
+        const url = URL.createObjectURL(await response.blob());
+        journalImageUrls.push(url);
+        if (img.isConnected) img.src = url; else URL.revokeObjectURL(url);
+      } catch { img.alt = 'Project photo unavailable'; }
+    };
+    const root = el('.modal .modal-body');
+    if ('IntersectionObserver' in window && root) {
+      journalPhotoObserver = new IntersectionObserver(entries => entries.forEach(entry => {
+        if (entry.isIntersecting) { journalPhotoObserver.unobserve(entry.target); load(entry.target); }
+      }), { root, rootMargin: '100px' });
+      images.forEach(image => journalPhotoObserver.observe(image));
+    } else images.forEach(load);
+  }
+  const renderProjectModalWithJournal = renderProjectModal;
+  renderProjectModal = function (project) {
+    const result = renderProjectModalWithJournal(project);
+    if (!project || portalMode || !apiMode) return result;
+    const tabs = el('.modal .detail-tabs');
+    if (tabs && !tabs.querySelector('[data-tab="journal"]')) tabs.insertAdjacentHTML('beforeend', '<button class="detail-tab" data-action="detail-tab" data-tab="journal">Journal &amp; portfolio</button>');
+    if (detailTab === 'journal') {
+      journalProject = project.id;
+      el('.modal .modal-body').innerHTML = journalBody(project);
+      const footer = el('.modal .modal-foot');
+      if (footer) footer.innerHTML = '<button class="button-quiet" data-action="close-modal">Close</button>';
+      loadJournalPhotos();
+    }
+    return result;
+  };
+  const closeModalWithJournal = closeModal;
+  closeModal = function (...args) {
+    journalPhotoObserver?.disconnect();
+    journalImageUrls.forEach(URL.revokeObjectURL);
+    journalImageUrls = [];
+    return closeModalWithJournal(...args);
+  };
+  document.addEventListener('click', event => {
+    const stage = event.target.closest('[data-action="journal-select-stage"]');
+    if (stage) { journalStage = stage.dataset.stage; const project = findProject(journalProject); if (project) renderProjectModal(project); return; }
+    const filter = event.target.closest('[data-action="journal-filter"]');
+    if (filter) { journalFilter = filter.dataset.filter === 'portfolio' ? 'portfolio' : 'all'; const project = findProject(journalProject); if (project) renderProjectModal(project); return; }
+    const toggle = event.target.closest('[data-action="journal-portfolio-toggle"]');
+    if (toggle) {
+      const project = findProject(journalProject), entry = project?.journal?.find(item => item.id === toggle.dataset.entryId);
+      if (entry) { entry.includeInPortfolio = toggle.checked; saveState(); const savedScroll = el('.modal .modal-body')?.scrollTop || 0; renderProjectModal(project); const body = el('.modal .modal-body'); if (body) body.scrollTop = savedScroll; }
+    }
+  });
+  async function compressPhoto(file) {
+    if (!file.type.startsWith('image/') || file.size > 12 * 1024 * 1024) throw new Error('Choose a JPEG, PNG, or WebP photo under 12 MB.');
+    const bitmap = await createImageBitmap(file);
+    const scale = Math.min(1, 1800 / Math.max(bitmap.width, bitmap.height));
+    const canvas = document.createElement('canvas'); canvas.width = Math.max(1, Math.round(bitmap.width * scale)); canvas.height = Math.max(1, Math.round(bitmap.height * scale));
+    const context = canvas.getContext('2d', { alpha: false });
+    if (!context) throw new Error('This browser could not prepare the photo.');
+    context.drawImage(bitmap, 0, 0, canvas.width, canvas.height); bitmap.close();
+    let quality = 0.82, blob;
+    do { blob = await new Promise(resolve => canvas.toBlob(resolve, 'image/webp', quality)); quality -= 0.1; } while (blob && blob.size > 1_800_000 && quality >= 0.42);
+    if (!blob || blob.size > 2 * 1024 * 1024) throw new Error('This photo could not be compressed under 2 MB. Choose a smaller image.');
+    const data = await new Promise((resolve, reject) => { const reader = new FileReader(); reader.onload = () => resolve(String(reader.result).split(',')[1] || ''); reader.onerror = () => reject(new Error('Could not read the photo.')); reader.readAsDataURL(blob); });
+    return { name: file.name.slice(0, 120), contentType: 'image/webp', data };
+  }
+  document.addEventListener('submit', async event => {
+    const form = event.target;
+    if (form.id !== 'project-journal-form') return;
+    event.preventDefault();
+    const project = findProject(form.dataset.projectId), files = [...(form.elements.photos.files || [])];
+    const note = String(form.elements.note.value || '').trim();
+    if (!project || !apiMode) { toast('Sign in to your synced workspace to save project photos.', true); return; }
+    if (files.length < 1 || files.length > 4 || note.length < 4) { toast('Add a project note and choose 1 to 4 photos for this stage.', true); return; }
+    const button = form.querySelector('[type="submit"]'); button.disabled = true; button.textContent = 'Preparing secure upload…';
+    const uploaded = [];
+    try {
+      for (const file of files) {
+        const photo = await compressPhoto(file);
+        const response = await fetch(`/api/projects/${encodeURIComponent(project.id)}/journal-media`, { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(photo) });
+        const result = await response.json();
+        if (!response.ok) throw new Error(result.error || 'Photo upload failed.');
+        uploaded.push({ id: result.id, name: result.name, contentType: result.contentType });
+      }
+      const entry = { id: crypto.randomUUID(), stage: form.elements.stage.value, note, photos: uploaded, includeInPortfolio: form.elements.includeInPortfolio.checked, createdAt: new Date().toISOString() };
+      project.journal = Array.isArray(project.journal) ? project.journal : [];
+      project.journal.unshift(entry);
+      saveState();
+      await syncQueue;
+      if (syncFailed) {
+        project.journal = project.journal.filter(item => item.id !== entry.id);
+        for (const photo of uploaded) await fetch(`/api/projects/${encodeURIComponent(project.id)}/journal-media/${encodeURIComponent(photo.id)}`, { method: 'DELETE', credentials: 'same-origin' }).catch(() => {});
+        saveState();
+        throw new Error('The journal could not sync, so the photos were not attached. Please retry when the workspace is connected.');
+      }
+      journalFilter = 'all'; renderProjectModal(project); toast('Journal entry saved to this project.');
+    } catch (error) {
+      for (const photo of uploaded) await fetch(`/api/projects/${encodeURIComponent(project.id)}/journal-media/${encodeURIComponent(photo.id)}`, { method: 'DELETE', credentials: 'same-origin' }).catch(() => {});
+      toast(error.message || 'Could not save this journal entry.', true);
+    } finally { if (button.isConnected) { button.disabled = false; button.textContent = 'Save journal entry'; } }
+  });
+
+  async function openCatalogImportModal() {
+    if (!apiMode) { toast('Catalog imports require a synced installer workspace.', true); return; }
+    try {
+      const status = await fetch('/api/copilot/status', { credentials: 'same-origin', cache: 'no-store' }).then(response => response.json());
+      if (!status.configured) { toast('Catalog import is unavailable until the workspace owner configures AI access.', true); return; }
+    } catch { toast('Could not check AI availability. Please try again when the workspace is online.', true); return; }
+    showModal('Import equipment from a file', 'Create an editable catalog draft from a supplier list. Nothing is saved until you confirm it.', `<form id="catalog-import-form"><label class="form-field"><span>Supplier file</span><input type="file" name="file" accept=".pdf,.jpg,.jpeg,.png,.webp,.xlsx,.docx,.csv,application/pdf,image/jpeg,image/png,image/webp" required><small>PDF, JPG, PNG, WebP, Excel (.xlsx), Word (.docx), or CSV · maximum 8 MB</small></label><label class="ai-data-consent"><input type="checkbox" name="consent" required><span>I approve sending this supplier file and its extracted text to the configured AI provider to prepare an import preview. Catalog details such as purchase prices are confidential; review the privacy terms before continuing.</span></label><p class="notice">AI suggestions are drafts. Verify model, dimensions, warranty, and whether prices are purchase or selling prices before saving.</p></form>`, '<button class="button-quiet" data-action="close-modal">Cancel</button><button class="button-primary" type="submit" form="catalog-import-form">Prepare import preview</button>', true);
+  }
+  async function fileBase64(file) {
+    return new Promise((resolve, reject) => { const reader = new FileReader(); reader.onload = () => resolve(String(reader.result).split(',')[1] || ''); reader.onerror = () => reject(new Error('Could not read the selected file.')); reader.readAsDataURL(file); });
+  }
+  function importPreviewBody(items, sourceName) {
+    const categories = [...new Set([...allEquipmentCategories(), ...items.map(item => item.category).filter(Boolean)])];
+    return `<p class="muted catalog-import-source">Source file: ${esc(sourceName)}. Confirm each selected row. Low-confidence fields may be blank or incorrect.</p><form id="catalog-import-review-form" data-source-name="${esc(sourceName)}"><div class="catalog-import-rows">${items.map((item, index) => `<article class="catalog-import-row"><header><label><input type="checkbox" name="include-${index}" ${item.duplicateId ? '' : 'checked'}><strong>Import item ${index + 1}</strong></label><span class="catalog-confidence ${item.confidence < 0.65 ? 'low' : ''}">${Math.round(item.confidence * 100)}% confidence</span></header><div class="catalog-import-fields"><label>Category<select name="category-${index}">${categories.map(category => `<option ${category.toLowerCase() === item.category.toLowerCase() ? 'selected' : ''}>${esc(category)}</option>`).join('')}<option value="__custom__">Add custom category…</option></select></label><label>Brand<input name="brand-${index}" maxlength="80" value="${esc(item.brand)}"></label><label>Model / item name<input name="name-${index}" required maxlength="120" value="${esc(item.name)}"></label><label>Dimension / spec<input name="spec-${index}" maxlength="160" value="${esc(item.spec)}"></label><label>Capacity<input name="capacity-${index}" type="number" min="0" step="any" value="${item.capacity ?? ''}"></label><label>Unit<input name="unit-${index}" maxlength="20" value="${esc(item.unit)}"></label><label>Warranty (years)<input name="warranty-${index}" type="number" min="0" max="100" step="any" value="${item.warrantyYears ?? ''}"></label><label>Purchase cost (₦)<input name="cost-${index}" type="number" min="0" step="1" value="${item.purchaseCost ?? ''}"></label><label>Selling price (₦)<input name="price-${index}" type="number" min="0" step="1" value="${item.sellingPrice ?? ''}"></label></div><p class="catalog-import-citation"><strong>Source:</strong> ${esc(item.sourceText || 'Source location not identified. Verify against the original file.')}</p>${item.duplicateId ? '<p class="notice">Possible duplicate detected. Confirm before importing or leave unchecked to skip it.</p>' : ''}</article>`).join('') || '<div class="empty-state">No catalog items were confidently extracted. Try a clearer source file.</div>'}</div></form>`;
+  }
+  document.addEventListener('click', event => {
+    if (event.target.closest('[data-action="open-catalog-import"]')) openCatalogImportModal();
+  });
+  document.addEventListener('submit', async event => {
+    if (event.target.id === 'catalog-import-form') {
+      event.preventDefault(); const form = event.target, file = form.elements.file.files?.[0];
+      if (!file || !form.elements.consent.checked) { toast('Choose a supplier file and confirm the AI data notice.', true); return; }
+      if (file.size > 8 * 1024 * 1024) { toast('Choose a file no larger than 8 MB.', true); return; }
+      const button = document.querySelector('#modal-root button[form="catalog-import-form"]'); if (button) { button.disabled = true; button.textContent = 'Reading supplier file…'; }
+      try {
+        const response = await fetch('/api/catalog/import-preview', { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: file.name, contentType: file.type, data: await fileBase64(file), consent: true }) });
+        const result = await response.json(); if (!response.ok) throw new Error(result.error || 'Could not prepare the catalog import.');
+        showModal('Review catalog import', `${result.items.length} item${result.items.length === 1 ? '' : 's'} extracted from ${result.sourceName}. Review before saving.`, importPreviewBody(result.items, result.sourceName), '<button class="button-quiet" data-action="close-modal">Cancel</button><button class="button-primary" type="submit" form="catalog-import-review-form">Save selected items</button>', true);
+      } catch (error) { toast(error.message || 'Could not prepare the catalog import.', true); if (button) { button.disabled = false; button.textContent = 'Prepare import preview'; } }
+    }
+    if (event.target.id === 'catalog-import-review-form') {
+      event.preventDefault(); const form = event.target, cards = [...form.querySelectorAll('.catalog-import-row')], selected = [];
+      for (let index = 0; index < cards.length; index++) {
+        if (!form.elements[`include-${index}`]?.checked) continue;
+        const read = name => String(form.elements[`${name}-${index}`]?.value || '').trim();
+        let category = read('category');
+        if (category === '__custom__') { category = prompt('Enter a category name for this item:')?.trim() || ''; if (!category) continue; }
+        const name = read('name'); if (!name) { toast('Every selected item needs a model or item name.', true); return; }
+        selected.push({ category, brand: read('brand'), name, spec: read('spec'), capacity: read('capacity') ? Number(read('capacity')) : null, unit: read('unit'), warrantyYears: read('warranty') ? Number(read('warranty')) : null, cost: read('cost') ? Number(read('cost')) : 0, price: read('price') ? Number(read('price')) : 0, stock: 'In stock', icon: '▦', importSource: form.dataset.sourceName });
+      }
+      if (!selected.length) { toast('Select at least one item to import.', true); return; }
+      const existingCategories = allEquipmentCategories().map(value => value.toLowerCase());
+      for (const item of selected) if (!existingCategories.includes(item.category.toLowerCase())) db.customCategories = [...normalizeCustomCategories(db.customCategories), item.category];
+      db.catalog.push(...selected.map(item => ({ id: `eq-${crypto.randomUUID()}`, ...item })));
+      saveState(); closeModal(); setView('catalog'); toast(`${selected.length} catalog item${selected.length === 1 ? '' : 's'} added. Prices and details remain editable.`);
+    }
+  });
+
+  function openCopilot() {
+    copilotMessages = []; copilotActions = []; copilotProjectId = detailProjectId && findProject(detailProjectId) ? detailProjectId : '';
+    showModal('Sunwise AI copilot', 'Ask for guidance or let the copilot prepare the next step. You review before any change is saved.', `<div class="copilot-disclosure"><strong>AI data processing</strong><p>Your prompts and the current project’s basic survey, item, and selling-price details may be sent to the configured AI provider. Internal costs, customer contact details, and journal photos are excluded. Do not include government ID or payment credentials.</p><label><input id="copilot-consent" type="checkbox"><span>I understand and want to send my prompts and the selected project context to the AI provider.</span></label></div><div id="copilot-thread" class="copilot-thread" aria-live="polite"><p class="muted">I can explain Sunwise, guide you to a section, or open a project workflow for your review.</p></div><form id="copilot-chat-form"><label for="copilot-prompt">What would you like help with?</label><textarea id="copilot-prompt" name="prompt" maxlength="2000" required placeholder="For example: Prepare a staged invoice for the remaining balance on this project"></textarea><button class="button-primary" type="submit">Ask Sunwise</button></form>`, '<button class="button-quiet" data-action="close-modal">Close</button>', true);
+    fetch('/api/copilot/status', { credentials: 'same-origin' }).then(response => response.json()).then(state => {
+      const disclosure = el('.copilot-disclosure');
+      if (!state.configured && disclosure) { disclosure.insertAdjacentHTML('afterbegin', '<p class="notice">AI is not enabled on this server yet. The workspace owner must configure OPENAI_API_KEY in the hosting environment.</p>'); const submit = el('#copilot-chat-form button'); if (submit) submit.disabled = true; }
+    }).catch(() => {});
+  }
+  function renderCopilotThread() {
+    const root = el('#copilot-thread'); if (!root) return;
+    root.innerHTML = copilotMessages.map((message, index) => `<div class="copilot-message ${message.role}"><strong>${message.role === 'user' ? 'You' : 'Sunwise'}</strong><p>${esc(message.content)}</p>${message.role === 'assistant' && message.actions?.length ? `<div class="copilot-actions">${message.actions.map((action, actionIndex) => `<button type="button" class="button-secondary" data-action="run-copilot-action" data-message-index="${index}" data-action-index="${actionIndex}">${esc(action.label || action.type)}</button>`).join('')}</div>` : ''}</div>`).join('');
+    root.scrollTop = root.scrollHeight;
+  }
+  document.addEventListener('click', event => {
+    if (event.target.closest('[data-action="open-sunwise-copilot"]')) { openCopilot(); return; }
+    const actionButton = event.target.closest('[data-action="run-copilot-action"]'); if (!actionButton) return;
+    const action = copilotMessages[Number(actionButton.dataset.messageIndex)]?.actions?.[Number(actionButton.dataset.actionIndex)]; if (!action) return;
+    closeModal();
+    if (action.type === 'navigate') setView(action.view);
+    else if (action.type === 'new_project') newProjectModal();
+    else if (action.type === 'catalog_import') { setView('catalog'); openCatalogImportModal(); }
+    else {
+      const project = findProject(action.projectId); if (!project) { toast('That project is no longer available. Refresh the workspace and try again.', true); return; }
+      openProject(project.id);
+      if (action.type === 'open_journal') { detailTab = 'journal'; renderProjectModal(project); }
+      if (action.type === 'invoice_project') { closeModal(); if (typeof invoiceChoiceModal === 'function') invoiceChoiceModal(project); else toast('Open Invoices to prepare a draft invoice.'); }
+    }
+  });
+  document.addEventListener('submit', async event => {
+    if (event.target.id !== 'copilot-chat-form') return;
+    event.preventDefault(); const form = event.target, consent = el('#copilot-consent');
+    if (!consent?.checked) { toast('Confirm the AI data processing notice before sending your prompt.', true); return; }
+    const prompt = String(form.elements.prompt.value || '').trim(); if (!prompt) return;
+    copilotMessages.push({ role: 'user', content: prompt }); renderCopilotThread();
+    const input = form.elements.prompt, button = form.querySelector('button[type="submit"]'); input.value = ''; input.disabled = true; button.disabled = true; button.textContent = 'Working…';
+    try {
+      const response = await fetch('/api/copilot', { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ messages: copilotMessages.slice(-12).map(({ role, content }) => ({ role, content })), projectId: copilotProjectId || null, currentView, consent: true }) });
+      const result = await response.json(); if (!response.ok) throw new Error(result.error || 'The copilot could not answer.');
+      copilotMessages.push({ role: 'assistant', content: result.answer, actions: result.actions || [] }); renderCopilotThread();
+    } catch (error) { copilotMessages.push({ role: 'assistant', content: error.message || 'The copilot could not answer. Please try again.' }); renderCopilotThread(); }
+    finally { if (input.isConnected) { input.disabled = false; button.disabled = false; button.textContent = 'Ask Sunwise'; input.focus(); } }
+  });
+
+  async function kycReviewerStatus() {
+    const response = await fetch('/api/account/kyc', { credentials: 'same-origin', cache: 'no-store' });
+    if (!response.ok) throw new Error('Could not check identity review access.');
+    return response.json();
+  }
+  document.addEventListener('click', async event => {
+    if (!event.target.closest('[data-action="account-settings"]')) return;
+    try {
+      const status = await kycReviewerStatus();
+      for (let attempt = 0; attempt < 30 && !el('.account-kyc'); attempt++) await new Promise(resolve => setTimeout(resolve, 100));
+      const panel = el('.account-kyc');
+      if (!panel) return;
+      const privacyNote = panel.querySelector('.kyc-privacy-note');
+      if (privacyNote) privacyNote.textContent = `Government IDs are encrypted and visible only to the designated platform reviewer. Files are removed from active app data after ${status.retentionDays || 730} days; encrypted backups may keep copies until their own expiry. Every submission is reviewed by a person and is never approved automatically.`;
+      const form = panel.querySelector('#kyc-form');
+      if (form && !status.submissionEnabled) {
+        form.hidden = true;
+        const notice = document.createElement('p'); notice.className = 'notice kyc-disabled-notice';
+        notice.textContent = status.reviewer ? 'This account is designated to review other installers and cannot submit its own identity documents.' : `Identity submissions are paused until the platform reviewer is configured. To designate this account, set KYC_REVIEWER_INSTALLER_ID in Render to: ${status.installerId}`;
+        form.before(notice);
+      }
+      if (!status.reviewer) return;
+      if (panel && !el('[data-action="open-kyc-review"]')) panel.insertAdjacentHTML('beforeend', '<button type="button" class="button-secondary kyc-review-open" data-action="open-kyc-review">Review installer identity submissions</button>');
+    } catch {}
+  });
+
+  async function openKycReviewQueue() {
+    showModal('Installer identity review', 'Review submitted documents yourself. The app never approves IDs automatically.', '<div id="kyc-review-queue" class="kyc-review-queue"><p class="muted">Loading submissions…</p></div>', '<button class="button-quiet" data-action="close-modal">Close</button>', true);
+    const root = el('#kyc-review-queue');
+    try {
+      const response = await fetch('/api/admin/kyc', { credentials: 'same-origin', cache: 'no-store' }), result = await response.json();
+      if (!response.ok) throw new Error(result.error || 'Could not load submissions.');
+      if (!result.submissions.length) { root.innerHTML = '<p class="kyc-empty">No installer identity submissions to review.</p>'; return; }
+      root.innerHTML = result.submissions.map(item => `<article class="kyc-review-card"><header><div><strong>${esc(item.installerName)}</strong><span>${esc(item.installerEmail)} · ${esc(item.documentType)} · Submitted ${new Date(item.submittedAt).toLocaleDateString()}</span></div><b>${esc(item.status)}</b></header><div class="kyc-review-documents">${item.documents.map(doc => `<a class="button-quiet" href="/api/admin/kyc/document?installerId=${encodeURIComponent(item.installerId)}&slot=${encodeURIComponent(doc.slot)}" target="_blank" rel="noopener noreferrer">Download ${esc(doc.slot)} ID</a>`).join('')}</div>${item.reviewNote ? `<p class="notice">Previous review note: ${esc(item.reviewNote)}</p>` : ''}<form class="kyc-review-form" data-kyc-review="${esc(item.installerId)}"><label>Decision<select name="decision" required><option value="">Choose a decision</option><option value="Verified">Verified by human review</option><option value="Needs changes">Needs changes</option></select></label><label>Note for installer (required when changes are needed)<input name="reviewNote" maxlength="500" value="${esc(item.reviewNote)}"></label><button class="button-primary" type="submit">Save review decision</button></form></article>`).join('');
+    } catch (error) { root.innerHTML = `<p class="notice">${esc(error.message || 'Could not load submissions.')}</p>`; }
+  }
+  document.addEventListener('click', event => {
+    if (event.target.closest('[data-action="open-kyc-review"]')) openKycReviewQueue();
+  });
+  document.addEventListener('submit', async event => {
+    const form = event.target.closest('form[data-kyc-review]');
+    if (!form) return;
+    event.preventDefault();
+    const values = new FormData(form), decision = String(values.get('decision') || ''), reviewNote = String(values.get('reviewNote') || '').trim();
+    if (decision === 'Verified' && !confirm('Confirm that you personally checked the identity document and verified the installer?')) return;
+    const button = form.querySelector('button[type="submit"]'); if (button) { button.disabled = true; button.textContent = 'Saving…'; }
+    try {
+      const response = await fetch('/api/admin/kyc/review', { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ installerId: form.dataset.kycReview, decision, reviewNote }) });
+      const result = await response.json(); if (!response.ok) throw new Error(result.error || 'Could not save review.');
+      toast(`Identity review saved: ${result.status}.`); openKycReviewQueue();
+    } catch (error) { toast(error.message || 'Could not save review.', true); if (button) { button.disabled = false; button.textContent = 'Save review decision'; } }
+  });
+})();

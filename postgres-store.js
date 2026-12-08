@@ -74,6 +74,7 @@ class PostgresStore {
     this.key = key;
     this.schema = schema;
     this.table = `"${schema}"."${tableName}"`;
+    this.mediaTable = `"${schema}"."sunwise_project_media"`;
     this.pool = new Pool(databaseConfig(databaseUrl, { production, schema, caFile, tlsMode }));
     this.pool.on('error', () => console.error('Unexpected idle PostgreSQL connection error.'));
   }
@@ -87,6 +88,58 @@ class PostgresStore {
         updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
       )
     `);
+    await this.pool.query(`
+      CREATE TABLE IF NOT EXISTS ${this.mediaTable} (
+        id UUID PRIMARY KEY,
+        installer_id UUID NOT NULL,
+        project_id TEXT NOT NULL,
+        payload TEXT NOT NULL,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      )
+    `);
+    await this.pool.query(`CREATE INDEX IF NOT EXISTS sunwise_project_media_owner_idx ON ${this.mediaTable} (installer_id, project_id)`);
+  }
+
+  async saveProjectMedia({ id, installerId, projectId, payload }) {
+    await this.ensureTable();
+    await this.pool.query(
+      `INSERT INTO ${this.mediaTable} (id, installer_id, project_id, payload) VALUES ($1, $2, $3, $4)`,
+      [id, installerId, projectId, payload]
+    );
+  }
+
+  async readProjectMedia({ id, installerId, projectId }) {
+    await this.ensureTable();
+    const result = await this.pool.query(
+      `SELECT payload FROM ${this.mediaTable} WHERE id = $1 AND installer_id = $2 AND project_id = $3`,
+      [id, installerId, projectId]
+    );
+    return result.rows[0]?.payload || null;
+  }
+
+  async deleteProjectMedia({ id, installerId, projectId }) {
+    await this.ensureTable();
+    await this.pool.query(
+      `DELETE FROM ${this.mediaTable} WHERE id = $1 AND installer_id = $2 AND project_id = $3`,
+      [id, installerId, projectId]
+    );
+  }
+
+  async deleteProjectMediaForProject({ installerId, projectId }) {
+    await this.ensureTable();
+    await this.pool.query(
+      `DELETE FROM ${this.mediaTable} WHERE installer_id = $1 AND project_id = $2`,
+      [installerId, projectId]
+    );
+  }
+
+  async countProjectMediaForInstaller(installerId) {
+    await this.ensureTable();
+    const result = await this.pool.query(
+      `SELECT COUNT(*)::integer AS count FROM ${this.mediaTable} WHERE installer_id = $1`,
+      [installerId]
+    );
+    return result.rows[0]?.count || 0;
   }
 
   async initialize() {
