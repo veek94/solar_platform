@@ -50,6 +50,13 @@ window.openAccountSettings = async function openAccountSettings() {
   const phoneMessage = contacts.phoneVerified
     ? 'This business number is verified and ready for installer KYC.'
     : contacts.phoneConfigured ? `A one-time SMS code will be sent via ${phoneProviderName}.` : 'SMS codes are unavailable until Messaging.ng or Twilio is configured.';
+  businessDetailsLocked = !!(contacts.phoneVerified || kyc?.status === 'Verified');
+  businessDetailsEditing = false;
+  businessDetailsSnapshot = {
+    businessName: String(profile.businessName || ''),
+    serviceArea: String(profile.serviceArea || ''),
+    address: String(profile.address || '')
+  };
   const body = `
     <form id="installer-profile-form" class="account-settings-form">
       <section class="settings-section">
@@ -60,12 +67,18 @@ window.openAccountSettings = async function openAccountSettings() {
         </div>
       </section>
       <section class="settings-section">
-        <div class="settings-section-heading"><div><h3>Business profile</h3><p>These details appear on customer quotations and invoices.</p><small class="auth-hint" data-profile-save-status aria-live="polite">Changes save automatically as you edit.</small></div></div>
+        <div class="settings-section-heading"><div><h3>Business profile</h3><p>These details appear on customer quotations and invoices.</p><small class="auth-hint" data-profile-save-status aria-live="polite">Changes save automatically while the fields are editable.</small></div></div>
         <div class="form-grid account-profile-grid">
-          <label class="form-field full"><span>Business name</span><input name="businessName" maxlength="120" autocomplete="organization" value="${esc(profile.businessName || '')}" placeholder="Registered or trading name"></label>
+          <label class="form-field full"><span>Business name</span><input name="businessName" maxlength="120" autocomplete="organization" value="${esc(profile.businessName || '')}" placeholder="Registered or trading name"${businessDetailsLocked ? ' disabled' : ''}></label>
           <div class="form-field contact-field"><label for="profile-business-phone">Business phone</label><input id="profile-business-phone" name="phone" maxlength="40" autocomplete="tel" value="${esc(profile.phone || '')}" placeholder="+234 801 234 5678"${contacts.phoneVerified ? ' disabled aria-describedby="profile-phone-note"' : ''}><div class="contact-action-row"><button type="button" class="button-secondary" data-action="edit-verified-contact" data-kind="phone"${contacts.phoneVerified ? '' : ' hidden'}>Change phone</button><button type="button" class="button-secondary contact-code-send" data-action="send-contact-code" data-kind="phone"${contacts.phoneVerified ? ' hidden' : ''}${contacts.phoneConfigured ? '' : ' disabled'}>Send verification code</button></div><small id="profile-phone-note" class="auth-hint" data-phone-status>${phoneMessage}</small><div class="contact-code-entry" data-contact-code="phone" hidden><input inputmode="numeric" autocomplete="one-time-code" maxlength="6" pattern="[0-9]{6}" placeholder="6-digit code" aria-label="Phone verification code"><button type="button" class="button-primary" data-action="confirm-contact-code" data-kind="phone">Confirm phone</button></div></div>
-          <label class="form-field"><span>Service area</span><input name="serviceArea" maxlength="300" value="${esc(profile.serviceArea || '')}" placeholder="States or cities served"></label>
-          <label class="form-field full"><span>Business address</span><textarea name="address" maxlength="200" autocomplete="street-address">${esc(profile.address || '')}</textarea></label>
+          <label class="form-field"><span>Service area</span><input name="serviceArea" maxlength="300" value="${esc(profile.serviceArea || '')}" placeholder="States or cities served"${businessDetailsLocked ? ' disabled' : ''}></label>
+          <label class="form-field full"><span>Business address</span><textarea name="address" maxlength="200" autocomplete="street-address"${businessDetailsLocked ? ' disabled' : ''}>${esc(profile.address || '')}</textarea></label>
+        </div>
+        <div class="business-profile-controls" data-business-profile-controls${businessDetailsLocked ? '' : ' hidden'}>
+          <p class="auth-hint" data-business-profile-lock-note>${businessDetailsLocked ? 'Your business phone is verified. These details are locked. Choose Edit to make an update.' : ''}</p>
+          <button type="button" class="button-secondary" data-action="edit-business-profile">Edit business details</button>
+          <button type="button" class="button-primary" data-action="finish-business-profile-edit" hidden>Save business details</button>
+          <button type="button" class="button-secondary" data-action="cancel-business-profile-edit" hidden>Cancel changes</button>
         </div>
       </section>
     </form>
@@ -86,6 +99,30 @@ window.openAccountSettings = async function openAccountSettings() {
 let profileAutosaveTimer = null;
 let profileSaveQueue = Promise.resolve();
 let profileDraftRevision = 0;
+let businessDetailsLocked = false;
+let businessDetailsEditing = false;
+let businessDetailsSnapshot = null;
+const businessDetailFieldNames = ['businessName', 'serviceArea', 'address'];
+function updateBusinessDetailsLock(locked) {
+  businessDetailsLocked = locked;
+  const form = document.getElementById('installer-profile-form');
+  const controls = document.querySelector('[data-business-profile-controls]');
+  const editButton = document.querySelector('[data-action="edit-business-profile"]');
+  const finishButton = document.querySelector('[data-action="finish-business-profile-edit"]');
+  const cancelButton = document.querySelector('[data-action="cancel-business-profile-edit"]');
+  const note = document.querySelector('[data-business-profile-lock-note]');
+  if (controls) controls.hidden = !locked;
+  for (const name of businessDetailFieldNames) {
+    const field = form?.elements.namedItem(name);
+    if (field) field.disabled = locked && !businessDetailsEditing;
+  }
+  if (editButton) editButton.hidden = !locked || businessDetailsEditing;
+  if (finishButton) finishButton.hidden = !locked || !businessDetailsEditing;
+  if (cancelButton) cancelButton.hidden = !locked || !businessDetailsEditing;
+  if (note) note.textContent = businessDetailsEditing
+    ? 'Changes are not saved until you select Save business details.'
+    : locked ? 'Your business phone is verified. These details are locked. Choose Edit to make an update.' : '';
+}
 function profileDraftFromForm(form) {
   const verifiedPhone = activeInstaller?.contactVerification?.phoneVerified ? String(activeInstaller.businessProfile?.phone || '') : null;
   return {
@@ -150,7 +187,12 @@ window.saveInstallerProfileDraft = function saveInstallerProfileDraft(form) {
 document.addEventListener('input', event => {
   const field = event.target;
   if (field?.form?.id !== 'installer-profile-form' || !['name', 'businessName', 'phone', 'address', 'serviceArea'].includes(field.name)) return;
+  if (businessDetailFieldNames.includes(field.name) && businessDetailsLocked && !businessDetailsEditing) return;
   profileDraftRevision++;
+  if (businessDetailFieldNames.includes(field.name) && businessDetailsEditing) {
+    setProfileSaveStatus('Unsaved changes. Select Save business details to apply them.');
+    return;
+  }
   setProfileSaveStatus('Unsaved changes. Saving automatically…');
   if (profileAutosaveTimer) clearTimeout(profileAutosaveTimer);
   const form = field.form;
@@ -159,8 +201,45 @@ document.addEventListener('input', event => {
 
 document.addEventListener('change', event => {
   const field = event.target;
-  if (field?.form?.id === 'installer-profile-form' && ['name', 'businessName', 'phone', 'address', 'serviceArea'].includes(field.name)) {
+  if (field?.form?.id === 'installer-profile-form' && ['name', 'businessName', 'phone', 'address', 'serviceArea'].includes(field.name)
+    && !(businessDetailFieldNames.includes(field.name) && businessDetailsLocked)) {
     window.saveInstallerProfileDraft(field.form).catch(() => {});
+  }
+});
+
+document.addEventListener('click', event => {
+  const editButton = event.target.closest('[data-action="edit-business-profile"]');
+  if (editButton && businessDetailsLocked) {
+    const form = document.getElementById('installer-profile-form');
+    businessDetailsSnapshot = Object.fromEntries(businessDetailFieldNames.map(name => [name, String(form?.elements.namedItem(name)?.value || '')]));
+    businessDetailsEditing = true;
+    updateBusinessDetailsLock(true);
+    form?.elements.namedItem('businessName')?.focus();
+    return;
+  }
+  const cancelButton = event.target.closest('[data-action="cancel-business-profile-edit"]');
+  if (cancelButton) {
+    const form = document.getElementById('installer-profile-form');
+    for (const name of businessDetailFieldNames) {
+      const field = form?.elements.namedItem(name);
+      if (field && businessDetailsSnapshot) field.value = businessDetailsSnapshot[name] || '';
+    }
+    businessDetailsEditing = false;
+    updateBusinessDetailsLock(true);
+    setProfileSaveStatus('Changes discarded.');
+    return;
+  }
+  const finishButton = event.target.closest('[data-action="finish-business-profile-edit"]');
+  if (finishButton) {
+    const form = document.getElementById('installer-profile-form');
+    if (!form) return;
+    finishButton.disabled = true;
+    window.saveInstallerProfileDraft(form).then(() => {
+      businessDetailsSnapshot = Object.fromEntries(businessDetailFieldNames.map(name => [name, String(form.elements.namedItem(name)?.value || '')]));
+      businessDetailsEditing = false;
+      updateBusinessDetailsLock(true);
+      setProfileSaveStatus('Business details saved.');
+    }).catch(() => {}).finally(() => { finishButton.disabled = false; });
   }
 });
 
@@ -229,6 +308,7 @@ document.addEventListener('click', event => {
     const field = document.querySelector(kind === 'email' ? '#profile-account-email' : '#profile-business-phone');
     const editButton = document.querySelector(`[data-action="edit-verified-contact"][data-kind="${kind}"]`);
     if (field) field.disabled = true;
+    if (kind === 'phone') updateBusinessDetailsLock(true);
     if (editButton) {
       editButton.hidden = false;
       editButton.dataset.editing = 'false';

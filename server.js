@@ -57,6 +57,19 @@ const passwordResetMailer = smtpHost && Number.isInteger(smtpPort) && smtpPort >
       tls: { minVersion: 'TLSv1.2' }
     })
   : null;
+function emailVerificationDeliveryError(error) {
+  const code = String(error?.code || '').toUpperCase();
+  if (code === 'EAUTH' || Number(error?.responseCode) === 535) {
+    return 'The SMTP server rejected its login. Check SMTP_USER and SMTP_PASS in Render, and use the provider’s SMTP or app password.';
+  }
+  if (['ENOTFOUND', 'EAI_AGAIN', 'ECONNECTION', 'ETIMEDOUT', 'ESOCKET', 'ETLS'].includes(code)) {
+    return 'Sunwise could not connect to the SMTP server. Check SMTP_HOST, SMTP_PORT, and SMTP_SECURE; use port 587 with SMTP_SECURE=false or port 465 with SMTP_SECURE=true.';
+  }
+  if (code === 'EENVELOPE' || String(error?.command || '').toUpperCase().includes('MAIL FROM')) {
+    return 'The SMTP provider rejected the sender address. Set SMTP_FROM to an address verified with that email provider.';
+  }
+  return 'The SMTP server is configured but could not deliver this code. Check the host, port, TLS mode, login, and verified sender address in Render.';
+}
 const kycRetentionSetting = process.env.KYC_RETENTION_DAYS || '';
 const kycRetentionDays = /^\d{1,5}$/.test(kycRetentionSetting) && Number(kycRetentionSetting) >= 1 && Number(kycRetentionSetting) <= 36500
   ? Number(kycRetentionSetting)
@@ -943,8 +956,8 @@ async function handleApi(req, res) {
             }
             return true;
           });
-          console.error(`Sunwise ${kind} verification delivery failed:`, error.message);
-          return json(res, 502, { error: kind === 'email' ? 'The email code could not be sent. Check SMTP configuration and try again.' : error.message });
+          console.error(`Sunwise ${kind} verification delivery failed:`, { code: error.code || 'UNKNOWN', responseCode: Number(error.responseCode) || undefined, command: String(error.command || '').slice(0, 30) || undefined });
+          return json(res, 502, { error: kind === 'email' ? emailVerificationDeliveryError(error) : error.message });
         }
         return json(res, 200, { ok: true, message: `A verification code was sent to ${kind === 'email' ? target : `${target.slice(0, 4)}••••${target.slice(-2)}`}. It expires in 10 minutes.` });
       }

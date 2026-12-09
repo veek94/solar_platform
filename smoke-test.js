@@ -1104,6 +1104,7 @@ test('account settings have a clear responsive verification layout and expose th
   const shell = fs.readFileSync(path.join(root, 'index.html'), 'utf8');
   const account = fs.readFileSync(path.join(root, 'account-settings.js'), 'utf8');
   const app = fs.readFileSync(path.join(root, 'app.js'), 'utf8');
+  const server = fs.readFileSync(path.join(root, 'server.js'), 'utf8');
   const styles = fs.readFileSync(path.join(root, 'styles.css'), 'utf8');
   assert.match(shell, /account-settings\.js\?v=\d+/);
   assert.match(shell, /app\.js\?v=104/);
@@ -1113,9 +1114,13 @@ test('account settings have a clear responsive verification layout and expose th
   assert.match(account, /A one-time SMS code will be sent via/);
   assert.match(account, /fetch\('\/api\/me'.*cache: 'no-store'/, 'reload the persisted installer profile when settings open');
   assert.match(account, /window\.saveInstallerProfileDraft = function/);
-  assert.match(account, /Changes save automatically as you edit/);
+  assert.match(account, /Changes save automatically while the fields are editable/);
   assert.match(account, /contacts\.emailVerified \? ' disabled/);
   assert.match(account, /contacts\.phoneVerified \? ' disabled/);
+  assert.match(account, /businessDetailsLocked \? ' disabled/);
+  assert.match(account, /data-action="edit-business-profile"/);
+  assert.match(account, /data-action="finish-business-profile-edit"/);
+  assert.match(account, /data-action="cancel-business-profile-edit"/);
   assert.match(account, /field\.disabled = false/);
   assert.match(account, /if \(field\) field\.disabled = true/);
   assert.match(account, /\['Business details', contacts\.profileComplete/);
@@ -1128,6 +1133,10 @@ test('account settings have a clear responsive verification layout and expose th
   assert.match(account, /\$\{isKycReviewer\s*\?/);
   assert.match(account, /class="verification-summary"/);
   assert.match(account, /Profile details save automatically\./);
+  assert.match(styles, /\.account-settings-form input:disabled,\.account-settings-form textarea:disabled/);
+  assert.match(server, /emailVerificationDeliveryError/);
+  assert.match(server, /SMTP server rejected its login/);
+  assert.match(server, /SMTP provider rejected the sender address/);
   assert.match(app, /await window\.saveInstallerProfileDraft\(form\);const response=await fetch\('\/api\/account\/verification/,
     'save the current profile before requesting or confirming contact verification');
   assert.match(styles, /\.account-profile-grid\{align-items:start;gap:15px\}/);
