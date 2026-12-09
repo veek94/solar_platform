@@ -1148,6 +1148,12 @@ test('Messaging.ng delivers phone verification codes through the approved transa
   assert.equal(result.response.status, 200);
   assert.equal(result.data.contactVerification.phoneVerified, true);
   assert.equal(result.data.businessProfile.phone, '+2348012345678');
+  result = await api(server, '/api/account/verification/phone/confirm', { method: 'POST', cookie, body: { code, phone: '+2348012345678' } });
+  assert.equal(result.response.status, 200, 'retrying after a successful verification should recover if the first response was lost');
+  assert.equal(result.data.alreadyVerified, true);
+  assert.equal(result.data.contactVerification.phoneVerified, true);
+  result = await api(server, '/api/account/verification/phone/confirm', { method: 'POST', cookie, body: { code, phone: '+2348098765432' } });
+  assert.equal(result.response.status, 400, 'an idempotent retry must be bound to the already verified phone');
 
   smsStatus = 403;
   result = await api(server, '/api/account/verification/phone/request', { method: 'POST', cookie, body: { phone: '+2348098765432' } });

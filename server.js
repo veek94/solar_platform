@@ -933,11 +933,20 @@ async function handleApi(req, res) {
         return json(res, 200, { ok: true, message: `A verification code was sent to ${kind === 'email' ? target : `${target.slice(0, 4)}••••${target.slice(-2)}`}. It expires in 10 minutes.` });
       }
       const body = await requestJson(req, 4000), code = String(body.code || '').trim();
+      const requestedPhone = kind === 'phone' ? normalizePhone(body.phone) : '';
       if (!/^\d{6}$/.test(code)) return json(res, 400, { error: 'Enter the six-digit verification code.' });
       if (!takeRateLimit(contactVerificationAttempts, `${installer.id}:${kind}:${requestIp(req)}`, 8, 15 * 60 * 1000)) return json(res, 429, { error: 'Too many code attempts. Request a new code later.' });
       const result = await updateStore(data => {
         const account = data.installers.find(item => item.id === installer.id), challenge = account?.contactVerificationChallenges?.[kind];
-        if (!account || !challenge || challenge.expiresAt <= Date.now()) { if (account?.contactVerificationChallenges) delete account.contactVerificationChallenges[kind];return { invalid: true }; }
+        if (!account) return { invalid: true };
+        if (!challenge) {
+          const verifiedPhone = account.contactVerification?.phone;
+          if (kind === 'phone' && requestedPhone && account.businessProfile?.phone === requestedPhone && verifiedPhone?.number === requestedPhone && verifiedPhone?.verifiedAt) {
+            return { ok: true, alreadyVerified: true, email: account.email, businessProfile: account.businessProfile || {}, contactVerification: contactVerificationStatus(account) };
+          }
+          return { invalid: true };
+        }
+        if (challenge.expiresAt <= Date.now()) { if (account.contactVerificationChallenges) delete account.contactVerificationChallenges[kind];return { invalid: true }; }
         const actualHash = Buffer.from(sha256(`sunwise-contact-verification-v1:${challenge.salt}:${code}`));
         const expectedHash = Buffer.from(challenge.hash);
         if (actualHash.length !== expectedHash.length || !crypto.timingSafeEqual(actualHash, expectedHash)) {
