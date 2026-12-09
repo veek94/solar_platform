@@ -45,7 +45,7 @@ window.openAccountSettings = async function openAccountSettings() {
       : '<div class="kyc-empty">No identity documents submitted.</div>';
   const emailMessage = contacts.emailVerified
     ? 'This email is verified and ready for installer KYC.'
-    : contacts.emailConfigured ? 'We’ll email a one-time code to verify this sign-in address.' : 'Email codes are unavailable until SMTP is configured for the app.';
+    : contacts.emailConfigured ? 'We’ll email a one-time code to verify this sign-in address.' : 'Email codes are unavailable until an email API or SMTP provider is configured.';
   const phoneProviderName = contacts.phoneProvider === 'messaging.ng' ? 'Messaging.ng' : contacts.phoneProvider === 'twilio' ? 'Twilio' : '';
   const phoneMessage = contacts.phoneVerified
     ? 'This business number is verified and ready for installer KYC.'

@@ -1109,7 +1109,7 @@ test('account settings have a clear responsive verification layout and expose th
   assert.match(shell, /account-settings\.js\?v=\d+/);
   assert.match(shell, /app\.js\?v=104/);
   assert.match(account, /class="settings-section"/);
-  assert.match(account, /Email codes are unavailable until SMTP is configured/);
+  assert.match(account, /Email codes are unavailable until an email API or SMTP provider is configured/);
   assert.match(account, /SMS codes are unavailable until Messaging\.ng or Twilio is configured/);
   assert.match(account, /A one-time SMS code will be sent via/);
   assert.match(account, /fetch\('\/api\/me'.*cache: 'no-store'/, 'reload the persisted installer profile when settings open');
@@ -1234,6 +1234,47 @@ test('Messaging.ng delivers phone verification codes through the approved transa
   assert.equal(result.response.status, 200);
   assert.equal(result.data.businessProfile.phone, '+2348098765432');
   assert.equal(result.data.contactVerification.phoneVerified, true, 'replace the verified contact only after the OTP succeeds');
+});
+
+test('Resend sends email verification over HTTPS and reports sender or credential errors safely', async t => {
+  let request = null, responseStatus = 200;
+  const provider = http.createServer(async (req, res) => {
+    let body = '';
+    for await (const chunk of req) body += chunk;
+    request = { url: req.url, headers: req.headers, body: JSON.parse(body) };
+    res.writeHead(responseStatus, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify(responseStatus === 200 ? { id: 're_test_message' } : { message: 'private provider response' }));
+  });
+  provider.listen(0, '127.0.0.1');
+  await once(provider, 'listening');
+  t.after(() => new Promise(resolve => provider.close(resolve)));
+  const server = await startServer({
+    NODE_ENV: 'test',
+    RESEND_API_KEY: 're_test_sunwise_key',
+    RESEND_FROM: 'Sunwise <verify@example.test>',
+    RESEND_TEST_ENDPOINT: `http://127.0.0.1:${provider.address().port}/emails`
+  });
+  t.after(() => stopServer(server));
+  const registered = await api(server, '/api/register', { method: 'POST', body: { name: 'Resend Installer', email: 'resend@example.test', password: 'Resend-password-12345' } });
+  const cookie = registered.response.headers.get('set-cookie').split(';')[0];
+  let result = await api(server, '/api/account/verification', { cookie });
+  assert.equal(result.data.emailConfigured, true);
+  result = await api(server, '/api/account/verification/email/request', { method: 'POST', cookie, body: { email: 'resend@example.test' } });
+  assert.equal(result.response.status, 200, JSON.stringify({ data: result.data, logs: server.output() }));
+  assert.equal(request.url, '/emails');
+  assert.equal(request.headers.authorization, 'Bearer re_test_sunwise_key');
+  assert.deepEqual(request.body.to, ['resend@example.test']);
+  assert.equal(request.body.from, 'Sunwise <verify@example.test>');
+  assert.match(request.body.text, /verification code is \d{6}/);
+  const code = request.body.text.match(/code is (\d{6})/)?.[1];
+  assert.ok(code);
+  assert.doesNotMatch(JSON.stringify(result.data), new RegExp(code), 'never return the OTP in the API response');
+  responseStatus = 422;
+  result = await api(server, '/api/account/verification/email/request', { method: 'POST', cookie, body: { email: 'resend@example.test' } });
+  assert.equal(result.response.status, 502);
+  assert.match(result.data.error, /Verify the sending domain.*RESEND_FROM/);
+  assert.doesNotMatch(JSON.stringify(result.data), /private provider response|re_test_sunwise_key/);
+  assert.doesNotMatch(server.output(), /re_test_sunwise_key|private provider response/);
 });
 
 test('government ID documents require encryption, remain private, and can be removed', async t => {

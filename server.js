@@ -25,6 +25,17 @@ const smtpSecure = process.env.SMTP_SECURE === 'true';
 const smtpUser = process.env.SMTP_USER || '';
 const smtpPass = process.env.SMTP_PASS || '';
 const smtpFrom = (process.env.SMTP_FROM || '').trim();
+const resendApiKey = (process.env.RESEND_API_KEY || '').trim();
+const resendFrom = (process.env.RESEND_FROM || '').trim();
+const resendTestEndpoint = process.env.NODE_ENV === 'test' ? process.env.RESEND_TEST_ENDPOINT || '' : '';
+const resendEndpoint = (() => {
+  if (!resendTestEndpoint) return 'https://api.resend.com/emails';
+  try {
+    const url = new URL(resendTestEndpoint);
+    if (!['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname)) return 'https://api.resend.com/emails';
+    return url.toString();
+  } catch { return 'https://api.resend.com/emails'; }
+})();
 const messagingNgPublicKey = (process.env.MESSAGING_NG_PUBLIC_KEY || '').trim();
 const messagingNgSecretKey = (process.env.MESSAGING_NG_SECRET_KEY || '').trim();
 const messagingNgSenderId = (process.env.MESSAGING_NG_SENDER_ID || '').trim();
@@ -57,7 +68,44 @@ const passwordResetMailer = smtpHost && Number.isInteger(smtpPort) && smtpPort >
       tls: { minVersion: 'TLSv1.2' }
     })
   : null;
+const resendMailer = !!resendApiKey && !!resendFrom && !/[\r\n]/.test(resendFrom);
+const emailDeliveryConfigured = resendMailer || !!passwordResetMailer;
+async function sendTransactionalEmail({ to, subject, text }) {
+  if (resendMailer) {
+    let response;
+    try {
+      response = await fetch(resendEndpoint, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${resendApiKey}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ from: resendFrom, to: [to], subject, text }),
+        signal: AbortSignal.timeout(10000)
+      });
+    } catch (error) {
+      error.provider = 'resend';
+      throw error;
+    }
+    if (!response.ok) {
+      const error = new Error('Resend rejected the email request.');
+      error.provider = 'resend';
+      error.statusCode = response.status;
+      throw error;
+    }
+    return;
+  }
+  if (!passwordResetMailer) throw Object.assign(new Error('Email delivery is not configured.'), { provider: 'email' });
+  return passwordResetMailer.sendMail({ from: smtpFrom, to, subject, text });
+}
 function emailVerificationDeliveryError(error) {
+  if (error?.provider === 'resend') {
+    const status = Number(error.statusCode);
+    const code = String(error.code || error.cause?.code || '').toUpperCase();
+    if (status === 401 || status === 403) return 'Resend rejected its API key. Check RESEND_API_KEY in Render.';
+    if (status === 422) return 'Resend rejected the sender. Verify the sending domain in Resend and set RESEND_FROM to an approved sender address.';
+    if (status === 429) return 'Resend is rate limiting or has reached its sending limit. Check your Resend account and try again later.';
+    if (status >= 500) return 'Resend is temporarily unavailable. Try again shortly.';
+    if (['ENOTFOUND', 'EAI_AGAIN', 'ECONNRESET', 'ETIMEDOUT', 'ABORT_ERR'].includes(code) || error.name === 'TimeoutError') return 'Sunwise could not connect to Resend over HTTPS. Check Render outbound connectivity and try again.';
+    return 'Resend could not deliver this code. Check the API key, verified sender, and Resend sending status.';
+  }
   const code = String(error?.code || '').toUpperCase();
   if (code === 'EAUTH' || Number(error?.responseCode) === 535) {
     return 'The SMTP server rejected its login. Check SMTP_USER and SMTP_PASS in Render, and use the provider’s SMTP or app password.';
@@ -256,7 +304,7 @@ function contactVerificationStatus(installer) {
   const phoneVerified = verified.phone?.number === profile.phone && !!verified.phone?.verifiedAt;
   const profileComplete = !!String(installer?.name || '').trim() && !!String(profile.businessName || '').trim() && !!String(profile.phone || '').trim() && !!String(profile.address || '').trim();
   const phoneProvider = activePhoneVerificationProvider();
-  return { emailVerified, phoneVerified, profileComplete, emailConfigured: !!passwordResetMailer, phoneConfigured: !!phoneProvider, phoneProvider: phoneProvider || null, canSubmitKyc: profileComplete && emailVerified && phoneVerified };
+  return { emailVerified, phoneVerified, profileComplete, emailConfigured: emailDeliveryConfigured, phoneConfigured: !!phoneProvider, phoneProvider: phoneProvider || null, canSubmitKyc: profileComplete && emailVerified && phoneVerified };
 }
 function activePhoneVerificationProvider() {
   if (messagingNgPublicKey && messagingNgSecretKey && messagingNgSenderId) return 'messaging.ng';
@@ -672,8 +720,7 @@ function queuePasswordResetEmail(req, email, token, tokenHash, installerId) {
   const resetUrl = new URL('/', origin);
   resetUrl.searchParams.set('reset', token);
   setImmediate(() => {
-    passwordResetMailer.sendMail({
-      from: smtpFrom,
+    sendTransactionalEmail({
       to: email,
       subject: 'Reset your Sunwise password',
       text: `Use this one-time link to reset your Sunwise installer password. It expires in 60 minutes.\n\n${resetUrl.toString()}\n\nIf you did not request a reset, ignore this message.`
@@ -720,7 +767,7 @@ async function handleApi(req, res) {
       return json(res, 201, { installer: result.installer }, { 'Set-Cookie': result.cookie });
     }
     if (method === 'POST' && pathname === '/api/password-reset/request') {
-      if (!passwordResetMailer) return json(res, 503, { error: 'Password recovery is not configured. Contact your workspace administrator.' });
+      if (!emailDeliveryConfigured) return json(res, 503, { error: 'Password recovery email is not configured. Configure RESEND_API_KEY and RESEND_FROM, or the SMTP settings.' });
       const ip = requestIp(req);
       if (!takeRateLimit(passwordResetRequests, ip, 12, 15 * 60 * 1000)) return json(res, 429, { error: 'Too many recovery requests. Try again later.' });
       const body = await requestJson(req, 12000);
@@ -917,7 +964,7 @@ async function handleApi(req, res) {
     if (method === 'POST' && contactVerificationRoute) {
       const [, kind, operation] = contactVerificationRoute;
       if (operation === 'request') {
-        if (kind === 'email' && !passwordResetMailer) return json(res, 503, { error: 'Email verification is unavailable until SMTP_HOST, SMTP_PORT, SMTP_FROM, and any required SMTP credentials are configured.' });
+        if (kind === 'email' && !emailDeliveryConfigured) return json(res, 503, { error: 'Email verification is unavailable until RESEND_API_KEY and RESEND_FROM, or SMTP_HOST, SMTP_PORT, SMTP_FROM, and any required SMTP credentials are configured.' });
         if (kind === 'phone' && !activePhoneVerificationProvider()) return json(res, 503, { error: 'Phone verification is unavailable until Messaging.ng credentials and an approved sender ID, or Twilio credentials and a verified sender number, are configured.' });
         const body = await requestJson(req, 4000), target = kind === 'email' ? String(body.email || '').trim().toLowerCase() : normalizePhone(body.phone);
         if (kind === 'email' && (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(target) || target.length > 254)) return json(res, 400, { error: 'Enter a valid email address.' });
@@ -943,7 +990,7 @@ async function handleApi(req, res) {
         if (!saved) return json(res, 401, { error: 'Sign in again to verify your contact details.' });
         try {
           if (kind === 'email') {
-            await passwordResetMailer.sendMail({ from: smtpFrom, to: target, subject: 'Your Sunwise verification code', text: `Your Sunwise verification code is ${code}. It expires in 10 minutes. If you did not request this, ignore this message.` });
+            await sendTransactionalEmail({ to: target, subject: 'Your Sunwise verification code', text: `Your Sunwise verification code is ${code}. It expires in 10 minutes. If you did not request this, ignore this message.` });
           } else {
             await sendPhoneVerificationCode(target, code);
           }
@@ -956,7 +1003,7 @@ async function handleApi(req, res) {
             }
             return true;
           });
-          console.error(`Sunwise ${kind} verification delivery failed:`, { code: error.code || 'UNKNOWN', responseCode: Number(error.responseCode) || undefined, command: String(error.command || '').slice(0, 30) || undefined });
+          console.error(`Sunwise ${kind} verification delivery failed:`, { provider: error.provider || 'smtp', code: String(error.code || 'UNKNOWN').slice(0, 40), statusCode: Number(error.statusCode) || undefined, responseCode: Number(error.responseCode) || undefined, command: String(error.command || '').slice(0, 30) || undefined });
           return json(res, 502, { error: kind === 'email' ? emailVerificationDeliveryError(error) : error.message });
         }
         return json(res, 200, { ok: true, message: `A verification code was sent to ${kind === 'email' ? target : `${target.slice(0, 4)}••••${target.slice(-2)}`}. It expires in 10 minutes.` });
