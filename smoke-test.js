@@ -1144,6 +1144,14 @@ test('Messaging.ng delivers phone verification codes through the approved transa
   const code = smsRequest.body.body.match(/code is (\d{6})/)?.[1];
   assert.ok(code, 'send a six-digit code in the SMS body');
   assert.doesNotMatch(JSON.stringify(result.data), new RegExp(code), 'do not return the verification code to the browser');
+  smsStatus = 422;
+  smsResponse = { errors: [{ field: 'route', message: `Invalid route for +2348012345678; OTP ${code}` }] };
+  result = await api(server, '/api/account/verification/phone/request', { method: 'POST', cookie, body: { phone: '+2348012345678' } });
+  assert.equal(result.response.status, 502);
+  assert.match(result.data.error, /Invalid route/);
+  assert.doesNotMatch(result.data.error, /2348012345678|\b\d{6}\b/, 'provider errors must not echo a phone number or OTP');
+  smsStatus = 200;
+  smsResponse = null;
   result = await api(server, '/api/account/verification/phone/confirm', { method: 'POST', cookie, body: { code } });
   assert.equal(result.response.status, 200);
   assert.equal(result.data.contactVerification.phoneVerified, true);
@@ -1164,12 +1172,6 @@ test('Messaging.ng delivers phone verification codes through the approved transa
   result = await api(server, '/api/account/verification/phone/request', { method: 'POST', cookie, body: { phone: '+2348098765432' } });
   assert.equal(result.response.status, 502);
   assert.match(result.data.error, /wallet may need funding/);
-  smsStatus = 422;
-  smsResponse = { errors: [{ field: 'route', message: `Invalid route for +2348098765432; OTP ${code}` }] };
-  result = await api(server, '/api/account/verification/phone/request', { method: 'POST', cookie, body: { phone: '+2348098765432' } });
-  assert.equal(result.response.status, 502);
-  assert.match(result.data.error, /Invalid route/);
-  assert.doesNotMatch(result.data.error, /2348098765432|\b\d{6}\b/, 'provider errors must not echo a phone number or OTP');
 });
 
 test('government ID documents require encryption, remain private, and can be removed', async t => {

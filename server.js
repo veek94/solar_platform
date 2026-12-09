@@ -915,7 +915,11 @@ async function handleApi(req, res) {
           const account = data.installers.find(item => item.id === installer.id);
           if (!account) return false;
           account.contactVerificationChallenges = account.contactVerificationChallenges || {};
-          account.contactVerificationChallenges[kind] = { target, salt, hash, expiresAt, attempts: 0 };
+          const prior = account.contactVerificationChallenges[kind];
+          const previousChallenge = prior && prior.expiresAt > Date.now()
+            ? { target: prior.target, salt: prior.salt, hash: prior.hash, expiresAt: prior.expiresAt, attempts: prior.attempts || 0 }
+            : null;
+          account.contactVerificationChallenges[kind] = { target, salt, hash, expiresAt, attempts: 0, ...(previousChallenge ? { previousChallenge } : {}) };
           return true;
         });
         if (!saved) return json(res, 401, { error: 'Sign in again to verify your contact details.' });
@@ -926,7 +930,14 @@ async function handleApi(req, res) {
             await sendPhoneVerificationCode(target, code);
           }
         } catch (error) {
-          await updateStore(data => { const account = data.installers.find(item => item.id === installer.id);if (account?.contactVerificationChallenges?.[kind]?.hash === hash) delete account.contactVerificationChallenges[kind];return true; });
+          await updateStore(data => {
+            const account = data.installers.find(item => item.id === installer.id), challenge = account?.contactVerificationChallenges?.[kind];
+            if (challenge?.hash === hash) {
+              if (challenge.previousChallenge) account.contactVerificationChallenges[kind] = challenge.previousChallenge;
+              else delete account.contactVerificationChallenges[kind];
+            }
+            return true;
+          });
           console.error(`Sunwise ${kind} verification delivery failed:`, error.message);
           return json(res, 502, { error: kind === 'email' ? 'The email code could not be sent. Check SMTP configuration and try again.' : error.message });
         }
@@ -947,25 +958,27 @@ async function handleApi(req, res) {
           return { invalid: true };
         }
         if (challenge.expiresAt <= Date.now()) { if (account.contactVerificationChallenges) delete account.contactVerificationChallenges[kind];return { invalid: true }; }
-        const actualHash = Buffer.from(sha256(`sunwise-contact-verification-v1:${challenge.salt}:${code}`));
-        const expectedHash = Buffer.from(challenge.hash);
-        if (actualHash.length !== expectedHash.length || !crypto.timingSafeEqual(actualHash, expectedHash)) {
+        const candidates = [challenge, challenge.previousChallenge].filter(item => item && item.expiresAt > Date.now() && (kind !== 'phone' || !requestedPhone || item.target === requestedPhone));
+        const actualHash = item => Buffer.from(sha256(`sunwise-contact-verification-v1:${item.salt}:${code}`));
+        const matches = item => { const actual = actualHash(item), expected = Buffer.from(item.hash);return actual.length === expected.length && crypto.timingSafeEqual(actual, expected); };
+        const matchedChallenge = candidates.find(matches);
+        if (!matchedChallenge) {
           challenge.attempts = (Number(challenge.attempts) || 0) + 1;
           if (challenge.attempts >= 5) delete account.contactVerificationChallenges[kind];
           return { incorrect: true, locked: challenge.attempts >= 5 };
         }
-        const changed = kind === 'email' ? account.email !== challenge.target : account.businessProfile?.phone !== challenge.target;
+        const changed = kind === 'email' ? account.email !== matchedChallenge.target : account.businessProfile?.phone !== matchedChallenge.target;
         if (kind === 'email') {
-          const duplicate = data.installers.some(item => item.id !== account.id && item.email === challenge.target);
+          const duplicate = data.installers.some(item => item.id !== account.id && item.email === matchedChallenge.target);
           if (duplicate) { delete account.contactVerificationChallenges[kind];return { duplicate: true }; }
-          account.email = challenge.target;
+          account.email = matchedChallenge.target;
           account.contactVerification = account.contactVerification || {};
-          account.contactVerification.email = { address: challenge.target, verifiedAt: new Date().toISOString() };
+          account.contactVerification.email = { address: matchedChallenge.target, verifiedAt: new Date().toISOString() };
         } else {
           account.businessProfile = account.businessProfile || {};
-          account.businessProfile.phone = challenge.target;
+          account.businessProfile.phone = matchedChallenge.target;
           account.contactVerification = account.contactVerification || {};
-          account.contactVerification.phone = { number: challenge.target, verifiedAt: new Date().toISOString() };
+          account.contactVerification.phone = { number: matchedChallenge.target, verifiedAt: new Date().toISOString() };
         }
         delete account.contactVerificationChallenges[kind];
         if (changed && account.kyc?.status === 'Verified') { account.kyc.status = 'Needs changes';account.kyc.reviewNote = 'Contact details changed. Review the updated contact information.'; }
