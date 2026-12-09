@@ -703,21 +703,26 @@ test('installer quote defaults prefer adequate core equipment and choose configu
   assert.ok(items.filter(item => item.sizingBasis).every(item => item.reviewRequired), 'marks automatically selected electrical sizes for installer review');
 });
 
-test('background workspace refresh waits for pending or failed saves', () => {
+test('background workspace refresh fetches while dialogs are open and applies safely afterwards', () => {
   const source = fs.readFileSync(path.join(root, 'app.js'), 'utf8');
-  const declaration = source.split('\n').find(line => line.startsWith('function canRefreshWorkspace('));
-  assert.ok(declaration, 'find the workspace refresh guard');
-  const canRefresh = new Function(`${declaration}\nreturn canRefreshWorkspace;`)();
+  const declarations = source.split('\n').filter(line => line.startsWith('function canRefreshWorkspace(') || line.startsWith('function canApplyWorkspaceRefresh('));
+  assert.equal(declarations.length, 2, 'find the fetch and apply guards');
+  const { canRefresh, canApply } = new Function(`${declarations.join('\n').replace('function canRefreshWorkspace(state)', 'function canRefreshWorkspace(state)')}; return { canRefresh: canRefreshWorkspace, canApply: canApplyWorkspaceRefresh };`)();
   assert.equal(canRefresh({ apiMode: true }), true);
   for (const state of [
     { apiMode: false },
     { apiMode: true, syncPending: 1 },
-    { apiMode: true, syncFailed: true },
-    { apiMode: true, modalOpen: true },
-    { apiMode: true, editing: true }
+    { apiMode: true, syncFailed: true }
   ]) assert.equal(canRefresh(state), false, `must defer refresh while ${JSON.stringify(state)}`);
-  const interval = source.split('\n').find(line => line.startsWith('setInterval(async()=>{if(!canRefreshWorkspace'));
-  assert.ok(interval?.includes('normalizeWorkspaceState(remote.workspace)'), 'normalize refreshed workspace data before rendering');
+  assert.equal(canRefresh({ apiMode: true, modalOpen: true, editing: true }), true, 'keep polling while a dialog or field is active');
+  assert.equal(canApply({ apiMode: true }), true);
+  assert.equal(canApply({ apiMode: true, modalOpen: true }), false, 'do not redraw a dialog with unsaved edits');
+  assert.equal(canApply({ apiMode: true, editing: true }), false, 'do not redraw while a field has focus');
+  assert.ok(source.includes('setInterval(refreshWorkspaceFromServer,10000)'), 'poll the workspace in the background');
+  assert.ok(source.includes("document.addEventListener('visibilitychange'"), 'refresh when the installer returns to the tab');
+  assert.ok(source.includes('workspaceModalRefreshObserver.observe'), 'apply queued status as soon as a dialog closes');
+  assert.ok(source.includes('restoreWorkspaceViewFields(view)'), 'preserve search and filter fields during a safe refresh');
+  assert.ok(source.includes('normalizeWorkspaceState(remote.workspace)'), 'normalize refreshed workspace data before rendering');
 });
 
 test('modal titles and subtitles escape customer-controlled text', () => {
