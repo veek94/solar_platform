@@ -188,6 +188,47 @@ a.text-button{text-decoration:none;display:inline-block}
 .topbar-account{position:relative;display:flex;align-items:center}
 .top-avatar{padding:0;border:0;cursor:pointer;transition:transform .18s ease,box-shadow .18s ease}
 .top-avatar:hover{transform:translateY(-1px);box-shadow:0 0 0 4px #e5b18b35}
+
+/* Account settings: focused sections, readable status and a stable dialog frame. */
+#modal-root .modal:has(#installer-profile-form){display:flex;flex-direction:column;max-height:min(900px,calc(100dvh - 40px));overflow:hidden}
+#modal-root .modal:has(#installer-profile-form)>.modal-head,#modal-root .modal:has(#installer-profile-form)>.modal-foot{flex:0 0 auto}
+#modal-root .modal:has(#installer-profile-form)>.modal-body{min-height:0;overflow:auto;overscroll-behavior:contain}
+#modal-root .modal:has(#installer-profile-form)>.modal-foot{gap:16px}
+.modal-save-hint{color:#748078;font-size:12px}
+.account-settings-form{gap:14px}
+.settings-section{padding:20px;border-radius:16px}
+.settings-section-heading h3,.account-kyc h3{font-size:17px;letter-spacing:-.2px}
+.settings-section-heading p{font-size:13px}
+.settings-section-heading [data-profile-save-status]{display:block;margin-top:7px;font-size:12px}
+.account-profile-grid{column-gap:18px;row-gap:16px}
+.account-profile-grid .form-field>span,.account-profile-grid .contact-field>label{font-size:12px;font-weight:700;color:#46574d}
+.account-profile-grid input,.account-profile-grid textarea{min-height:43px;border-radius:10px}
+.account-profile-grid textarea{min-height:76px}
+.account-kyc{padding:20px;border-radius:16px;background:#fff}
+.verification-summary{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;margin:16px 0}
+.verification-summary-item{min-width:0;padding:13px;border:1px solid #e8ede7;border-radius:12px;background:#fbfcfa}
+.verification-summary-item>div{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:7px}
+.verification-summary-item>div>span:first-child{font-size:12px;font-weight:700;color:#3e5146}
+.verification-summary-item>small{display:block;margin-top:8px;color:#748078;font-size:11px;line-height:1.45}
+.account-kyc .kyc-empty{padding:12px 14px;border:1px solid #e8ede7;border-radius:11px;background:#fbfcfa;color:#68766d}
+.kyc-role-notice,.kyc-prerequisite-notice{margin:12px 0;padding:15px;border:1px solid #e8e2cf;border-radius:12px;background:#fff9ed}
+.kyc-role-notice strong,.kyc-prerequisite-notice strong{font-size:13px;color:#51452f}
+.kyc-role-notice p,.kyc-prerequisite-notice p{margin:5px 0 12px;color:#716448;font-size:12px;line-height:1.55}
+.kyc-role-notice .button-secondary{min-height:38px}
+.kyc-upload-form{padding-top:14px;border-top:1px solid #edf0eb}
+.kyc-privacy-details{margin-top:14px;padding-top:12px;border-top:1px solid #edf0eb;color:#66746a}
+.kyc-privacy-details summary{cursor:pointer;font-size:12px;font-weight:700}
+.kyc-privacy-details p{max-width:75ch;margin:8px 0 0;color:#748078;font-size:12px;line-height:1.6}
+@media(max-width:680px){
+  #modal-root .modal:has(#installer-profile-form){max-height:calc(100dvh - 16px);border-radius:16px}
+  #modal-root .modal:has(#installer-profile-form)>.modal-head{padding:18px 18px 14px}
+  #modal-root .modal:has(#installer-profile-form)>.modal-body{padding:14px}
+  #modal-root .modal:has(#installer-profile-form)>.modal-foot{padding:12px 14px calc(12px + env(safe-area-inset-bottom))}
+  .modal-save-hint{font-size:11px}
+  .settings-section,.account-kyc{padding:15px}
+  .verification-summary{grid-template-columns:minmax(0,1fr);gap:8px}
+  .verification-summary-item{padding:11px}
+}
 .top-avatar:focus-visible{outline:3px solid #8bc49a;outline-offset:3px}
 .account-menu{position:absolute;z-index:30;top:calc(100% + 12px);right:0;width:200px;padding:6px;background:white;border:1px solid var(--line);border-radius:12px;box-shadow:0 14px 36px #15291c20;transform-origin:top right}
 .account-menu[hidden]{display:none}

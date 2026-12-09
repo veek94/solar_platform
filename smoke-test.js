@@ -1116,9 +1116,16 @@ test('account settings have a clear responsive verification layout and expose th
   assert.match(account, /Changes save automatically as you edit/);
   assert.match(account, /Saved automatically\./);
   assert.match(account, /setTimeout\(\(\) => window\.saveInstallerProfileDraft\(form\)/, 'autosave profile fields after typing pauses');
+  assert.match(account, /Platform reviewer account/);
+  assert.match(account, /data-action="open-kyc-review"/);
+  assert.match(account, /\$\{isKycReviewer\s*\?/);
+  assert.match(account, /class="verification-summary"/);
+  assert.match(account, /Profile details save automatically\./);
   assert.match(app, /await window\.saveInstallerProfileDraft\(form\);const response=await fetch\('\/api\/account\/verification/,
     'save the current profile before requesting or confirming contact verification');
   assert.match(styles, /\.account-profile-grid\{align-items:start;gap:15px\}/);
+  assert.match(styles, /\.verification-summary\{display:grid;grid-template-columns:repeat\(3,minmax\(0,1fr\)\)/);
+  assert.match(styles, /max-height:calc\(100dvh - 16px\)/);
 });
 
 test('Messaging.ng delivers phone verification codes through the approved transactional route', async t => {
