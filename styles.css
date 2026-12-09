@@ -144,6 +144,47 @@ a.text-button{text-decoration:none;display:inline-block}
 .account-kyc .button-secondary { min-height: 38px; padding: 9px 13px; }
 .kyc-privacy-note { margin: 12px 0 0; font-size: 12px; }
 @media(max-width:680px){.account-kyc{padding:12px}.kyc-status-card ul{display:block}.topbar-actions{flex-wrap:wrap;gap:6px}.topbar-actions .logout-button{padding:7px 8px;font-size:12px}}
+
+/* Clean, predictable account settings and KYC review forms. */
+.account-settings-form{display:grid;gap:16px}
+.settings-section{padding:17px;border:1px solid #e7ece5;border-radius:14px;background:#fff}
+.settings-section-heading{display:flex;justify-content:space-between;gap:14px;align-items:flex-start;margin:0 0 14px}
+.settings-section-heading h3{margin:0;color:#19372c;font:750 16px Manrope,sans-serif}
+.settings-section-heading p{margin:4px 0 0;color:#77847b;font-size:12px;line-height:1.5}
+.account-profile-grid{align-items:start;gap:15px}
+.account-profile-grid .form-field{min-width:0}
+.account-profile-grid .contact-field{align-content:start}
+.contact-field>label{font-size:12px;font-weight:700;color:#536158}
+.contact-field .contact-code-send{width:100%;min-height:37px;justify-content:center}
+.contact-field .contact-code-send:disabled{cursor:not-allowed;opacity:.65;transform:none}
+.contact-field .auth-hint{min-height:0;line-height:1.45}
+.verification-badge{display:inline-flex;align-items:center;border-radius:20px;padding:4px 8px;font-size:10px;font-weight:700;white-space:nowrap}
+.verification-badge.is-verified{background:#e5f4e7;color:#337148}
+.verification-badge.is-pending{background:#fff4df;color:#8e6b2e}
+.verification-checklist{display:flex;flex-wrap:wrap;gap:7px 14px;margin-top:9px}
+.verification-checklist>span{display:flex;align-items:center;gap:6px;color:#58675c;font-size:11px}
+.account-verification-note>p{margin:8px 0 0!important}
+.account-kyc>.settings-section-heading{margin-bottom:12px}
+.kyc-review-queue{display:grid;gap:14px}
+.kyc-review-card{min-width:0;padding:16px;border:1px solid #e4ebe2;border-radius:14px;background:#fff;box-shadow:0 3px 12px #18302108}
+.kyc-review-person{display:flex;justify-content:space-between;align-items:flex-start;gap:12px;padding-bottom:13px;border-bottom:1px solid #edf0eb}
+.kyc-review-person>div{display:grid;gap:4px;min-width:0}
+.kyc-review-person strong{font:750 15px Manrope,sans-serif;color:#20362b;overflow-wrap:anywhere}
+.kyc-review-person small{font-size:12px;line-height:1.5;color:#748078;overflow-wrap:anywhere}
+.kyc-review-state{flex:0 0 auto;padding:5px 9px;border-radius:20px;background:#f0f3ef;color:#5c6a60;font-size:10px;font-weight:700}
+.kyc-review-prerequisites{margin:12px 0;padding:11px 12px;border:1px solid #f0e3c8;border-radius:10px;background:#fff9ed;color:#715a2f;font-size:12px;line-height:1.5}
+.kyc-review-prerequisites.ready{border-color:#dcebdd;background:#f2f8f0;color:#426648}
+.kyc-review-prerequisites strong{display:block;margin-bottom:3px}
+.kyc-review-documents{display:flex;flex-wrap:wrap;gap:8px;margin:12px 0}
+.kyc-review-documents a{min-height:37px;justify-content:center;text-decoration:none}
+.kyc-review-form{display:grid;grid-template-columns:minmax(160px,.75fr) minmax(240px,1.25fr);gap:10px 12px;align-items:end;padding-top:12px;border-top:1px solid #edf0eb}
+.kyc-review-form label{display:grid;gap:6px;min-width:0;color:#526157;font-size:11px;font-weight:700;line-height:1.45}
+.kyc-review-form input,.kyc-review-form select,.kyc-review-form textarea{width:100%;min-width:0;min-height:40px;padding:9px 11px;border:1px solid #dfe7df;border-radius:9px;background:#fff;color:#23352b;font:13px 'DM Sans',sans-serif}
+.kyc-review-form textarea{min-height:72px;resize:vertical}
+.kyc-review-form button{grid-column:1/-1;justify-self:end;min-width:170px;justify-content:center}
+.kyc-review-form button:disabled{opacity:.5;cursor:not-allowed;transform:none}
+.kyc-review-previous-note{margin:10px 0;padding:10px 12px;border-radius:9px;background:#f5f7f3;color:#647168;font-size:12px;line-height:1.5;white-space:pre-wrap}
+@media(max-width:680px){.settings-section{padding:13px}.account-profile-grid{grid-template-columns:minmax(0,1fr);gap:12px}.account-profile-grid .form-field.full{grid-column:auto}.account-kyc{padding:14px}.kyc-review-card{padding:12px}.kyc-review-form{grid-template-columns:minmax(0,1fr)}.kyc-review-form button{grid-column:1;justify-self:stretch;width:100%}.kyc-review-person{display:grid}.kyc-review-state{justify-self:start}}
 .topbar-account{position:relative;display:flex;align-items:center}
 .top-avatar{padding:0;border:0;cursor:pointer;transition:transform .18s ease,box-shadow .18s ease}
 .top-avatar:hover{transform:translateY(-1px);box-shadow:0 0 0 4px #e5b18b35}

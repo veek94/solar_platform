@@ -83,7 +83,7 @@ const mime = {
   '.svg': 'image/svg+xml',
   '.webmanifest': 'application/manifest+json; charset=utf-8'
 };
-const publicFiles = new Set(['landing.html', 'landing.js', 'index.html', 'styles.css', 'app.js', 'startup.js', 'dashboard-greeting.js', 'catalog-restore.js', 'workspace-features.js', 'manifest.webmanifest', 'sunwise-icon.svg', 'service-worker.js', 'robots.txt']);
+const publicFiles = new Set(['landing.html', 'landing.js', 'index.html', 'styles.css', 'app.js', 'account-settings.js', 'startup.js', 'dashboard-greeting.js', 'catalog-restore.js', 'workspace-features.js', 'manifest.webmanifest', 'sunwise-icon.svg', 'service-worker.js', 'robots.txt']);
 const dataDir = process.env.DATA_DIR ? path.resolve(process.env.DATA_DIR) : path.join(root, 'data');
 const storeFile = path.join(dataDir, 'store.json');
 const sessionDuration = 7 * 24 * 60 * 60 * 1000;
@@ -259,18 +259,40 @@ function messagingNgApiBaseUrl() {
   }
   return 'https://messaging.ng/api/v1';
 }
+function messagingNgRejectionMessage(status, result) {
+  const failures = result?.failures || result?.failed || result?.data?.failures || [];
+  const firstFailure = Array.isArray(failures) ? failures[0] : null;
+  const detail = [
+    result?.error?.code, result?.error?.message, typeof result?.error === 'string' ? result.error : '',
+    result?.message, firstFailure?.code, firstFailure?.message, firstFailure?.reason
+  ].filter(value => typeof value === 'string').join(' ').toLowerCase();
+  if (/sender.?id|sender id|brand name/.test(detail)) return 'Messaging.ng rejected the sender ID. Check that this exact sender ID is approved in your Messaging.ng account.';
+  if (/wallet|insufficient|balance|fund/.test(detail)) return 'Messaging.ng could not send the SMS because the account wallet may need funding. Check your Messaging.ng balance.';
+  if (status === 401 || /unauthori[sz]ed|invalid credential|api key|public key|secret key/.test(detail)) return 'Messaging.ng rejected the API credentials. Check that the public and secret keys saved in Render are the correct live credentials.';
+  if (status === 403) return 'Messaging.ng denied the SMS request. Check your account readiness and that the sender ID is approved for transactional messages.';
+  if (status === 429 || /rate.?limit|too many requests/.test(detail)) return 'Messaging.ng rate limit reached. Wait a minute before requesting another code.';
+  if (/recipient|phone number|invalid number|msisdn/.test(detail)) return 'Messaging.ng rejected this phone number. Check that it is valid and includes the country code.';
+  return `Messaging.ng rejected the SMS request (HTTP ${Number(status) || 'unknown'}). Check account readiness, live API credentials, sender ID approval, and wallet balance.`;
+}
 async function sendPhoneVerificationCode(phone, code) {
   if (activePhoneVerificationProvider() === 'messaging.ng') {
-    const response = await fetch(`${messagingNgApiBaseUrl()}/messages/send`, {
-      method: 'POST',
-      headers: { 'X-Public-Key': messagingNgPublicKey, Authorization: `Bearer ${messagingNgSecretKey}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ recipients: [phone.replace(/^\+/, '')], body: `Your Sunwise verification code is ${code}. It expires in 10 minutes.`, sender_id: messagingNgSenderId, channel: 'sms', route: 'transactional' }),
-      signal: AbortSignal.timeout(10000)
-    });
+    let response;
+    try {
+      response = await fetch(`${messagingNgApiBaseUrl()}/messages/send`, {
+        method: 'POST',
+        headers: { 'X-Public-Key': messagingNgPublicKey, Authorization: `Bearer ${messagingNgSecretKey}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ recipients: [phone.replace(/^\+/, '')], body: `Your Sunwise verification code is ${code}. It expires in 10 minutes.`, sender_id: messagingNgSenderId, channel: 'sms', route: 'transactional' }),
+        signal: AbortSignal.timeout(10000)
+      });
+    } catch {
+      throw new Error('Could not connect to Messaging.ng. Check that its API is available, then try again.');
+    }
     const result = await response.json().catch(() => null);
     const failures = result?.failures || result?.failed || result?.data?.failures || [];
-    if (!response.ok || result?.success === false || result?.error || (Array.isArray(failures) && failures.length)) {
-      throw new Error('Messaging.ng could not accept the SMS. Check the API credentials, wallet balance, and approved sender ID.');
+    const accepted = result?.accepted || result?.data?.accepted || result?.messages || result?.data?.messages;
+    const acceptedByProvider = result?.success === true || (Array.isArray(accepted) && accepted.length > 0);
+    if (!response.ok || result?.success === false || result?.error || (Array.isArray(failures) && failures.length) || !acceptedByProvider) {
+      throw new Error(messagingNgRejectionMessage(response.status, result));
     }
     return;
   }
@@ -1081,7 +1103,7 @@ async function handleApi(req, res) {
       const submissions = data.installers.filter(item => item.kyc && Array.isArray(item.kyc.documents))
         .sort((a, b) => String(b.kyc.submittedAt).localeCompare(String(a.kyc.submittedAt)))
         .slice(0, 100)
-        .map(item => ({ installerId: item.id, installerName: item.name, installerEmail: item.email, status: item.kyc.status, documentType: item.kyc.documentType, submittedAt: item.kyc.submittedAt, expiresAt: item.kyc.expiresAt || null, reviewNote: item.kyc.reviewNote || '', reviewedAt: item.kyc.reviewedAt || null, documents: item.kyc.documents.map(doc => ({ slot: doc.slot, name: doc.name })) }));
+        .map(item => ({ installerId: item.id, installerName: item.name, installerEmail: item.email, status: item.kyc.status, documentType: item.kyc.documentType, submittedAt: item.kyc.submittedAt, expiresAt: item.kyc.expiresAt || null, reviewNote: item.kyc.reviewNote || '', reviewedAt: item.kyc.reviewedAt || null, contacts: contactVerificationStatus(item), documents: item.kyc.documents.map(doc => ({ slot: doc.slot, name: doc.name })) }));
       return json(res, 200, { submissions });
     }
     if (method === 'GET' && pathname === '/api/admin/kyc/document') {

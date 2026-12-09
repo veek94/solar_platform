@@ -299,7 +299,24 @@
       const response = await fetch('/api/admin/kyc', { credentials: 'same-origin', cache: 'no-store' }), result = await response.json();
       if (!response.ok) throw new Error(result.error || 'Could not load submissions.');
       if (!result.submissions.length) { root.innerHTML = '<p class="kyc-empty">No installer identity submissions to review.</p>'; return; }
-      root.innerHTML = result.submissions.map(item => `<article class="kyc-review-card"><header><div><strong>${esc(item.installerName)}</strong><span>${esc(item.installerEmail)} · ${esc(item.documentType)} · Submitted ${new Date(item.submittedAt).toLocaleDateString()}</span></div><b>${esc(item.status)}</b></header><div class="kyc-review-documents">${item.documents.map(doc => `<a class="button-quiet" href="/api/admin/kyc/document?installerId=${encodeURIComponent(item.installerId)}&slot=${encodeURIComponent(doc.slot)}" target="_blank" rel="noopener noreferrer">Download ${esc(doc.slot)} ID</a>`).join('')}</div>${item.reviewNote ? `<p class="notice">Previous review note: ${esc(item.reviewNote)}</p>` : ''}<form class="kyc-review-form" data-kyc-review="${esc(item.installerId)}"><label>Decision<select name="decision" required><option value="">Choose a decision</option><option value="Verified">Verified by human review</option><option value="Needs changes">Needs changes</option></select></label><label>Note for installer (required when changes are needed)<input name="reviewNote" maxlength="500" value="${esc(item.reviewNote)}"></label><button class="button-primary" type="submit">Save review decision</button></form></article>`).join('');
+      root.innerHTML = result.submissions.map(item => {
+        const contacts = item.contacts || {};
+        const canVerify = !!contacts.canSubmitKyc;
+        const readinessText = canVerify
+          ? 'Contact and business profile checks are complete. You can review the identity document.'
+          : `Installer action required before approval: email ${contacts.emailVerified ? 'verified' : 'not verified'}, phone ${contacts.phoneVerified ? 'verified' : 'not verified'}, business profile ${contacts.profileComplete ? 'complete' : 'incomplete'}.`;
+        return `<article class="kyc-review-card">
+          <header class="kyc-review-person"><div><strong>${esc(item.installerName)}</strong><small>${esc(item.installerEmail)} · ${esc(item.documentType)} · Submitted ${new Date(item.submittedAt).toLocaleDateString()}</small></div><span class="kyc-review-state">${esc(item.status)}</span></header>
+          <div class="kyc-review-prerequisites ${canVerify ? 'ready' : ''}"><strong>${canVerify ? 'Ready for identity review' : 'Installer details still need verification'}</strong>${readinessText}</div>
+          <div class="kyc-review-documents">${item.documents.map(doc => `<a class="button-quiet" href="/api/admin/kyc/document?installerId=${encodeURIComponent(item.installerId)}&slot=${encodeURIComponent(doc.slot)}" target="_blank" rel="noopener noreferrer">Download ${esc(doc.slot)} ID</a>`).join('')}</div>
+          ${item.reviewNote ? `<p class="kyc-review-previous-note"><strong>Previous note</strong><br>${esc(item.reviewNote)}</p>` : ''}
+          <form class="kyc-review-form" data-kyc-review="${esc(item.installerId)}">
+            <label><span>Review decision</span><select name="decision" required><option value="">Choose a decision</option><option value="Verified"${canVerify ? '' : ' disabled'}>Verified by human review</option><option value="Needs changes">Needs changes</option></select></label>
+            <label><span>Note for installer <small>(required when requesting changes)</small></span><textarea name="reviewNote" maxlength="500" placeholder="Explain what the installer needs to correct">${esc(item.reviewNote)}</textarea></label>
+            <button class="button-primary" type="submit">Save review decision</button>
+          </form>
+        </article>`;
+      }).join('');
     } catch (error) { root.innerHTML = `<p class="notice">${esc(error.message || 'Could not load submissions.')}</p>`; }
   }
   document.addEventListener('click', event => {
@@ -317,5 +334,11 @@
       const result = await response.json(); if (!response.ok) throw new Error(result.error || 'Could not save review.');
       toast(`Identity review saved: ${result.status}.`); openKycReviewQueue();
     } catch (error) { toast(error.message || 'Could not save review.', true); if (button) { button.disabled = false; button.textContent = 'Save review decision'; } }
+  });
+  document.addEventListener('change', event => {
+    if (event.target.matches('.kyc-review-form select[name="decision"]')) {
+      const note = event.target.form?.elements.reviewNote;
+      if (note) note.required = event.target.value === 'Needs changes';
+    }
   });
 })();

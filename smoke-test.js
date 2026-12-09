@@ -21,7 +21,7 @@ const root = __dirname;
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 
 test('all shipped JavaScript files parse before deployment', () => {
-  for (const file of ['server.js', 'postgres-store.js', 'migrate-to-postgres.js', 'rotate-postgres-key.js', 'store-crypto.js', 'app.js', 'catalog-restore.js', 'workspace-features.js', 'landing.js', 'startup.js', 'dashboard-greeting.js', 'service-worker.js']) {
+  for (const file of ['server.js', 'postgres-store.js', 'migrate-to-postgres.js', 'rotate-postgres-key.js', 'store-crypto.js', 'app.js', 'account-settings.js', 'catalog-restore.js', 'workspace-features.js', 'landing.js', 'startup.js', 'dashboard-greeting.js', 'service-worker.js']) {
     assert.doesNotThrow(() => new vm.Script(fs.readFileSync(path.join(root, file), 'utf8'), { filename: file }), file);
   }
   const server = fs.readFileSync(path.join(root, 'server.js'), 'utf8');
@@ -926,7 +926,7 @@ test('AI features fail closed when no provider key is configured and load only i
   response = await api(server, '/api/catalog/import-preview', { method: 'POST', cookie, body: { consent: true, name: 'supplier.xlsx', contentType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', data: 'UEsDBA==' } });
   assert.equal(response.response.status, 503);
   const html = await (await fetch(`${server.base}/workspace`)).text();
-  assert.match(html, /workspace-features\.js\?v=6/);
+  assert.match(html, /workspace-features\.js\?v=7/);
   for (const route of ['/workspace-features.js', '/api/copilot/status']) {
     const result = route.startsWith('/api/') ? await api(server, route, { cookie }) : { response: await fetch(`${server.base}${route}`) };
     assert.equal(result.response.status, 200, `${route} must be available`);
@@ -1094,14 +1094,26 @@ test('installer profile settings persist business contact details without changi
   assert.equal(result.response.status, 400, 'reject JSON null as an invalid request object');
 });
 
+test('account settings have a clear responsive verification layout and expose the loaded helper script', () => {
+  const shell = fs.readFileSync(path.join(root, 'index.html'), 'utf8');
+  const account = fs.readFileSync(path.join(root, 'account-settings.js'), 'utf8');
+  const styles = fs.readFileSync(path.join(root, 'styles.css'), 'utf8');
+  assert.match(shell, /account-settings\.js\?v=\d+/);
+  assert.match(account, /class="settings-section"/);
+  assert.match(account, /Email codes are unavailable until SMTP is configured/);
+  assert.match(account, /SMS codes are unavailable until Messaging\.ng or Twilio is configured/);
+  assert.match(account, /A one-time SMS code will be sent via/);
+  assert.match(styles, /\.account-profile-grid\{align-items:start;gap:15px\}/);
+});
+
 test('Messaging.ng delivers phone verification codes through the approved transactional route', async t => {
-  let smsRequest = null, smsStatus = 200;
+  let smsRequest = null, smsStatus = 200, smsAccepted = true, smsError = 'sender id not approved';
   const provider = http.createServer(async (req, res) => {
     let body = '';
     for await (const chunk of req) body += chunk;
     smsRequest = { url: req.url, headers: req.headers, body: JSON.parse(body) };
     res.writeHead(smsStatus, { 'Content-Type': 'application/json' });
-    res.end(JSON.stringify(smsStatus === 200 ? { accepted: [{ recipient: '2348012345678' }], failures: [] } : { error: 'sender id not approved' }));
+    res.end(JSON.stringify(smsStatus === 200 ? { accepted: smsAccepted ? [{ recipient: '2348012345678' }] : [], failures: [] } : { error: smsError }));
   });
   provider.listen(0, '127.0.0.1');
   await once(provider, 'listening');
@@ -1140,7 +1152,17 @@ test('Messaging.ng delivers phone verification codes through the approved transa
   smsStatus = 403;
   result = await api(server, '/api/account/verification/phone/request', { method: 'POST', cookie, body: { phone: '+2348098765432' } });
   assert.equal(result.response.status, 502);
-  assert.match(result.data.error, /approved sender ID/);
+  assert.match(result.data.error, /sender ID/i);
+  smsStatus = 402;
+  smsError = 'wallet balance insufficient';
+  result = await api(server, '/api/account/verification/phone/request', { method: 'POST', cookie, body: { phone: '+2348098765432' } });
+  assert.equal(result.response.status, 502);
+  assert.match(result.data.error, /wallet may need funding/);
+  smsStatus = 200;
+  smsAccepted = false;
+  result = await api(server, '/api/account/verification/phone/request', { method: 'POST', cookie, body: { phone: '+2348098765432' } });
+  assert.equal(result.response.status, 502, 'an HTTP 200 with no accepted SMS is not proof the provider queued the code');
+  assert.match(result.data.error, /HTTP 200/);
 });
 
 test('government ID documents require encryption, remain private, and can be removed', async t => {
@@ -1259,6 +1281,15 @@ test('designated KYC reviewer alone can inspect documents and record human decis
   assert.equal(result.response.status, 200);
   const submission = result.data.submissions.find(item => item.installerEmail === 'applicant@example.test');
   assert.ok(submission);
+  assert.equal(submission.contacts.emailVerified, false);
+  assert.equal(submission.contacts.phoneVerified, false);
+  assert.equal(submission.contacts.profileComplete, false);
+  assert.equal(submission.contacts.canSubmitKyc, false);
+  const reviewUi = fs.readFileSync(path.join(root, 'workspace-features.js'), 'utf8');
+  assert.match(reviewUi, /Installer details still need verification/);
+  assert.match(reviewUi, /value="Verified"\$\{canVerify \? '' : ' disabled'\}/);
+  assert.match(reviewUi, /class="kyc-review-form"/);
+  assert.match(fs.readFileSync(path.join(root, 'styles.css'), 'utf8'), /\.kyc-review-form\{display:grid;grid-template-columns/);
   result = await api(server, `/api/admin/kyc/document?installerId=${encodeURIComponent(submission.installerId)}&slot=front`, { cookie: otherCookie });
   assert.equal(result.response.status, 403, 'non-reviewer cannot download a document');
   const document = await fetch(`${server.origin}/api/admin/kyc/document?installerId=${encodeURIComponent(submission.installerId)}&slot=front`, { headers: { Cookie: reviewerCookie } });
