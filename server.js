@@ -9,6 +9,41 @@ const { encodeStore, decodeStore, loadEncryptionKey } = require('./store-crypto'
 
 const root = __dirname;
 const scrypt = promisify(crypto.scrypt);
+const PASSWORD_KDF_CURRENT = Object.freeze({ algorithm: 'scrypt', cost: 32768, blockSize: 8, parallelization: 1, keyLength: 64 });
+const PASSWORD_KDF_LEGACY = Object.freeze({ algorithm: 'scrypt', cost: 16384, blockSize: 8, parallelization: 1, keyLength: 64 });
+function storedPasswordKdf(installer) {
+  if (!installer?.passwordKdf) return PASSWORD_KDF_LEGACY;
+  const kdf = installer.passwordKdf;
+  if (kdf.algorithm === PASSWORD_KDF_CURRENT.algorithm
+    && kdf.cost === PASSWORD_KDF_CURRENT.cost
+    && kdf.blockSize === PASSWORD_KDF_CURRENT.blockSize
+    && kdf.parallelization === PASSWORD_KDF_CURRENT.parallelization
+    && kdf.keyLength === PASSWORD_KDF_CURRENT.keyLength) return PASSWORD_KDF_CURRENT;
+  if (kdf.algorithm === PASSWORD_KDF_LEGACY.algorithm
+    && kdf.cost === PASSWORD_KDF_LEGACY.cost
+    && kdf.blockSize === PASSWORD_KDF_LEGACY.blockSize
+    && kdf.parallelization === PASSWORD_KDF_LEGACY.parallelization
+    && kdf.keyLength === PASSWORD_KDF_LEGACY.keyLength) return PASSWORD_KDF_LEGACY;
+  return null;
+}
+async function derivePasswordHash(password, salt, kdf = PASSWORD_KDF_CURRENT) {
+  return (await scrypt(password, salt, kdf.keyLength, {
+    N: kdf.cost, r: kdf.blockSize, p: kdf.parallelization, maxmem: 64 * 1024 * 1024
+  })).toString('hex');
+}
+async function createPasswordCredential(password) {
+  const salt = crypto.randomBytes(16).toString('hex');
+  return { salt, passwordHash: await derivePasswordHash(password, salt), passwordKdf: { ...PASSWORD_KDF_CURRENT } };
+}
+async function verifyPasswordCredential(password, installer) {
+  const kdf = storedPasswordKdf(installer);
+  if (!kdf || !/^[a-f0-9]{32}$/i.test(installer?.salt || '') || !/^[a-f0-9]{128}$/i.test(installer?.passwordHash || '')) {
+    await derivePasswordHash(password, 'sunwise-invalid-account-salt');
+    return false;
+  }
+  const candidate = Buffer.from(await derivePasswordHash(password, installer.salt, kdf), 'hex');
+  return crypto.timingSafeEqual(candidate, Buffer.from(installer.passwordHash, 'hex'));
+}
 const port = Number(process.env.PORT) || 4173;
 const host = process.env.HOST || (process.env.NODE_ENV === 'production' ? '0.0.0.0' : '127.0.0.1');
 const production = process.env.NODE_ENV === 'production';
@@ -144,7 +179,7 @@ const mime = {
   '.svg': 'image/svg+xml',
   '.webmanifest': 'application/manifest+json; charset=utf-8'
 };
-const publicFiles = new Set(['landing.html', 'landing.js', 'index.html', 'styles.css', 'app.js', 'account-settings.js', 'startup.js', 'dashboard-greeting.js', 'catalog-restore.js', 'workspace-features.js', 'manifest.webmanifest', 'sunwise-icon.svg', 'service-worker.js', 'robots.txt']);
+const publicFiles = new Set(['landing.html', 'landing.js', 'index.html', 'styles.css', 'app.js', 'sizing-core.js', 'account-settings.js', 'startup.js', 'dashboard-greeting.js', 'catalog-restore.js', 'workspace-features.js', 'manifest.webmanifest', 'sunwise-icon.svg', 'service-worker.js', 'robots.txt']);
 const dataDir = process.env.DATA_DIR ? path.resolve(process.env.DATA_DIR) : path.join(root, 'data');
 const storeFile = path.join(dataDir, 'store.json');
 const sessionDuration = 7 * 24 * 60 * 60 * 1000;
@@ -753,11 +788,10 @@ async function handleApi(req, res) {
       const email = String(body.email || '').trim().toLowerCase().slice(0, 254);
       const password = String(body.password || '');
       if (name.length < 2 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || password.length < 12 || password.length > 256) return json(res, 400, { error: 'Enter your name, a valid email, and a password of at least 12 characters.' });
-      const salt = crypto.randomBytes(16).toString('hex');
-      const passwordHash = (await scrypt(password, salt, 64)).toString('hex');
+      const credential = await createPasswordCredential(password);
       const result = await updateStore(data => {
         if (data.installers.some(x => x.email === email)) return { error: 'An account with this email already exists.' };
-        const installer = { id: crypto.randomUUID(), name, email, salt, passwordHash, businessProfile: {}, version: 1, workspace: { projects: [], catalog: [], invoices: [], customCategories: [] }, createdAt: new Date().toISOString() };
+        const installer = { id: crypto.randomUUID(), name, email, ...credential, businessProfile: {}, version: 1, workspace: { projects: [], catalog: [], invoices: [], customCategories: [] }, createdAt: new Date().toISOString() };
         const pair = tokenPair(installer.id);
         data.installers.push(installer);
         addSession(data, pair.session);
@@ -806,13 +840,11 @@ async function handleApi(req, res) {
       if (!installer?.passwordReset || installer.passwordReset.hash !== tokenHash || !Number.isFinite(installer.passwordReset.expiresAt) || installer.passwordReset.expiresAt <= Date.now()) {
         return json(res, 400, { error: 'This reset link is invalid or expired. Request a new link and try again.' });
       }
-      const salt = crypto.randomBytes(16).toString('hex');
-      const passwordHash = (await scrypt(newPassword, salt, 64)).toString('hex');
+      const credential = await createPasswordCredential(newPassword);
       const result = await updateStore(state => {
         const target = state.installers.find(item => item.id === installer.id && item.email === email);
         if (!target?.passwordReset || target.passwordReset.hash !== tokenHash || target.passwordReset.expiresAt <= Date.now()) return { invalid: true };
-        target.salt = salt;
-        target.passwordHash = passwordHash;
+        Object.assign(target, credential);
         delete target.passwordReset;
         state.sessions = state.sessions.filter(session => session.installerId !== target.id);
         return { ok: true };
@@ -830,9 +862,15 @@ async function handleApi(req, res) {
       const password = String(body.password || '');
       const data = await readStore();
       const installer = data.installers.find(x => x.email === email);
-      const candidate = await scrypt(password.slice(0, 256), installer?.salt || 'sunwise-invalid-account-salt', 64);
-      const valid = !!installer && crypto.timingSafeEqual(candidate, Buffer.from(installer.passwordHash, 'hex'));
+      const valid = await verifyPasswordCredential(password.slice(0, 256), installer);
       if (!valid) { record.count++;setBounded(loginFailures, ip, record);return json(res, 401, { error: 'Email or password is incorrect.' }); }
+      if (!installer.passwordKdf) {
+        const upgraded = await createPasswordCredential(password.slice(0, 256));
+        await updateStore(state => {
+          const target = state.installers.find(item => item.id === installer.id);
+          if (target && !target.passwordKdf && target.passwordHash === installer.passwordHash && target.salt === installer.salt) Object.assign(target, upgraded);
+        });
+      }
       loginFailures.delete(ip);
       const pair = tokenPair(installer.id);
       await updateStore(state => { addSession(state, pair.session); });
@@ -859,21 +897,17 @@ async function handleApi(req, res) {
         return json(res, 400, { error: 'Enter your current password and choose a new password between 12 and 256 characters.' });
       }
       if (currentPassword === newPassword) return json(res, 400, { error: 'Choose a new password that differs from your current password.' });
-      const currentHash = Buffer.from(installer.passwordHash || '', 'hex');
-      const candidate = await scrypt(currentPassword, installer.salt || 'sunwise-invalid-account-salt', 64);
-      if (currentHash.length !== candidate.length || !crypto.timingSafeEqual(candidate, currentHash)) {
+      if (!await verifyPasswordCredential(currentPassword, installer)) {
         return json(res, 401, { error: 'Your current password is incorrect.' });
       }
-      const salt = crypto.randomBytes(16).toString('hex');
-      const passwordHash = (await scrypt(newPassword, salt, 64)).toString('hex');
+      const credential = await createPasswordCredential(newPassword);
       const token = cookieValue(req, 'sunwise_session');
       const sessionHash = sha256(token);
       const result = await updateStore(data => {
         const target = data.installers.find(x => x.id === installer.id);
-        if (!target || target.passwordHash !== installer.passwordHash || target.salt !== installer.salt) return { conflict: true };
+        if (!target || target.passwordHash !== installer.passwordHash || target.salt !== installer.salt || JSON.stringify(target.passwordKdf || null) !== JSON.stringify(installer.passwordKdf || null)) return { conflict: true };
         if (!data.sessions.some(x => x.hash === sessionHash && x.installerId === installer.id && x.expires > Date.now())) return { unauthorized: true };
-        target.salt = salt;
-        target.passwordHash = passwordHash;
+        Object.assign(target, credential);
         delete target.passwordReset;
         data.sessions = data.sessions.filter(x => x.installerId !== installer.id || x.hash === sessionHash);
         return { ok: true };

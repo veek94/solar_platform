@@ -21,7 +21,7 @@ const root = __dirname;
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 
 test('all shipped JavaScript files parse before deployment', () => {
-  for (const file of ['server.js', 'postgres-store.js', 'migrate-to-postgres.js', 'rotate-postgres-key.js', 'store-crypto.js', 'app.js', 'account-settings.js', 'catalog-restore.js', 'workspace-features.js', 'landing.js', 'startup.js', 'dashboard-greeting.js', 'service-worker.js']) {
+  for (const file of ['server.js', 'postgres-store.js', 'migrate-to-postgres.js', 'rotate-postgres-key.js', 'store-crypto.js', 'sizing-core.js', 'app.js', 'account-settings.js', 'catalog-restore.js', 'workspace-features.js', 'landing.js', 'startup.js', 'dashboard-greeting.js', 'service-worker.js']) {
     assert.doesNotThrow(() => new vm.Script(fs.readFileSync(path.join(root, file), 'utf8'), { filename: file }), file);
   }
   const server = fs.readFileSync(path.join(root, 'server.js'), 'utf8');
@@ -235,17 +235,13 @@ test('installer sessions stay bounded and the oldest session is revoked first', 
 });
 
 test('sizing formula uses each appliance standby duration and adjustable assumptions', () => {
-  const source = fs.readFileSync(path.join(root, 'app.js'), 'utf8');
-  const defaultsText = source.match(/const DEFAULT_SIZING_PARAMS=(\{[^}]+\});/)?.[1];
-  const calculation = source.split('\n').find(line => line.startsWith('calculateDesign=function(appliances,psh,params=DEFAULT_SIZING_PARAMS)'));
-  assert.ok(defaultsText && calculation, 'find the active sizing defaults and formula');
-  const defaults = new Function(`return (${defaultsText})`)();
-  const calculate = new Function('DEFAULT_SIZING_PARAMS', `let calculateDesign; ${calculation}; return calculateDesign;`)(defaults);
+  const { calculateDesign: calculate, DEFAULT_SIZING_PARAMS: defaults, SIZING_VERSION } = require('./sizing-core');
   const appliances = [
     { name: 'Pump', qty: 2, watts: 100, hours: 2, backupHours: 3 },
     { name: 'Fan', qty: 1, watts: 50, hours: 6, backupHours: 5 }
   ];
   const standard = calculate(appliances, 4.5);
+  assert.equal(standard.sizingVersion, SIZING_VERSION, 'each result identifies the formula version');
   assert.equal(standard.raw.energy, 700);
   assert.equal(standard.raw.backupEnergy, 850, 'standby energy must use each appliance’s own backup hours');
   assert.equal(standard.raw.peak, 250);
@@ -257,6 +253,25 @@ test('sizing formula uses each appliance standby duration and adjustable assumpt
     inverterStep: 0.25, batteryStep: 0.1, pvStep: 0.1
   });
   assert.deepEqual([adjusted.inverter, adjusted.battery, adjusted.pv], [0.5, 1.7, 0.4]);
+});
+
+test('shared sizing module rejects invalid inputs and aggregate surveys use the same formula', () => {
+  const sizing = require('./sizing-core');
+  assert.throws(() => sizing.calculateDesign([], 4.5), /appliance/i);
+  assert.throws(() => sizing.calculateDesign([{ qty: 1, watts: -5, hours: 2 }], 4.5), /non-negative/i);
+  assert.throws(() => sizing.calculateAggregateLoadDesign({ dailyEnergyKwh: 50, peakLoadKw: 1, backupHours: 8 }, 4.5), /valid/i);
+  const load = { dailyEnergyKwh: 4.1, peakLoadKw: 0.5, backupHours: 8 };
+  const result = sizing.calculateAggregateLoadDesign(load, 4.5);
+  assert.equal(result.sizingVersion, sizing.SIZING_VERSION);
+  assert.equal(result.raw.energy, 4100);
+  assert.equal(result.raw.peak, 500);
+  const browserContext = {};
+  vm.runInNewContext(fs.readFileSync(path.join(root, 'sizing-core.js'), 'utf8'), browserContext);
+  assert.deepEqual(
+    JSON.parse(JSON.stringify(browserContext.SunwiseSizing.calculateDesign([{ qty: 1, watts: 100, hours: 4, backupHours: 3 }], 4.5))),
+    JSON.parse(JSON.stringify(sizing.calculateDesign([{ qty: 1, watts: 100, hours: 4, backupHours: 3 }], 4.5))),
+    'browser and server use the same deterministic module'
+  );
 });
 
 test('equipment catalog keeps installation add-ons inside the main equipment flow', () => {
@@ -614,7 +629,7 @@ test('dashboard greeting uses the installer name and local time', () => {
   assert.equal((appSource.match(/localStorage\.setItem\(STORE_KEY/g) || []).length, 1, 'only device-only mode stores workspace data locally');
   assert.match(appSource, /window\.addEventListener\('beforeunload'/, 'warn before leaving with unsynced account edits');
   assert.match(appSource, /profile-copy strong'\)\.textContent='This device'/, 'device-only mode must not display a sample installer identity');
-  assert.match(shell, /dashboard-greeting\.js"><\/script>\s*<script src="\/app\.js/);
+  assert.match(shell, /dashboard-greeting\.js"><\/script>\s*<script src="\/sizing-core\.js[^"]*"><\/script>\s*<script src="\/app\.js/);
   assert.match(shell, /<a class="brand" href="\/workspace"/);
   assert.match(shell, /<button type="button" class="text-button" data-action="start-guide">Take the quick guide/);
   assert.doesNotMatch(shell, /data-action="learn"|Tunde Adeyemi|class="icon-button notification"/);
@@ -1007,6 +1022,8 @@ test('installer password changes verify the current password and revoke other se
     method: 'POST', body: { name: 'Password Test', email: 'password@example.test', password: originalPassword }
   });
   assert.equal(result.response.status, 201);
+  const storedCredential = JSON.parse(fs.readFileSync(path.join(server.temporaryRoot, 'data', 'store.json'), 'utf8')).installers[0];
+  assert.deepEqual(storedCredential.passwordKdf, { algorithm: 'scrypt', cost: 32768, blockSize: 8, parallelization: 1, keyLength: 64 });
   const currentCookie = result.response.headers.get('set-cookie').split(';')[0];
   result = await api(server, '/api/login', {
     method: 'POST', body: { email: 'password@example.test', password: originalPassword }
@@ -1042,6 +1059,28 @@ test('installer password changes verify the current password and revoke other se
   assert.equal(result.response.status, 429, 'rate-limit repeated password change attempts');
   assert.equal((await api(server, '/api/login', { method: 'POST', body: { email: 'password@example.test', password: originalPassword } })).response.status, 401);
   assert.equal((await api(server, '/api/login', { method: 'POST', body: { email: 'password@example.test', password: 'New-password-456' } })).response.status, 200);
+});
+
+test('legacy password credentials upgrade after a successful sign-in', async t => {
+  const server = await startServer();
+  t.after(() => stopServer(server));
+  const password = 'Legacy-password-123';
+  const registered = await api(server, '/api/register', {
+    method: 'POST', body: { name: 'Legacy Installer', email: 'legacy-password@example.test', password }
+  });
+  assert.equal(registered.response.status, 201);
+  const storePath = path.join(server.temporaryRoot, 'data', 'store.json');
+  const state = JSON.parse(fs.readFileSync(storePath, 'utf8'));
+  const installer = state.installers[0];
+  installer.passwordHash = (await promisify(crypto.scrypt)(password, installer.salt, 64)).toString('hex');
+  delete installer.passwordKdf;
+  fs.writeFileSync(storePath, JSON.stringify(state));
+
+  const login = await api(server, '/api/login', { method: 'POST', body: { email: installer.email, password } });
+  assert.equal(login.response.status, 200);
+  const upgraded = JSON.parse(fs.readFileSync(storePath, 'utf8')).installers[0];
+  assert.deepEqual(upgraded.passwordKdf, { algorithm: 'scrypt', cost: 32768, blockSize: 8, parallelization: 1, keyLength: 64 });
+  assert.notEqual(upgraded.passwordHash, installer.passwordHash);
 });
 
 test('password change control is present only in the account workspace and uses current-password checks', () => {
