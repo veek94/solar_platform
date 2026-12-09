@@ -431,3 +431,13 @@ a.text-button{text-decoration:none;display:inline-block}
   .modal-foot:has(>[form="new-project-form"])>button[data-action="close-modal"]{flex-basis:30%}
   .modal-foot:has(>[form="new-project-form"])>button[form="new-project-form"]{flex-basis:70%;font-size:11px}
 }
+.equipment-technical-specs{grid-column:1/-1;border:1px solid var(--line,#e2e9e1);border-radius:14px;padding:14px;background:#f9fbf8}
+.equipment-technical-specs summary{display:flex;align-items:center;justify-content:space-between;gap:12px;cursor:pointer;font-weight:700;color:var(--ink,#17382f);list-style:none}
+.equipment-technical-specs summary::-webkit-details-marker{display:none}
+.equipment-technical-specs summary::after{content:'＋';color:var(--green,#356d4b);font-size:18px}
+.equipment-technical-specs[open] summary::after{content:'−'}
+.equipment-technical-specs summary small{font-size:11px;font-weight:500;color:var(--muted,#75847a);text-align:right}
+.equipment-technical-grid{margin-top:14px}
+.equipment-technical-specs .auth-hint,.equipment-technical-status{margin:12px 0 0;font-size:12px;line-height:1.5;color:var(--muted,#75847a)}
+.equipment-sizing-status{margin:12px 0 0;font-size:11px;font-weight:650;color:#94671b}
+.equipment-sizing-status.is-ready{color:#37784a}

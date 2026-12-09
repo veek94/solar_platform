@@ -21,7 +21,7 @@ const root = __dirname;
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 
 test('all shipped JavaScript files parse before deployment', () => {
-  for (const file of ['server.js', 'postgres-store.js', 'migrate-to-postgres.js', 'rotate-postgres-key.js', 'store-crypto.js', 'sizing-core.js', 'app.js', 'account-settings.js', 'catalog-restore.js', 'workspace-features.js', 'landing.js', 'startup.js', 'dashboard-greeting.js', 'service-worker.js']) {
+  for (const file of ['server.js', 'postgres-store.js', 'migrate-to-postgres.js', 'rotate-postgres-key.js', 'store-crypto.js', 'sizing-core.js', 'catalog-specs.js', 'app.js', 'account-settings.js', 'catalog-restore.js', 'workspace-features.js', 'landing.js', 'startup.js', 'dashboard-greeting.js', 'service-worker.js']) {
     assert.doesNotThrow(() => new vm.Script(fs.readFileSync(path.join(root, file), 'utf8'), { filename: file }), file);
   }
   const server = fs.readFileSync(path.join(root, 'server.js'), 'utf8');
@@ -272,6 +272,39 @@ test('shared sizing module rejects invalid inputs and aggregate surveys use the 
     JSON.parse(JSON.stringify(sizing.calculateDesign([{ qty: 1, watts: 100, hours: 4, backupHours: 3 }], 4.5))),
     'browser and server use the same deterministic module'
   );
+});
+
+test('catalog nameplate specifications validate by equipment category without trusting free text', () => {
+  const specs = require('./catalog-specs');
+  assert.deepEqual(specs.fieldsFor('Solar panel').map(field => field.key), ['vocV', 'vmpV', 'iscA', 'tcVocPctPerC', 'tcVmpPctPerC']);
+  const completePanel = specs.normalize('Solar panel', { vocV: 50, vmpV: 42, iscA: 14, tcVocPctPerC: -0.0025, tcVmpPctPerC: -0.003 });
+  assert.equal(completePanel.ready, true);
+  assert.equal(completePanel.specs.vocV, 50);
+  assert.equal(specs.normalize('Solar panel', { vocV: 40, vmpV: 45, iscA: 14, tcVocPctPerC: 0, tcVmpPctPerC: -0.003 }).ready, false);
+  assert.ok(specs.normalize('Solar panel', { vocV: 40, vmpV: 45, iscA: 14, tcVocPctPerC: 0, tcVmpPctPerC: -0.003 }).invalid.includes('vmpV'));
+  const cable = specs.normalize('Cable', { csaMm2: 10, ampacityA: 40 });
+  assert.equal(cable.ready, true);
+  assert.equal(specs.normalize('Cable', { csaMm2: 10 }).ready, false);
+  assert.ok(specs.normalize('Inverter', { ratedVa: 5000, surgeVa: 4000, systemV: 48, vdcMax: 500, mpptMin: 100, mpptMax: 450, nMppt: 2, maxIscPerMpptA: 18, maxPvInputW: 6000 }).invalid.includes('surgeVa'));
+  assert.equal(specs.normalize('Mounting hardware', {}).ready, false, 'non-electrical categories do not become sizing-ready');
+});
+
+test('structured equipment nameplate specifications persist in the installer inventory', async t => {
+  const server = await startServer();
+  t.after(() => stopServer(server));
+  const registered = await api(server, '/api/register', {
+    method: 'POST', body: { name: 'Catalog Specs Installer', email: 'catalog-specs@example.test', password: 'Catalog-specs-12345' }
+  });
+  assert.equal(registered.response.status, 201);
+  const cookie = registered.response.headers.get('set-cookie').split(';')[0];
+  let response = await api(server, '/api/workspace', { cookie });
+  assert.equal(response.response.status, 200);
+  const workspace = response.data.workspace;
+  workspace.catalog.push({ id: 'panel-spec-1', category: 'Solar panel', brand: 'Example', name: 'Panel 550', capacity: 550, unit: 'W', technicalSpecs: { vocV: 50, vmpV: 42, iscA: 14, tcVocPctPerC: -0.0025, tcVmpPctPerC: -0.003 } });
+  response = await api(server, '/api/workspace', { method: 'PUT', cookie, body: { baseVersion: response.data.version, workspace } });
+  assert.equal(response.response.status, 200);
+  response = await api(server, '/api/workspace', { cookie });
+  assert.deepEqual(response.data.workspace.catalog[0].technicalSpecs, workspace.catalog[0].technicalSpecs);
 });
 
 test('equipment catalog keeps installation add-ons inside the main equipment flow', () => {
@@ -629,7 +662,7 @@ test('dashboard greeting uses the installer name and local time', () => {
   assert.equal((appSource.match(/localStorage\.setItem\(STORE_KEY/g) || []).length, 1, 'only device-only mode stores workspace data locally');
   assert.match(appSource, /window\.addEventListener\('beforeunload'/, 'warn before leaving with unsynced account edits');
   assert.match(appSource, /profile-copy strong'\)\.textContent='This device'/, 'device-only mode must not display a sample installer identity');
-  assert.match(shell, /dashboard-greeting\.js"><\/script>\s*<script src="\/sizing-core\.js[^"]*"><\/script>\s*<script src="\/app\.js/);
+  assert.match(shell, /dashboard-greeting\.js"><\/script>\s*<script src="\/sizing-core\.js[^"]*"><\/script>\s*<script src="\/catalog-specs\.js[^"]*"><\/script>\s*<script src="\/app\.js/);
   assert.match(shell, /<a class="brand" href="\/workspace"/);
   assert.match(shell, /<button type="button" class="text-button" data-action="start-guide">Take the quick guide/);
   assert.doesNotMatch(shell, /data-action="learn"|Tunde Adeyemi|class="icon-button notification"/);
@@ -1146,7 +1179,7 @@ test('account settings have a clear responsive verification layout and expose th
   const server = fs.readFileSync(path.join(root, 'server.js'), 'utf8');
   const styles = fs.readFileSync(path.join(root, 'styles.css'), 'utf8');
   assert.match(shell, /account-settings\.js\?v=\d+/);
-  assert.match(shell, /app\.js\?v=104/);
+  assert.match(shell, /app\.js\?v=106/);
   assert.match(account, /class="settings-section"/);
   assert.match(account, /Email codes are unavailable until an email API or SMTP provider is configured/);
   assert.match(account, /SMS codes are unavailable until Messaging\.ng or Twilio is configured/);
@@ -1685,7 +1718,7 @@ test('installer, customer, invoice, security, and production smoke flows', async
   const unsupportedStaticMethod = await fetch(`${dev.base}/styles.css`, { method: 'POST' });
   assert.equal(unsupportedStaticMethod.status, 405);
   assert.match(unsupportedStaticMethod.headers.get('allow'), /GET, HEAD/);
-  for (const path of ['/workspace', '/index.html', '/landing.html', '/landing.js', '/styles.css', '/app.js', '/startup.js', '/dashboard-greeting.js', '/catalog-restore.js', '/manifest.webmanifest', '/sunwise-icon.svg', '/service-worker.js', '/robots.txt']) {
+  for (const path of ['/workspace', '/index.html', '/landing.html', '/landing.js', '/styles.css', '/app.js', '/sizing-core.js', '/catalog-specs.js', '/startup.js', '/dashboard-greeting.js', '/catalog-restore.js', '/manifest.webmanifest', '/sunwise-icon.svg', '/service-worker.js', '/robots.txt']) {
     assert.equal((await fetch(`${dev.base}${path}`)).status, 200, `Linked app resource ${path} must resolve`);
   }
   const health = await fetch(`${dev.base}/healthz`);
