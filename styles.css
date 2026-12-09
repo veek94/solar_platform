@@ -441,3 +441,4 @@ a.text-button{text-decoration:none;display:inline-block}
 .equipment-technical-specs .auth-hint,.equipment-technical-status{margin:12px 0 0;font-size:12px;line-height:1.5;color:var(--muted,#75847a)}
 .equipment-sizing-status{margin:12px 0 0;font-size:11px;font-weight:650;color:#94671b}
 .equipment-sizing-status.is-ready{color:#37784a}
+.quote-sizing-review ul{margin:10px 0 0;padding-left:20px}.quote-sizing-review li{margin:6px 0;line-height:1.5}.quote-sizing-review p{margin:12px 0 0;line-height:1.5}

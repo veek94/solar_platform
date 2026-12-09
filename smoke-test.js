@@ -21,7 +21,7 @@ const root = __dirname;
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 
 test('all shipped JavaScript files parse before deployment', () => {
-  for (const file of ['server.js', 'postgres-store.js', 'migrate-to-postgres.js', 'rotate-postgres-key.js', 'store-crypto.js', 'sizing-core.js', 'catalog-specs.js', 'app.js', 'account-settings.js', 'catalog-restore.js', 'workspace-features.js', 'landing.js', 'startup.js', 'dashboard-greeting.js', 'service-worker.js']) {
+  for (const file of ['server.js', 'postgres-store.js', 'migrate-to-postgres.js', 'rotate-postgres-key.js', 'store-crypto.js', 'sizing-core.js', 'catalog-specs.js', 'quote-review.js', 'app.js', 'account-settings.js', 'catalog-restore.js', 'workspace-features.js', 'landing.js', 'startup.js', 'dashboard-greeting.js', 'service-worker.js']) {
     assert.doesNotThrow(() => new vm.Script(fs.readFileSync(path.join(root, file), 'utf8'), { filename: file }), file);
   }
   const server = fs.readFileSync(path.join(root, 'server.js'), 'utf8');
@@ -287,6 +287,41 @@ test('catalog nameplate specifications validate by equipment category without tr
   assert.equal(specs.normalize('Cable', { csaMm2: 10 }).ready, false);
   assert.ok(specs.normalize('Inverter', { ratedVa: 5000, surgeVa: 4000, systemV: 48, vdcMax: 500, mpptMin: 100, mpptMax: 450, nMppt: 2, maxIscPerMpptA: 18, maxPvInputW: 6000 }).invalid.includes('surgeVa'));
   assert.equal(specs.normalize('Mounting hardware', {}).ready, false, 'non-electrical categories do not become sizing-ready');
+});
+
+test('quote electrical review compares panel and inverter nameplate limits and flags missing design inputs', () => {
+  const { reviewQuote, recommendPanelQuantity } = require('./quote-review');
+  const catalog = [
+    { id: 'inv', category: 'Inverter', name: 'Hybrid', capacity: 5, unit: 'kVA', technicalSpecs: { ratedVa: 5000, surgeVa: 10000, systemV: 48, vdcMax: 150, mpptMin: 60, mpptMax: 120, nMppt: 2, maxIscPerMpptA: 20, maxPvInputW: 2000 } },
+    { id: 'bat', category: 'Battery', name: 'Lithium', capacity: 5, unit: 'kWh', technicalSpecs: { chemistry: 'lifepo4', moduleV: 48, moduleAh: 100, maxDischargeA: 100 } },
+    { id: 'panel', category: 'Solar panel', name: '550 W module', capacity: 550, unit: 'W', technicalSpecs: { vocV: 50, vmpV: 42, iscA: 14, tcVocPctPerC: -0.0025, tcVmpPctPerC: -0.003 } },
+    { id: 'dc-cable', category: 'Cable', name: 'DC cable', technicalSpecs: { csaMm2: 6 } }
+  ];
+  const lines = [{ catalogId: 'inv', qty: 1 }, { catalogId: 'bat', qty: 2 }, { catalogId: 'panel', qty: 4 }, { catalogId: 'dc-cable', qty: 1 }];
+  const report = reviewQuote(catalog, lines, { inverter: 5 });
+  assert.equal(report.status, 'review-required');
+  assert.ok(report.warnings.some(message => message.includes('2200 W') && message.includes('maximum PV input')));
+  assert.ok(report.warnings.some(message => message.includes('panels per string') && message.includes('Cold-weather Voc correction')));
+  assert.ok(report.warnings.some(message => message.includes('series/parallel arrangement')));
+  assert.ok(report.warnings.some(message => message.includes('Cable · DC cable') && message.includes('complete nameplate data')));
+  assert.ok(report.warnings.some(message => message.includes('does not calculate current, voltage drop')));
+
+  const plan = recommendPanelQuantity(catalog[2], { ...catalog[0], technicalSpecs: { ...catalog[0].technicalSpecs, maxPvInputW: 3000 } }, 1.65);
+  assert.deepEqual(plan, { quantity: 4, requiredQuantity: 3, strings: 2, modulesPerString: 2, minSeries: 2, maxSeries: 2 }, 'round a 3-module requirement to two complete strings within the inverter input limit');
+  assert.equal(recommendPanelQuantity(catalog[2], catalog[0], 1.65), null, 'do not upsize past the inverter maximum PV input');
+
+  const incompatible = reviewQuote([
+    { id: 'inv', category: 'Inverter', name: 'Hybrid', technicalSpecs: { ratedVa: 5000, surgeVa: 10000, systemV: 48, vdcMax: 45, mpptMin: 60, mpptMax: 120, nMppt: 2, maxIscPerMpptA: 20, maxPvInputW: 5000 } },
+    { id: 'panel', category: 'Solar panel', name: 'Module', capacity: 550, technicalSpecs: { vocV: 50, vmpV: 42, iscA: 14, tcVocPctPerC: -0.0025, tcVmpPctPerC: -0.003 } }
+  ], [{ catalogId: 'inv', qty: 1 }, { catalogId: 'panel', qty: 2 }], { inverter: 5 });
+  assert.ok(incompatible.warnings.some(message => message.includes('one panel’s recorded Voc (50 V) exceeds')));
+  assert.ok(incompatible.warnings.some(message => message.includes('does not produce a series count')));
+
+  const app = fs.readFileSync(path.join(root, 'app.js'), 'utf8');
+  assert.match(app, /window\.SunwiseQuoteReview\.reviewQuote\(db\.catalog,project\.items,project\.design\)/, 'save an engineering-review snapshot when new quotes are created and edited');
+  assert.match(app, /recommendPanelQuantity\(panel,inverter,design\.pv\)/, 'adjust the suggested panel count only when recorded specs and inverter limits permit it');
+  assert.match(app, /Electrical design review · required before installation/);
+  assert.match(app, /if\(portalMode\|\|!project/ , 'do not expose installer-only technical review notes to customers');
 });
 
 test('structured equipment nameplate specifications persist in the installer inventory', async t => {
@@ -662,7 +697,7 @@ test('dashboard greeting uses the installer name and local time', () => {
   assert.equal((appSource.match(/localStorage\.setItem\(STORE_KEY/g) || []).length, 1, 'only device-only mode stores workspace data locally');
   assert.match(appSource, /window\.addEventListener\('beforeunload'/, 'warn before leaving with unsynced account edits');
   assert.match(appSource, /profile-copy strong'\)\.textContent='This device'/, 'device-only mode must not display a sample installer identity');
-  assert.match(shell, /dashboard-greeting\.js"><\/script>\s*<script src="\/sizing-core\.js[^"]*"><\/script>\s*<script src="\/catalog-specs\.js[^"]*"><\/script>\s*<script src="\/app\.js/);
+  assert.match(shell, /dashboard-greeting\.js"><\/script>\s*<script src="\/sizing-core\.js[^"]*"><\/script>\s*<script src="\/catalog-specs\.js[^"]*"><\/script>\s*<script src="\/quote-review\.js[^"]*"><\/script>\s*<script src="\/app\.js/);
   assert.match(shell, /<a class="brand" href="\/workspace"/);
   assert.match(shell, /<button type="button" class="text-button" data-action="start-guide">Take the quick guide/);
   assert.doesNotMatch(shell, /data-action="learn"|Tunde Adeyemi|class="icon-button notification"/);
@@ -704,7 +739,7 @@ test('device workspace restoration tolerates incomplete cached data', () => {
 
 test('installer quote defaults prefer adequate core equipment and choose configured AC/DC size bands', () => {
   const source = fs.readFileSync(path.join(root, 'app.js'), 'utf8');
-  const assignment = source.split('\n').filter(line => line.startsWith('quoteItems=function(design)')).at(-2);
+  const assignment = source.split('\n').filter(line => line.startsWith('quoteItems=function(design)')).at(-3);
   const lineBuilder = source.split('\n').find(line => line.startsWith('function quoteLineFromCatalog('));
   assert.ok(assignment && lineBuilder, 'find the default quote builder and catalog line mapper');
   assert.match(source, /data-action="manage-quote-defaults"/, 'make quote defaults reachable from the inventory toolbar');
@@ -1179,7 +1214,7 @@ test('account settings have a clear responsive verification layout and expose th
   const server = fs.readFileSync(path.join(root, 'server.js'), 'utf8');
   const styles = fs.readFileSync(path.join(root, 'styles.css'), 'utf8');
   assert.match(shell, /account-settings\.js\?v=\d+/);
-  assert.match(shell, /app\.js\?v=106/);
+  assert.match(shell, /app\.js\?v=107/);
   assert.match(account, /class="settings-section"/);
   assert.match(account, /Email codes are unavailable until an email API or SMTP provider is configured/);
   assert.match(account, /SMS codes are unavailable until Messaging\.ng or Twilio is configured/);
@@ -1718,7 +1753,7 @@ test('installer, customer, invoice, security, and production smoke flows', async
   const unsupportedStaticMethod = await fetch(`${dev.base}/styles.css`, { method: 'POST' });
   assert.equal(unsupportedStaticMethod.status, 405);
   assert.match(unsupportedStaticMethod.headers.get('allow'), /GET, HEAD/);
-  for (const path of ['/workspace', '/index.html', '/landing.html', '/landing.js', '/styles.css', '/app.js', '/sizing-core.js', '/catalog-specs.js', '/startup.js', '/dashboard-greeting.js', '/catalog-restore.js', '/manifest.webmanifest', '/sunwise-icon.svg', '/service-worker.js', '/robots.txt']) {
+  for (const path of ['/workspace', '/index.html', '/landing.html', '/landing.js', '/styles.css', '/app.js', '/sizing-core.js', '/catalog-specs.js', '/quote-review.js', '/startup.js', '/dashboard-greeting.js', '/catalog-restore.js', '/manifest.webmanifest', '/sunwise-icon.svg', '/service-worker.js', '/robots.txt']) {
     assert.equal((await fetch(`${dev.base}${path}`)).status, 200, `Linked app resource ${path} must resolve`);
   }
   const health = await fetch(`${dev.base}/healthz`);
