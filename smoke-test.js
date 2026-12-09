@@ -1113,7 +1113,7 @@ test('Messaging.ng delivers phone verification codes through the approved transa
     for await (const chunk of req) body += chunk;
     smsRequest = { url: req.url, headers: req.headers, body: JSON.parse(body) };
     res.writeHead(smsStatus, { 'Content-Type': 'application/json' });
-    res.end(JSON.stringify(smsStatus === 200 ? { accepted: smsAccepted ? [{ recipient: '2348012345678' }] : [], failures: [] } : smsResponse || { error: smsError }));
+    res.end(JSON.stringify(smsResponse || (smsStatus === 200 ? { accepted: smsAccepted ? [{ recipient: '2348012345678' }] : [], failures: [] } : { error: smsError })));
   });
   provider.listen(0, '127.0.0.1');
   await once(provider, 'listening');
@@ -1132,6 +1132,9 @@ test('Messaging.ng delivers phone verification codes through the approved transa
   let result = await api(server, '/api/account/verification', { cookie });
   assert.equal(result.data.phoneConfigured, true);
   assert.equal(result.data.phoneProvider, 'messaging.ng');
+  // Some live Messaging.ng responses contain a reference/status but omit an
+  // accepted array; a clean HTTP 2xx must keep the delivered OTP verifiable.
+  smsResponse = { status: 'accepted', reference: 'MSG-TEST-123' };
   result = await api(server, '/api/account/verification/phone/request', { method: 'POST', cookie, body: { phone: '+2348012345678' } });
   assert.equal(result.response.status, 200, JSON.stringify({ data: result.data, logs: server.output() }));
   assert.equal(smsRequest.url, '/api/v1/messages/send');
@@ -1144,6 +1147,7 @@ test('Messaging.ng delivers phone verification codes through the approved transa
   const code = smsRequest.body.body.match(/code is (\d{6})/)?.[1];
   assert.ok(code, 'send a six-digit code in the SMS body');
   assert.doesNotMatch(JSON.stringify(result.data), new RegExp(code), 'do not return the verification code to the browser');
+  smsResponse = null;
   smsStatus = 422;
   smsResponse = { errors: [{ field: 'route', message: `Invalid route for +2348012345678; OTP ${code}` }] };
   result = await api(server, '/api/account/verification/phone/request', { method: 'POST', cookie, body: { phone: '+2348012345678' } });

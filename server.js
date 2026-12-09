@@ -303,8 +303,13 @@ async function sendPhoneVerificationCode(phone, code) {
     const result = await response.json().catch(() => null);
     const failures = result?.failures || result?.failed || result?.data?.failures || [];
     const accepted = result?.accepted || result?.data?.accepted || result?.messages || result?.data?.messages;
-    const acceptedByProvider = result?.success === true || (Array.isArray(accepted) && accepted.length > 0);
-    if (!response.ok || result?.success === false || result?.error || (Array.isArray(failures) && failures.length) || !acceptedByProvider) {
+    // Messaging.ng documents accepted messages and failures, but deployments may
+    // return a reference/status object instead of one of the accepted-list keys.
+    // Trust a clean 2xx response unless the provider explicitly reports failure;
+    // otherwise a delivered OTP can be discarded and become impossible to verify.
+    const explicitFailure = result?.success === false || !!result?.error || (Array.isArray(failures) && failures.length > 0);
+    const acceptedByProvider = result?.success === true || (Array.isArray(accepted) && accepted.length > 0) || (response.ok && !explicitFailure);
+    if (!response.ok || explicitFailure || !acceptedByProvider) {
       throw new Error(messagingNgRejectionMessage(response.status, result, phone, code));
     }
     return;
