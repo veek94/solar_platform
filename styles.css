@@ -247,8 +247,10 @@ a.text-button{text-decoration:none;display:inline-block}
 .quote-installer-contact .verified-business{color:#347449;font-weight:700}
 .quote-powered{margin:12px 0 2px;color:#8a958d;font-size:10px;text-align:right;letter-spacing:.02em}
 .contact-code-entry{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:8px;align-items:center;margin-top:6px}
+.contact-code-entry[hidden]{display:none!important}
 .contact-code-entry input{min-width:0}
 .contact-code-send{justify-content:center;font-size:11px;padding:8px 10px}
+.contact-code-send[hidden]{display:none!important}
 .account-verification-note{margin:12px 0;padding:11px 12px;border:1px solid #e4ebe1;border-radius:10px;background:#f7faf5}
 .account-verification-note p{margin:5px 0 0;color:#66766a;font-size:12px;line-height:1.5}
 
