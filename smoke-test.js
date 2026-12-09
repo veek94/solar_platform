@@ -1047,10 +1047,11 @@ test('installer password changes verify the current password and revoke other se
 test('password change control is present only in the account workspace and uses current-password checks', () => {
   const html = fs.readFileSync(path.join(root, 'index.html'), 'utf8');
   const app = fs.readFileSync(path.join(root, 'app.js'), 'utf8');
+  const account = fs.readFileSync(path.join(root, 'account-settings.js'), 'utf8');
   assert.match(html, /class="top-avatar" type="button" data-action="toggle-account-menu"[^>]*aria-haspopup="menu"/);
   assert.match(html, /id="account-menu" role="menu"/);
   assert.match(html, /class="account-menu-item account-settings-button" type="button" role="menuitem" data-action="account-settings" hidden/);
-  assert.match(app, /fetch\('\/api\/account\/profile'/);
+  assert.match(account, /fetch\('\/api\/account\/profile'/);
   assert.match(html, /class="account-menu-item account-password-button" type="button" role="menuitem" data-action="change-password" hidden/);
   assert.match(app, /document\.querySelector\('\.account-password-button'\)\.hidden=false/);
   assert.match(app, /document\.querySelector\('\.account-password-button'\)\.hidden=true/);
@@ -1102,12 +1103,21 @@ test('installer profile settings persist business contact details without changi
 test('account settings have a clear responsive verification layout and expose the loaded helper script', () => {
   const shell = fs.readFileSync(path.join(root, 'index.html'), 'utf8');
   const account = fs.readFileSync(path.join(root, 'account-settings.js'), 'utf8');
+  const app = fs.readFileSync(path.join(root, 'app.js'), 'utf8');
   const styles = fs.readFileSync(path.join(root, 'styles.css'), 'utf8');
   assert.match(shell, /account-settings\.js\?v=\d+/);
+  assert.match(shell, /app\.js\?v=104/);
   assert.match(account, /class="settings-section"/);
   assert.match(account, /Email codes are unavailable until SMTP is configured/);
   assert.match(account, /SMS codes are unavailable until Messaging\.ng or Twilio is configured/);
   assert.match(account, /A one-time SMS code will be sent via/);
+  assert.match(account, /fetch\('\/api\/me'.*cache: 'no-store'/, 'reload the persisted installer profile when settings open');
+  assert.match(account, /window\.saveInstallerProfileDraft = function/);
+  assert.match(account, /Changes save automatically as you edit/);
+  assert.match(account, /Saved automatically\./);
+  assert.match(account, /setTimeout\(\(\) => window\.saveInstallerProfileDraft\(form\)/, 'autosave profile fields after typing pauses');
+  assert.match(app, /await window\.saveInstallerProfileDraft\(form\);const response=await fetch\('\/api\/account\/verification/,
+    'save the current profile before requesting or confirming contact verification');
   assert.match(styles, /\.account-profile-grid\{align-items:start;gap:15px\}/);
 });
 
