@@ -33,11 +33,11 @@ window.openAccountSettings = async function openAccountSettings() {
     !String(profile.address || '').trim() && 'business address'
   ].filter(Boolean);
   const verificationItems = [
-    ['Sign-in email', contacts.emailVerified, contacts.emailConfigured ? 'Code sent to your inbox' : 'Email delivery is not configured'],
-    ['Business phone', contacts.phoneVerified, contacts.phoneConfigured ? 'SMS code verification' : 'SMS delivery is not configured'],
-    ['Business profile', contacts.profileComplete, missingProfileFields.length ? `Add ${missingProfileFields.join(', ')}` : 'Required profile details are complete']
+    ['Sign-in email', contacts.emailVerified, contacts.emailConfigured ? 'Code sent to your inbox' : 'Email delivery is not configured', verifiedBadge(contacts.emailVerified)],
+    ['Business phone', contacts.phoneVerified, contacts.phoneConfigured ? 'SMS code verification' : 'SMS delivery is not configured', verifiedBadge(contacts.phoneVerified)],
+    ['Business details', contacts.profileComplete, missingProfileFields.length ? `Add ${missingProfileFields.join(', ')}` : 'Required profile details are complete', profileBadge(contacts.profileComplete)]
   ];
-  const verificationSummary = `<div class="verification-summary" aria-label="Verification status">${verificationItems.map(([label, done, detail]) => `<div class="verification-summary-item"><div><span>${esc(label)}</span>${verifiedBadge(done)}</div><small>${esc(detail)}</small></div>`).join('')}</div>`;
+  const verificationSummary = `<div class="verification-summary" aria-label="Verification status">${verificationItems.map(([label, done, detail, badge]) => `<div class="verification-summary-item"><div><span>${esc(label)}</span>${badge}</div><small>${esc(detail)}</small></div>`).join('')}</div>`;
   const kycPanel = kycLoadFailed
     ? '<div class="kyc-empty" role="status">We could not load identity verification. Close and reopen this page to try again.</div>'
     : kyc
@@ -56,14 +56,14 @@ window.openAccountSettings = async function openAccountSettings() {
         <div class="settings-section-heading"><div><h3>Personal account</h3><p>Your name and sign-in email.</p></div></div>
         <div class="form-grid account-profile-grid">
           <label class="form-field"><span>Installer name</span><input name="name" required minlength="2" maxlength="100" autocomplete="name" value="${esc(activeInstaller.name || '')}"></label>
-          <div class="form-field contact-field"><label for="profile-account-email">Account email</label><input id="profile-account-email" type="email" name="email" required maxlength="254" autocomplete="email" value="${esc(activeInstaller.email || '')}"${contacts.emailVerified ? ' readonly aria-describedby="profile-email-note"' : ''}><div class="contact-action-row"><button type="button" class="button-secondary" data-action="edit-verified-contact" data-kind="email"${contacts.emailVerified ? '' : ' hidden'}>Change email</button><button type="button" class="button-secondary contact-code-send" data-action="send-contact-code" data-kind="email"${contacts.emailVerified ? ' hidden' : ''}${contacts.emailConfigured ? '' : ' disabled'}>Send verification code</button></div><small id="profile-email-note" class="auth-hint" data-email-status>${emailMessage}</small><div class="contact-code-entry" data-contact-code="email" hidden><input inputmode="numeric" autocomplete="one-time-code" maxlength="6" pattern="[0-9]{6}" placeholder="6-digit code" aria-label="Email verification code"><button type="button" class="button-primary" data-action="confirm-contact-code" data-kind="email">Confirm email</button></div></div>
+          <div class="form-field contact-field"><label for="profile-account-email">Account email</label><input id="profile-account-email" type="email" name="email" required maxlength="254" autocomplete="email" value="${esc(activeInstaller.email || '')}"${contacts.emailVerified ? ' disabled aria-describedby="profile-email-note"' : ''}><div class="contact-action-row"><button type="button" class="button-secondary" data-action="edit-verified-contact" data-kind="email"${contacts.emailVerified ? '' : ' hidden'}>Change email</button><button type="button" class="button-secondary contact-code-send" data-action="send-contact-code" data-kind="email"${contacts.emailVerified ? ' hidden' : ''}${contacts.emailConfigured ? '' : ' disabled'}>Send verification code</button></div><small id="profile-email-note" class="auth-hint" data-email-status>${emailMessage}</small><div class="contact-code-entry" data-contact-code="email" hidden><input inputmode="numeric" autocomplete="one-time-code" maxlength="6" pattern="[0-9]{6}" placeholder="6-digit code" aria-label="Email verification code"><button type="button" class="button-primary" data-action="confirm-contact-code" data-kind="email">Confirm email</button></div></div>
         </div>
       </section>
       <section class="settings-section">
         <div class="settings-section-heading"><div><h3>Business profile</h3><p>These details appear on customer quotations and invoices.</p><small class="auth-hint" data-profile-save-status aria-live="polite">Changes save automatically as you edit.</small></div></div>
         <div class="form-grid account-profile-grid">
           <label class="form-field full"><span>Business name</span><input name="businessName" maxlength="120" autocomplete="organization" value="${esc(profile.businessName || '')}" placeholder="Registered or trading name"></label>
-          <div class="form-field contact-field"><label for="profile-business-phone">Business phone</label><input id="profile-business-phone" name="phone" maxlength="40" autocomplete="tel" value="${esc(profile.phone || '')}" placeholder="+234 801 234 5678"${contacts.phoneVerified ? ' readonly aria-describedby="profile-phone-note"' : ''}><div class="contact-action-row"><button type="button" class="button-secondary" data-action="edit-verified-contact" data-kind="phone"${contacts.phoneVerified ? '' : ' hidden'}>Change phone</button><button type="button" class="button-secondary contact-code-send" data-action="send-contact-code" data-kind="phone"${contacts.phoneVerified ? ' hidden' : ''}${contacts.phoneConfigured ? '' : ' disabled'}>Send verification code</button></div><small id="profile-phone-note" class="auth-hint" data-phone-status>${phoneMessage}</small><div class="contact-code-entry" data-contact-code="phone" hidden><input inputmode="numeric" autocomplete="one-time-code" maxlength="6" pattern="[0-9]{6}" placeholder="6-digit code" aria-label="Phone verification code"><button type="button" class="button-primary" data-action="confirm-contact-code" data-kind="phone">Confirm phone</button></div></div>
+          <div class="form-field contact-field"><label for="profile-business-phone">Business phone</label><input id="profile-business-phone" name="phone" maxlength="40" autocomplete="tel" value="${esc(profile.phone || '')}" placeholder="+234 801 234 5678"${contacts.phoneVerified ? ' disabled aria-describedby="profile-phone-note"' : ''}><div class="contact-action-row"><button type="button" class="button-secondary" data-action="edit-verified-contact" data-kind="phone"${contacts.phoneVerified ? '' : ' hidden'}>Change phone</button><button type="button" class="button-secondary contact-code-send" data-action="send-contact-code" data-kind="phone"${contacts.phoneVerified ? ' hidden' : ''}${contacts.phoneConfigured ? '' : ' disabled'}>Send verification code</button></div><small id="profile-phone-note" class="auth-hint" data-phone-status>${phoneMessage}</small><div class="contact-code-entry" data-contact-code="phone" hidden><input inputmode="numeric" autocomplete="one-time-code" maxlength="6" pattern="[0-9]{6}" placeholder="6-digit code" aria-label="Phone verification code"><button type="button" class="button-primary" data-action="confirm-contact-code" data-kind="phone">Confirm phone</button></div></div>
           <label class="form-field"><span>Service area</span><input name="serviceArea" maxlength="300" value="${esc(profile.serviceArea || '')}" placeholder="States or cities served"></label>
           <label class="form-field full"><span>Business address</span><textarea name="address" maxlength="200" autocomplete="street-address">${esc(profile.address || '')}</textarea></label>
         </div>
@@ -195,7 +195,7 @@ document.addEventListener('click', event => {
   if (!field || !activeInstaller?.contactVerification?.[`${kind}Verified`]) return;
   if (action.dataset.editing === 'true') {
     field.value = kind === 'email' ? activeInstaller.email : activeInstaller.businessProfile?.phone || '';
-    field.readOnly = true;
+    field.disabled = true;
     action.dataset.editing = 'false';
     action.textContent = kind === 'email' ? 'Change email' : 'Change phone';
     if (sendButton) sendButton.hidden = true;
@@ -208,7 +208,7 @@ document.addEventListener('click', event => {
     status?.replaceChildren(document.createTextNode(kind === 'email' ? 'This email is verified and ready for installer KYC.' : 'This business number is verified and ready for installer KYC.'));
     return;
   }
-  field.readOnly = false;
+  field.disabled = false;
   action.dataset.editing = 'true';
   action.textContent = 'Cancel change';
   if (sendButton) sendButton.hidden = true;
@@ -228,7 +228,7 @@ document.addEventListener('click', event => {
     if (!activeInstaller?.contactVerification?.[`${kind}Verified`]) return;
     const field = document.querySelector(kind === 'email' ? '#profile-account-email' : '#profile-business-phone');
     const editButton = document.querySelector(`[data-action="edit-verified-contact"][data-kind="${kind}"]`);
-    if (field) field.readOnly = true;
+    if (field) field.disabled = true;
     if (editButton) {
       editButton.hidden = false;
       editButton.dataset.editing = 'false';

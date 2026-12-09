@@ -1114,8 +1114,11 @@ test('account settings have a clear responsive verification layout and expose th
   assert.match(account, /fetch\('\/api\/me'.*cache: 'no-store'/, 'reload the persisted installer profile when settings open');
   assert.match(account, /window\.saveInstallerProfileDraft = function/);
   assert.match(account, /Changes save automatically as you edit/);
-  assert.match(account, /contacts\.emailVerified \? ' readonly/);
-  assert.match(account, /contacts\.phoneVerified \? ' readonly/);
+  assert.match(account, /contacts\.emailVerified \? ' disabled/);
+  assert.match(account, /contacts\.phoneVerified \? ' disabled/);
+  assert.match(account, /field\.disabled = false/);
+  assert.match(account, /if \(field\) field\.disabled = true/);
+  assert.match(account, /\['Business details', contacts\.profileComplete/);
   assert.match(account, /data-action="edit-verified-contact"/);
   assert.match(account, /Keep the active verified number in the profile until the replacement OTP succeeds/);
   assert.match(account, /Saved automatically\./);
