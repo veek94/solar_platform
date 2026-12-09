@@ -259,19 +259,32 @@ function messagingNgApiBaseUrl() {
   }
   return 'https://messaging.ng/api/v1';
 }
-function messagingNgRejectionMessage(status, result) {
+function messagingNgRejectionMessage(status, result, phone = '', code = '') {
   const failures = result?.failures || result?.failed || result?.data?.failures || [];
   const firstFailure = Array.isArray(failures) ? failures[0] : null;
-  const detail = [
+  const errorDetails = result?.errors || result?.error?.details || result?.error?.errors || result?.data?.errors || [];
+  const detailList = Array.isArray(errorDetails) ? errorDetails : [errorDetails];
+  const rawDetail = [
     result?.error?.code, result?.error?.message, typeof result?.error === 'string' ? result.error : '',
-    result?.message, firstFailure?.code, firstFailure?.message, firstFailure?.reason
-  ].filter(value => typeof value === 'string').join(' ').toLowerCase();
-  if (/sender.?id|sender id|brand name/.test(detail)) return 'Messaging.ng rejected the sender ID. Check that this exact sender ID is approved in your Messaging.ng account.';
-  if (/wallet|insufficient|balance|fund/.test(detail)) return 'Messaging.ng could not send the SMS because the account wallet may need funding. Check your Messaging.ng balance.';
-  if (status === 401 || /unauthori[sz]ed|invalid credential|api key|public key|secret key/.test(detail)) return 'Messaging.ng rejected the API credentials. Check that the public and secret keys saved in Render are the correct live credentials.';
+    result?.message, result?.detail, result?.reason, result?.code,
+    firstFailure?.code, firstFailure?.message, firstFailure?.reason,
+    ...detailList.flatMap(item => typeof item === 'string' ? [item] : [item?.code, item?.message, item?.reason, item?.detail])
+  ].filter(value => typeof value === 'string').join(' ');
+  const normalizedDetail = rawDetail.toLowerCase();
+  const detail = rawDetail
+    .replaceAll(messagingNgPublicKey, '[redacted]')
+    .replaceAll(messagingNgSecretKey, '[redacted]')
+    .replaceAll(String(phone || ''), '[phone number]')
+    .replaceAll(String(code || ''), '[redacted code]')
+    .replace(/\b\d{6,}\b/g, '[redacted number]')
+    .replace(/\s+/g, ' ').trim();
+  if (/sender.?id|sender id|brand name/.test(normalizedDetail)) return 'Messaging.ng rejected the sender ID. Check that this exact sender ID is approved in your Messaging.ng account.';
+  if (/wallet|insufficient|balance|fund/.test(normalizedDetail)) return 'Messaging.ng could not send the SMS because the account wallet may need funding. Check your Messaging.ng balance.';
+  if (status === 401 || /unauthori[sz]ed|invalid credential|api key|public key|secret key/.test(normalizedDetail)) return 'Messaging.ng rejected the API credentials. Check that the public and secret keys saved in Render are the correct live credentials.';
   if (status === 403) return 'Messaging.ng denied the SMS request. Check your account readiness and that the sender ID is approved for transactional messages.';
-  if (status === 429 || /rate.?limit|too many requests/.test(detail)) return 'Messaging.ng rate limit reached. Wait a minute before requesting another code.';
-  if (/recipient|phone number|invalid number|msisdn/.test(detail)) return 'Messaging.ng rejected this phone number. Check that it is valid and includes the country code.';
+  if (status === 429 || /rate.?limit|too many requests/.test(normalizedDetail)) return 'Messaging.ng rate limit reached. Wait a minute before requesting another code.';
+  if (/recipient|phone number|invalid number|msisdn/.test(normalizedDetail)) return 'Messaging.ng rejected this phone number. Check that it is valid and includes the country code.';
+  if (status === 422 && detail) return `Messaging.ng rejected the SMS request: ${detail.slice(0, 180)}`;
   return `Messaging.ng rejected the SMS request (HTTP ${Number(status) || 'unknown'}). Check account readiness, live API credentials, sender ID approval, and wallet balance.`;
 }
 async function sendPhoneVerificationCode(phone, code) {
@@ -292,7 +305,7 @@ async function sendPhoneVerificationCode(phone, code) {
     const accepted = result?.accepted || result?.data?.accepted || result?.messages || result?.data?.messages;
     const acceptedByProvider = result?.success === true || (Array.isArray(accepted) && accepted.length > 0);
     if (!response.ok || result?.success === false || result?.error || (Array.isArray(failures) && failures.length) || !acceptedByProvider) {
-      throw new Error(messagingNgRejectionMessage(response.status, result));
+      throw new Error(messagingNgRejectionMessage(response.status, result, phone, code));
     }
     return;
   }

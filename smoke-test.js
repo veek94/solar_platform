@@ -1107,13 +1107,13 @@ test('account settings have a clear responsive verification layout and expose th
 });
 
 test('Messaging.ng delivers phone verification codes through the approved transactional route', async t => {
-  let smsRequest = null, smsStatus = 200, smsAccepted = true, smsError = 'sender id not approved';
+  let smsRequest = null, smsStatus = 200, smsAccepted = true, smsError = 'sender id not approved', smsResponse = null;
   const provider = http.createServer(async (req, res) => {
     let body = '';
     for await (const chunk of req) body += chunk;
     smsRequest = { url: req.url, headers: req.headers, body: JSON.parse(body) };
     res.writeHead(smsStatus, { 'Content-Type': 'application/json' });
-    res.end(JSON.stringify(smsStatus === 200 ? { accepted: smsAccepted ? [{ recipient: '2348012345678' }] : [], failures: [] } : { error: smsError }));
+    res.end(JSON.stringify(smsStatus === 200 ? { accepted: smsAccepted ? [{ recipient: '2348012345678' }] : [], failures: [] } : smsResponse || { error: smsError }));
   });
   provider.listen(0, '127.0.0.1');
   await once(provider, 'listening');
@@ -1158,11 +1158,12 @@ test('Messaging.ng delivers phone verification codes through the approved transa
   result = await api(server, '/api/account/verification/phone/request', { method: 'POST', cookie, body: { phone: '+2348098765432' } });
   assert.equal(result.response.status, 502);
   assert.match(result.data.error, /wallet may need funding/);
-  smsStatus = 200;
-  smsAccepted = false;
+  smsStatus = 422;
+  smsResponse = { errors: [{ field: 'route', message: `Invalid route for +2348098765432; OTP ${code}` }] };
   result = await api(server, '/api/account/verification/phone/request', { method: 'POST', cookie, body: { phone: '+2348098765432' } });
-  assert.equal(result.response.status, 502, 'an HTTP 200 with no accepted SMS is not proof the provider queued the code');
-  assert.match(result.data.error, /HTTP 200/);
+  assert.equal(result.response.status, 502);
+  assert.match(result.data.error, /Invalid route/);
+  assert.doesNotMatch(result.data.error, /2348098765432|\b\d{6}\b/, 'provider errors must not echo a phone number or OTP');
 });
 
 test('government ID documents require encryption, remain private, and can be removed', async t => {
