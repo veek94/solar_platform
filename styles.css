@@ -155,6 +155,8 @@ a.text-button{text-decoration:none;display:inline-block}
 .account-profile-grid .form-field{min-width:0}
 .account-profile-grid .contact-field{align-content:start}
 .contact-field>label{font-size:12px;font-weight:700;color:#536158}
+.contact-field input[readonly]{background:#f3f6f2;color:#526157;cursor:default}
+.contact-action-row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
 .contact-field .contact-code-send{width:100%;min-height:37px;justify-content:center}
 .contact-field .contact-code-send:disabled{cursor:not-allowed;opacity:.65;transform:none}
 .contact-field .auth-hint{min-height:0;line-height:1.45}

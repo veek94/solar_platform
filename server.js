@@ -1237,6 +1237,10 @@ async function handleApi(req, res) {
         const target = data.installers.find(x => x.id === installer.id);
         if (!target) return { notFound: true };
         const priorProfile = target.businessProfile || {};
+        const verifiedPhone = target.contactVerification?.phone;
+        if (priorProfile.phone !== phone && verifiedPhone?.number === priorProfile.phone && verifiedPhone?.verifiedAt) {
+          return { verifiedPhoneChangeRequired: true };
+        }
         const identityChanged = target.name !== name || priorProfile.businessName !== businessName || priorProfile.address !== address || priorProfile.phone !== phone;
         if (priorProfile.phone !== phone && target.contactVerification?.phone) delete target.contactVerification.phone;
         target.name = name;
@@ -1245,6 +1249,7 @@ async function handleApi(req, res) {
         return { id: target.id, name: target.name, email: target.email, businessProfile: target.businessProfile, contactVerification: contactVerificationStatus(target) };
       });
       if (result.notFound) return json(res, 401, { error: 'Sign in again to update your profile.' });
+      if (result.verifiedPhoneChangeRequired) return json(res, 409, { error: 'Your business phone is verified. Use Change phone and confirm the new number with its verification code.' });
       return json(res, 200, result);
     }
     const mediaRoute = pathname.match(/^\/api\/projects\/([^/]+)\/journal-media(?:\/([0-9a-f-]{36}))?$/i);

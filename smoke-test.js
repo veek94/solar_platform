@@ -1114,6 +1114,10 @@ test('account settings have a clear responsive verification layout and expose th
   assert.match(account, /fetch\('\/api\/me'.*cache: 'no-store'/, 'reload the persisted installer profile when settings open');
   assert.match(account, /window\.saveInstallerProfileDraft = function/);
   assert.match(account, /Changes save automatically as you edit/);
+  assert.match(account, /contacts\.emailVerified \? ' readonly/);
+  assert.match(account, /contacts\.phoneVerified \? ' readonly/);
+  assert.match(account, /data-action="edit-verified-contact"/);
+  assert.match(account, /Keep the active verified number in the profile until the replacement OTP succeeds/);
   assert.match(account, /Saved automatically\./);
   assert.match(account, /setTimeout\(\(\) => window\.saveInstallerProfileDraft\(form\)/, 'autosave profile fields after typing pauses');
   assert.match(account, /Platform reviewer account/);
@@ -1182,6 +1186,14 @@ test('Messaging.ng delivers phone verification codes through the approved transa
   assert.equal(result.response.status, 200);
   assert.equal(result.data.contactVerification.phoneVerified, true);
   assert.equal(result.data.businessProfile.phone, '+2348012345678');
+  result = await api(server, '/api/account/profile', {
+    method: 'PUT', cookie,
+    body: { name: 'Messaging Installer', businessName: '', phone: '+2348098765432', address: '', serviceArea: '' }
+  });
+  assert.equal(result.response.status, 409, 'a verified phone cannot be replaced through ordinary profile edits');
+  assert.match(result.data.error, /Use Change phone/);
+  result = await api(server, '/api/me', { cookie });
+  assert.equal(result.data.businessProfile.phone, '+2348012345678', 'rejected edits must preserve the verified phone');
   result = await api(server, '/api/account/verification/phone/confirm', { method: 'POST', cookie, body: { code, phone: '+2348012345678' } });
   assert.equal(result.response.status, 200, 'retrying after a successful verification should recover if the first response was lost');
   assert.equal(result.data.alreadyVerified, true);
@@ -1189,15 +1201,27 @@ test('Messaging.ng delivers phone verification codes through the approved transa
   result = await api(server, '/api/account/verification/phone/confirm', { method: 'POST', cookie, body: { code, phone: '+2348098765432' } });
   assert.equal(result.response.status, 400, 'an idempotent retry must be bound to the already verified phone');
 
+  const errorAccount = await api(server, '/api/register', { method: 'POST', body: { name: 'SMS Error Installer', email: 'sms-errors@example.test', password: 'Messaging-password-12345' } });
+  const errorCookie = errorAccount.response.headers.get('set-cookie').split(';')[0];
   smsStatus = 403;
-  result = await api(server, '/api/account/verification/phone/request', { method: 'POST', cookie, body: { phone: '+2348098765432' } });
+  result = await api(server, '/api/account/verification/phone/request', { method: 'POST', cookie: errorCookie, body: { phone: '+2348098765432' } });
   assert.equal(result.response.status, 502);
   assert.match(result.data.error, /sender ID/i);
   smsStatus = 402;
   smsError = 'wallet balance insufficient';
-  result = await api(server, '/api/account/verification/phone/request', { method: 'POST', cookie, body: { phone: '+2348098765432' } });
+  result = await api(server, '/api/account/verification/phone/request', { method: 'POST', cookie: errorCookie, body: { phone: '+2348098765432' } });
   assert.equal(result.response.status, 502);
   assert.match(result.data.error, /wallet may need funding/);
+
+  smsStatus = 200;
+  result = await api(server, '/api/account/verification/phone/request', { method: 'POST', cookie, body: { phone: '+2348098765432' } });
+  assert.equal(result.response.status, 200);
+  const replacementCode = smsRequest.body.body.match(/code is (\d{6})/)?.[1];
+  assert.ok(replacementCode, 'send a new code for the replacement phone');
+  result = await api(server, '/api/account/verification/phone/confirm', { method: 'POST', cookie, body: { code: replacementCode, phone: '+2348098765432' } });
+  assert.equal(result.response.status, 200);
+  assert.equal(result.data.businessProfile.phone, '+2348098765432');
+  assert.equal(result.data.contactVerification.phoneVerified, true, 'replace the verified contact only after the OTP succeeds');
 });
 
 test('government ID documents require encryption, remain private, and can be removed', async t => {

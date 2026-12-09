@@ -56,14 +56,14 @@ window.openAccountSettings = async function openAccountSettings() {
         <div class="settings-section-heading"><div><h3>Personal account</h3><p>Your name and sign-in email.</p></div></div>
         <div class="form-grid account-profile-grid">
           <label class="form-field"><span>Installer name</span><input name="name" required minlength="2" maxlength="100" autocomplete="name" value="${esc(activeInstaller.name || '')}"></label>
-          <div class="form-field contact-field"><label for="profile-account-email">Account email</label><input id="profile-account-email" type="email" name="email" required maxlength="254" autocomplete="email" value="${esc(activeInstaller.email || '')}"><button type="button" class="button-secondary contact-code-send" data-action="send-contact-code" data-kind="email"${contacts.emailVerified ? ' hidden' : ''}${contacts.emailConfigured ? '' : ' disabled'}>Send verification code</button><small id="profile-email-note" class="auth-hint" data-email-status>${emailMessage}</small><div class="contact-code-entry" data-contact-code="email" hidden><input inputmode="numeric" autocomplete="one-time-code" maxlength="6" pattern="[0-9]{6}" placeholder="6-digit code" aria-label="Email verification code"><button type="button" class="button-primary" data-action="confirm-contact-code" data-kind="email">Confirm email</button></div></div>
+          <div class="form-field contact-field"><label for="profile-account-email">Account email</label><input id="profile-account-email" type="email" name="email" required maxlength="254" autocomplete="email" value="${esc(activeInstaller.email || '')}"${contacts.emailVerified ? ' readonly aria-describedby="profile-email-note"' : ''}><div class="contact-action-row"><button type="button" class="button-secondary" data-action="edit-verified-contact" data-kind="email"${contacts.emailVerified ? '' : ' hidden'}>Change email</button><button type="button" class="button-secondary contact-code-send" data-action="send-contact-code" data-kind="email"${contacts.emailVerified ? ' hidden' : ''}${contacts.emailConfigured ? '' : ' disabled'}>Send verification code</button></div><small id="profile-email-note" class="auth-hint" data-email-status>${emailMessage}</small><div class="contact-code-entry" data-contact-code="email" hidden><input inputmode="numeric" autocomplete="one-time-code" maxlength="6" pattern="[0-9]{6}" placeholder="6-digit code" aria-label="Email verification code"><button type="button" class="button-primary" data-action="confirm-contact-code" data-kind="email">Confirm email</button></div></div>
         </div>
       </section>
       <section class="settings-section">
         <div class="settings-section-heading"><div><h3>Business profile</h3><p>These details appear on customer quotations and invoices.</p><small class="auth-hint" data-profile-save-status aria-live="polite">Changes save automatically as you edit.</small></div></div>
         <div class="form-grid account-profile-grid">
           <label class="form-field full"><span>Business name</span><input name="businessName" maxlength="120" autocomplete="organization" value="${esc(profile.businessName || '')}" placeholder="Registered or trading name"></label>
-          <div class="form-field contact-field"><label for="profile-business-phone">Business phone</label><input id="profile-business-phone" name="phone" maxlength="40" autocomplete="tel" value="${esc(profile.phone || '')}" placeholder="+234 801 234 5678"><button type="button" class="button-secondary contact-code-send" data-action="send-contact-code" data-kind="phone"${contacts.phoneVerified ? ' hidden' : ''}${contacts.phoneConfigured ? '' : ' disabled'}>Send verification code</button><small class="auth-hint" data-phone-status>${phoneMessage}</small><div class="contact-code-entry" data-contact-code="phone" hidden><input inputmode="numeric" autocomplete="one-time-code" maxlength="6" pattern="[0-9]{6}" placeholder="6-digit code" aria-label="Phone verification code"><button type="button" class="button-primary" data-action="confirm-contact-code" data-kind="phone">Confirm phone</button></div></div>
+          <div class="form-field contact-field"><label for="profile-business-phone">Business phone</label><input id="profile-business-phone" name="phone" maxlength="40" autocomplete="tel" value="${esc(profile.phone || '')}" placeholder="+234 801 234 5678"${contacts.phoneVerified ? ' readonly aria-describedby="profile-phone-note"' : ''}><div class="contact-action-row"><button type="button" class="button-secondary" data-action="edit-verified-contact" data-kind="phone"${contacts.phoneVerified ? '' : ' hidden'}>Change phone</button><button type="button" class="button-secondary contact-code-send" data-action="send-contact-code" data-kind="phone"${contacts.phoneVerified ? ' hidden' : ''}${contacts.phoneConfigured ? '' : ' disabled'}>Send verification code</button></div><small id="profile-phone-note" class="auth-hint" data-phone-status>${phoneMessage}</small><div class="contact-code-entry" data-contact-code="phone" hidden><input inputmode="numeric" autocomplete="one-time-code" maxlength="6" pattern="[0-9]{6}" placeholder="6-digit code" aria-label="Phone verification code"><button type="button" class="button-primary" data-action="confirm-contact-code" data-kind="phone">Confirm phone</button></div></div>
           <label class="form-field"><span>Service area</span><input name="serviceArea" maxlength="300" value="${esc(profile.serviceArea || '')}" placeholder="States or cities served"></label>
           <label class="form-field full"><span>Business address</span><textarea name="address" maxlength="200" autocomplete="street-address">${esc(profile.address || '')}</textarea></label>
         </div>
@@ -87,10 +87,12 @@ let profileAutosaveTimer = null;
 let profileSaveQueue = Promise.resolve();
 let profileDraftRevision = 0;
 function profileDraftFromForm(form) {
+  const verifiedPhone = activeInstaller?.contactVerification?.phoneVerified ? String(activeInstaller.businessProfile?.phone || '') : null;
   return {
     name: String(form.elements.name?.value || '').trim(),
     businessName: String(form.elements.businessName?.value || '').trim(),
-    phone: String(form.elements.phone?.value || '').trim(),
+    // Keep the active verified number in the profile until the replacement OTP succeeds.
+    phone: verifiedPhone ?? String(form.elements.phone?.value || '').trim(),
     address: String(form.elements.address?.value || '').trim(),
     serviceArea: String(form.elements.serviceArea?.value || '').trim()
   };
@@ -176,10 +178,42 @@ document.addEventListener('input', event => {
   const verified = !!activeInstaller?.contactVerification?.[`${kind}Verified`];
   const changed = String(field.value).trim().toLowerCase() !== String(previousValue || '').trim().toLowerCase();
   const sendButton = document.querySelector(`.contact-code-send[data-kind="${kind}"]`);
-  if (sendButton && verified) sendButton.hidden = !changed;
+  const editing = document.querySelector(`[data-action="edit-verified-contact"][data-kind="${kind}"]`)?.dataset.editing === 'true';
+  if (sendButton && verified) sendButton.hidden = !editing || !changed;
   if (!changed) return;
   const status = document.querySelector(kind === 'email' ? '[data-email-status]' : '[data-phone-status]');
-  status?.replaceChildren(document.createTextNode(kind === 'email' ? 'This new sign-in email is not verified yet.' : 'This phone number is not verified yet.'));
+  status?.replaceChildren(document.createTextNode(kind === 'email' ? 'Your current verified email stays active until you confirm this new address.' : 'Your current verified number stays active until you confirm this new number.'));
+});
+
+document.addEventListener('click', event => {
+  const action = event.target.closest('[data-action="edit-verified-contact"]');
+  if (!action) return;
+  const kind = action.dataset.kind;
+  const field = document.querySelector(kind === 'email' ? '#profile-account-email' : '#profile-business-phone');
+  const sendButton = document.querySelector(`.contact-code-send[data-kind="${kind}"]`);
+  const status = document.querySelector(kind === 'email' ? '[data-email-status]' : '[data-phone-status]');
+  if (!field || !activeInstaller?.contactVerification?.[`${kind}Verified`]) return;
+  if (action.dataset.editing === 'true') {
+    field.value = kind === 'email' ? activeInstaller.email : activeInstaller.businessProfile?.phone || '';
+    field.readOnly = true;
+    action.dataset.editing = 'false';
+    action.textContent = kind === 'email' ? 'Change email' : 'Change phone';
+    if (sendButton) sendButton.hidden = true;
+    const codeEntry = document.querySelector(`[data-contact-code="${kind}"]`);
+    if (codeEntry) {
+      codeEntry.hidden = true;
+      const codeField = codeEntry.querySelector('input');
+      if (codeField) codeField.value = '';
+    }
+    status?.replaceChildren(document.createTextNode(kind === 'email' ? 'This email is verified and ready for installer KYC.' : 'This business number is verified and ready for installer KYC.'));
+    return;
+  }
+  field.readOnly = false;
+  action.dataset.editing = 'true';
+  action.textContent = 'Cancel change';
+  if (sendButton) sendButton.hidden = true;
+  status?.replaceChildren(document.createTextNode(kind === 'email' ? 'Enter the new address. Your current verified email remains active until the new one is confirmed.' : 'Enter the new number. Your current verified number remains active until the new one is confirmed.'));
+  field.focus();
 });
 
 document.addEventListener('click', event => {
@@ -192,6 +226,14 @@ document.addEventListener('click', event => {
   if (!status) return;
   const observer = new MutationObserver(() => {
     if (!activeInstaller?.contactVerification?.[`${kind}Verified`]) return;
+    const field = document.querySelector(kind === 'email' ? '#profile-account-email' : '#profile-business-phone');
+    const editButton = document.querySelector(`[data-action="edit-verified-contact"][data-kind="${kind}"]`);
+    if (field) field.readOnly = true;
+    if (editButton) {
+      editButton.hidden = false;
+      editButton.dataset.editing = 'false';
+      editButton.textContent = kind === 'email' ? 'Change email' : 'Change phone';
+    }
     if (sendButton) sendButton.hidden = true;
     if (codeEntry) codeEntry.hidden = true;
     observer.disconnect();
