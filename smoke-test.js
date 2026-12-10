@@ -21,7 +21,7 @@ const root = __dirname;
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 
 test('all shipped JavaScript files parse before deployment', () => {
-  for (const file of ['server.js', 'postgres-store.js', 'migrate-to-postgres.js', 'rotate-postgres-key.js', 'store-crypto.js', 'shared/sizing.js', 'shared/utils.js', 'sizing-core.js', 'catalog-specs.js', 'quote-review.js', 'app.js', 'account-settings.js', 'catalog-restore.js', 'workspace-features.js', 'landing.js', 'startup.js', 'dashboard-greeting.js', 'service-worker.js']) {
+  for (const file of ['server.js', 'postgres-store.js', 'migrate-to-postgres.js', 'rotate-postgres-key.js', 'store-crypto.js', 'shared/sizing.js', 'shared/utils.js', 'sizing-core.js', 'catalog-specs.js', 'quote-review.js', 'app.js', 'account-settings.js', 'catalog-restore.js', 'workspace-features.js', 'agent-survey-review.js', 'server/agent-survey.js', 'server/whatsapp-surveys.js', 'server/whatsapp-meta.js', 'landing.js', 'startup.js', 'dashboard-greeting.js', 'service-worker.js']) {
     assert.doesNotThrow(() => new vm.Script(fs.readFileSync(path.join(root, file), 'utf8'), { filename: file }), file);
   }
   const server = fs.readFileSync(path.join(root, 'server.js'), 'utf8');
@@ -1148,7 +1148,7 @@ test('AI features fail closed when no provider key is configured and load only i
   response = await api(server, '/api/catalog/import-preview', { method: 'POST', cookie, body: { consent: true, name: 'supplier.xlsx', contentType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', data: 'UEsDBA==' } });
   assert.equal(response.response.status, 503);
   const html = await (await fetch(`${server.base}/workspace`)).text();
-  assert.match(html, /workspace-features\.js\?v=7/);
+  assert.match(html, /workspace-features\.js\?v=\d+/);
   for (const route of ['/workspace-features.js', '/api/copilot/status']) {
     const result = route.startsWith('/api/') ? await api(server, route, { cookie }) : { response: await fetch(`${server.base}${route}`) };
     assert.equal(result.response.status, 200, `${route} must be available`);
@@ -1359,7 +1359,7 @@ test('account settings have a clear responsive verification layout and expose th
   const server = fs.readFileSync(path.join(root, 'server.js'), 'utf8');
   const styles = fs.readFileSync(path.join(root, 'styles.css'), 'utf8');
   assert.match(shell, /account-settings\.js\?v=\d+/);
-  assert.match(shell, /app\.js\?v=109/);
+  assert.match(shell, /app\.js\?v=\d+/);
   assert.match(account, /class="settings-section"/);
   assert.match(account, /Email codes are unavailable until an email API or SMTP provider is configured/);
   assert.match(account, /SMS codes are unavailable until Messaging\.ng or Twilio is configured/);

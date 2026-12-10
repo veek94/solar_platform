@@ -84,6 +84,20 @@ The command locks the encrypted state row, verifies and decrypts it with the old
 
 To restore PostgreSQL data, use the managed provider's point-in-time restore into a new database, then update `DATABASE_URL` and restart the app. Because the payload is encrypted before it enters PostgreSQL, database snapshots contain encrypted application state. Test the provider's restore process before onboarding real customers.
 
+## WhatsApp survey pilot
+
+Use a Render staging service with its own datastore and HTTPS origin. Set the staging `PUBLIC_ORIGIN`, working Ask Sunwise AI and SMS verification settings, then configure the six `WHATSAPP_*` values in the staging service environment:
+
+- `WHATSAPP_GRAPH_VERSION` is the Graph API version shown in the Meta app, including the leading `v`.
+- `WHATSAPP_PHONE_NUMBER_ID` and `WHATSAPP_BUSINESS_NUMBER` identify the same Meta test sender. Use the Phone Number ID and the sender's international number, respectively.
+- `WHATSAPP_ACCESS_TOKEN` needs permission to send messages for that sender. `WHATSAPP_APP_SECRET` comes from the same Meta app. Choose a random `WHATSAPP_VERIFY_TOKEN` and use the same value in the app's webhook setup. Store these values in Render's environment settings.
+
+In the Meta test app, add the installer's WhatsApp number as an allowed test recipient. Configure the callback as `<staging-origin>/api/whatsapp/webhook` and subscribe to the `messages` field. Use the test app's callback so existing subscriptions remain available. [Meta webhook documentation](https://developers.facebook.com/docs/graph-api/webhooks/getting-started/)
+
+On staging, sign in, verify the installer account's business phone, accept the Ask Sunwise AI agreement, and select **Ask Sunwise → Prepare survey draft → Connect WhatsApp**. Open the WhatsApp chat and send a survey with a project label, city and state, site type, backup window, and appliance quantities, watts and usage hours. The reply should show the estimate and an installer-only link to the prefilled website survey. Verify the project and quotation are created through the website's review form. Send `STOP` or use **Disconnect WhatsApp** to turn replies off.
+
+Requests are acknowledged after the survey job is saved. If Meta may have accepted a reply but the delivery result is uncertain, the worker records the uncertainty and leaves the saved draft available under **Ask Sunwise → Prepare survey draft**. This avoids automatically sending a second reply. Use the Meta message logs to check delivery during the pilot.
+
 ## Legacy encrypted file backend
 
 The file backend is not safe for multiple app instances. To use it in production, explicitly set `STORAGE_BACKEND=file`, set `DATA_DIR` to a persistent writable volume, and run exactly one app instance. The store and dated snapshots are AES-256-GCM encrypted. This mode is for compatibility and small single-instance installations; PostgreSQL is preferred.

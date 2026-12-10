@@ -186,12 +186,15 @@
     }
     project.design.assumptionsSnapshot = structuredClone(project.designAssumptions);
   }
+  window.SunwiseSurveyEngineering = Object.freeze({ saveAssumptions });
+
   const originalCreateProject = createProject;
   createProject = function (form) {
     const profileState = refreshSurveyGuidance(form);
     if (profileState.profile.error) { toast(profileState.profile.error, true); return; }
     const before = new Set(db.projects.map(project => project.id));
     try { originalCreateProject(form); } catch (error) { toast(error.message || 'Check the backup profile and survey values.', true); return; }
+    if (form.elements.surveyMode?.value !== 'aggregate') return;
     const project = db.projects.find(candidate => !before.has(candidate.id));
     if (!project) return;
     saveAssumptions(project, form);

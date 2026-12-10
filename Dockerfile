@@ -11,6 +11,9 @@ COPY package.json package-lock.json ./
 RUN npm ci --omit=dev
 
 COPY --chown=node:node server.js postgres-store.js store-crypto.js encrypt-store.js restore-store.js migrate-to-postgres.js rotate-postgres-key.js index.html landing.html landing.js styles.css startup.js dashboard-greeting.js app.js catalog-restore.js manifest.webmanifest sunwise-icon.svg service-worker.js robots.txt ./
+COPY --chown=node:node sizing-core.js catalog-specs.js quote-review.js account-settings.js workspace-features.js survey-engineering.js agent-survey-review.js peak-sun-hours.json ./
+COPY --chown=node:node shared/ ./shared/
+COPY --chown=node:node server/ ./server/
 RUN mkdir -p /app/data && chown node:node /app/data
 
 USER node

@@ -32,6 +32,28 @@
       && params.minInverter >= 0 && params.minBattery >= 0 && params.minPv >= 0
       && params.inverterStep > 0 && params.batteryStep > 0 && params.pvStep > 0;
   }
+  function normalizeSizingDefaults(saved = {}, version = null) {
+    saved ||= {};
+    const values = { ...DEFAULT_SIZING_PARAMS, ...saved };
+    if (!version && Number(saved.inverterPowerFactorPct) === 100) values.inverterPowerFactorPct = 80;
+    if (!version && !Number.isFinite(Number(saved.inverterEfficiencyPct))) values.inverterEfficiencyPct = 90;
+    if (!isSizingParamsValid(values)) return { ...DEFAULT_SIZING_PARAMS };
+    const minimums = ['minInverter', 'minBattery', 'minPv'];
+    if (minimums.every(key => Number(saved[key]) === 0)) {
+      for (const key of minimums) values[key] = DEFAULT_SIZING_PARAMS[key];
+    }
+    return values;
+  }
+
+  function inferredSurgeMultiplier(name) {
+    const value = String(name || '').toLowerCase();
+    if (/refrigerator|fridge|freezer|water pump|borehole|compressor/.test(value)) return 5;
+    if (/inverter.?ac|inverter air/.test(value)) return 2;
+    if (/air.?condition|washing machine|washer/.test(value)) return 3;
+    if (/fan/.test(value)) return 2;
+    return 0;
+  }
+
   function assumptions(params) {
     return {
       pf: Number(params.inverterPowerFactorPct) / 100,
@@ -121,5 +143,5 @@
     const loads = engine.computeLoadsAggregate({ dailyWh: dailyEnergyKwh * 1000, runningW: peakLoadKw * 1000, window, profile });
     return fromLoads(loads, peakSunHours, params, context.offGrid ? engine.batteryShareFromProfile(profile) : 0);
   }
-  return { SIZING_VERSION, DEFAULT_SIZING_PARAMS, isSizingParamsValid, calculateDesign, calculateAggregateLoadDesign, engineeringEngine: engine };
+  return { SIZING_VERSION, DEFAULT_SIZING_PARAMS, isSizingParamsValid, normalizeSizingDefaults, inferredSurgeMultiplier, calculateDesign, calculateAggregateLoadDesign, engineeringEngine: engine };
 });

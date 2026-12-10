@@ -5,6 +5,14 @@ const crypto = require('node:crypto');
 const zlib = require('node:zlib');
 const { promisify } = require('node:util');
 const nodemailer = require('nodemailer');
+const {
+  surveySchema, surveyInstructions, prepareSurveyDraft, activeSurveyDrafts, surveyDraftResponse,
+  MAX_MESSAGE_LENGTH, MAX_DRAFTS, DRAFT_TTL_MS
+} = require('./server/agent-survey');
+const { metaCloudSettings } = require('./server/whatsapp-meta');
+const { WEBHOOK_PATH, createWhatsAppSurveys, settingsResponse, setSurveyLink, clearPending } = require('./server/whatsapp-surveys');
+
+const AI_CONSENT_VERSION = '2026-12-v1';
 const { encodeStore, decodeStore, loadEncryptionKey } = require('./store-crypto');
 const { calculateDesign: calculateSharedDesign, calculateAggregateLoadDesign: calculateSharedAggregateDesign, DEFAULT_SIZING_PARAMS } = require('./sizing-core');
 
@@ -212,7 +220,7 @@ const mime = {
   '.svg': 'image/svg+xml',
   '.webmanifest': 'application/manifest+json; charset=utf-8'
 };
-const publicFiles = new Set(['landing.html', 'landing.js', 'index.html', 'styles.css', 'app.js', 'sizing-core.js', 'shared/sizing.js', 'catalog-specs.js', 'quote-review.js', 'account-settings.js', 'startup.js', 'dashboard-greeting.js', 'catalog-restore.js', 'workspace-features.js', 'survey-engineering.js', 'peak-sun-hours.json', 'manifest.webmanifest', 'sunwise-icon.svg', 'service-worker.js', 'robots.txt']);
+const publicFiles = new Set(['landing.html', 'landing.js', 'index.html', 'styles.css', 'app.js', 'sizing-core.js', 'shared/sizing.js', 'catalog-specs.js', 'quote-review.js', 'account-settings.js', 'startup.js', 'dashboard-greeting.js', 'catalog-restore.js', 'workspace-features.js', 'survey-engineering.js', 'agent-survey-review.js', 'peak-sun-hours.json', 'manifest.webmanifest', 'sunwise-icon.svg', 'service-worker.js', 'robots.txt']);
 const dataDir = process.env.DATA_DIR ? path.resolve(process.env.DATA_DIR) : path.join(root, 'data');
 const storeFile = path.join(dataDir, 'store.json');
 const sessionDuration = 7 * 24 * 60 * 60 * 1000;
@@ -829,11 +837,36 @@ function queuePasswordResetEmail(req, email, token, tokenHash, installerId) {
     });
   });
 }
+function extractInstallerSurvey(message) {
+  return requestCopilot([{ role: 'user', content: message }], surveyInstructions, surveySchema, 'sunwise_survey_intake', { maxOutputTokens: 2400 });
+}
+
+function saveInstallerSurveyDraft(account, extracted) {
+  const preview = prepareSurveyDraft(extracted, account.workspace, peakSunHoursConfig, recalculateWorkspaceDesigns);
+  if (preview.kind !== 'draft') return preview;
+  const now = Date.now();
+  const draft = { ...preview, id: crypto.randomUUID(), expiresAt: now + DRAFT_TTL_MS };
+  account.copilot.surveyDrafts = [...activeSurveyDrafts(account.copilot, now), draft].slice(-MAX_DRAFTS);
+  return surveyDraftResponse(draft);
+}
+
+function takeInstallerAiLimit(installerId) {
+  return takePersistentRateLimit('ai:installer:' + installerId, aiCallsHourlyLimit, 60 * 60 * 1000);
+}
+
+const whatsappSettings = openAiApiKey ? metaCloudSettings(process.env, publicOrigin) : null;
+const whatsappSurveys = createWhatsAppSurveys({
+  settings: whatsappSettings, readStore, updateStore, consentVersion: AI_CONSENT_VERSION,
+  extractSurvey: extractInstallerSurvey, finishSurvey: saveInstallerSurveyDraft, takeAiLimit: takeInstallerAiLimit
+});
+
 async function handleApi(req, res) {
-  if (!originAllowed(req)) return json(res, 403, { error: 'Origin rejected.' });
-  const pathname = new URL(req.url, 'http://localhost').pathname;
+  const url = new URL(req.url, 'http://localhost');
+  const { pathname } = url;
   const method = req.method;
   try {
+    if (pathname === WEBHOOK_PATH) { await whatsappSurveys.webhook(req, res, url); return; }
+    if (!originAllowed(req)) return json(res, 403, { error: 'Origin rejected.' });
     if (!featureIdUpload && ['/api/account/kyc', '/api/admin/kyc', '/api/admin/kyc/document', '/api/admin/kyc/review'].includes(pathname)) return json(res, 404, { error: 'Not found.' });
     if (method === 'POST' && pathname === '/api/register') {
       const ip = requestIp(req);
@@ -1170,7 +1203,7 @@ async function handleApi(req, res) {
     }
     if (method === 'GET' && pathname === '/api/copilot/status') {
       const copilot = installer.copilot && typeof installer.copilot === 'object' ? installer.copilot : {};
-      return json(res, 200, { configured: Boolean(openAiApiKey), model: openAiApiKey ? openAiModel : null, consentAccepted: copilot.consentVersion === '2026-12-v1', messages: copilot.consentVersion === '2026-12-v1' && Array.isArray(copilot.messages) ? copilot.messages.slice(-80) : [] });
+      return json(res, 200, { configured: Boolean(openAiApiKey), model: openAiApiKey ? openAiModel : null, consentAccepted: copilot.consentVersion === AI_CONSENT_VERSION, messages: copilot.consentVersion === AI_CONSENT_VERSION && Array.isArray(copilot.messages) ? copilot.messages.slice(-80) : [] });
     }
     if (method === 'POST' && pathname === '/api/copilot/consent') {
       const body = await requestJson(req, 2000);
@@ -1178,18 +1211,73 @@ async function handleApi(req, res) {
       const saved = await updateStore(data => {
         const account = data.installers.find(item => item.id === installer.id);
         if (!account) return false;
-        if (body.accepted) account.copilot = { consentVersion: '2026-12-v1', consentAt: new Date().toISOString(), messages: Array.isArray(account.copilot?.messages) ? account.copilot.messages.slice(-80) : [] };
-        else delete account.copilot;
+        if (body.accepted) account.copilot = { consentVersion: AI_CONSENT_VERSION, consentAt: new Date().toISOString(), messages: Array.isArray(account.copilot?.messages) ? account.copilot.messages.slice(-80) : [], surveyDrafts: activeSurveyDrafts(account.copilot) };
+        else {
+          delete account.copilot;
+          delete account.whatsappSurvey;
+          clearPending(data, account.id);
+        }
         return true;
       });
       return saved ? json(res, 200, { ok: true, consentAccepted: body.accepted, messages: body.accepted ? (installer.copilot?.messages || []).slice(-80) : [] }) : json(res, 404, { error: 'Installer account not found.' });
     }
+    if (pathname === '/api/copilot/whatsapp' && method === 'GET') {
+      return json(res, 200, settingsResponse(installer, whatsappSettings, AI_CONSENT_VERSION));
+    }
+    if (pathname === '/api/copilot/whatsapp' && method === 'POST') {
+      const body = await requestJson(req, 2000);
+      if (typeof body.enabled !== 'boolean') return json(res, 400, { error: 'Choose whether to enable WhatsApp surveys.' });
+      const result = await updateStore(data => {
+        const account = data.installers.find(item => item.id === installer.id);
+        if (!account) return { status: 404, error: 'Installer account not found.' };
+        const change = setSurveyLink(data, account, body.enabled, whatsappSettings, AI_CONSENT_VERSION);
+        return change.error ? change : { status: 200, response: settingsResponse(account, whatsappSettings, AI_CONSENT_VERSION) };
+      });
+      return json(res, result.status, result.response || { error: result.error });
+    }
+    const surveyDraftRoute = pathname.match(/^\/api\/copilot\/survey-drafts(?:\/([a-f0-9-]{36}))?$/);
+    if (surveyDraftRoute && method === 'GET') {
+      const drafts = installer.copilot?.consentVersion === AI_CONSENT_VERSION ? activeSurveyDrafts(installer.copilot) : [];
+      if (!surveyDraftRoute[1]) {
+        return json(res, 200, { drafts: drafts.reverse().map(draft => ({
+          name: draft.survey.name, city: draft.survey.city, reviewPath: surveyDraftResponse(draft).reviewPath
+        })) });
+      }
+      const draft = drafts.find(item => item.id === surveyDraftRoute[1]);
+      return draft ? json(res, 200, surveyDraftResponse(draft)) : json(res, 404, { error: 'Survey draft not found or expired.' });
+    }
+    if (surveyDraftRoute && method === 'POST' && !surveyDraftRoute[1]) {
+      if (!openAiApiKey) return json(res, 503, { error: 'AI survey intake is not configured yet.' });
+      if (installer.copilot?.consentVersion !== AI_CONSENT_VERSION) return json(res, 403, { error: 'Accept the AI data processing notice before preparing a survey.' });
+      const body = await requestJson(req, 20_000);
+      const message = typeof body?.message === 'string' ? body.message.trim() : '';
+      if (!message || message.length > MAX_MESSAGE_LENGTH) return json(res, 400, { error: 'Enter a survey message of up to 3,000 characters.' });
+      const rate = await takeInstallerAiLimit(installer.id);
+      if (!rate.allowed) return json(res, 429, { error: 'AI request limit reached for this hour. Try again later.' }, { 'Retry-After': String(rate.retryAfter) });
+
+      let extracted;
+      try {
+        extracted = await extractInstallerSurvey(message);
+      } catch (error) {
+        if (error.name === 'AbortError') return json(res, 504, { error: 'Survey intake timed out. Try again.' });
+        console.error(JSON.stringify({ event: 'agent_survey_extraction_failed', requestId: req.requestId, error: error.name || 'Error' }));
+        return json(res, 502, { error: 'Sunwise could not read this survey. Try again or enter the survey in the project form.' });
+      }
+
+      const outcome = await updateStore(data => {
+        const account = data.installers.find(item => item.id === installer.id);
+        if (account?.copilot?.consentVersion !== AI_CONSENT_VERSION || account.copilot.consentAt !== installer.copilot.consentAt) return null;
+        return saveInstallerSurveyDraft(account, extracted);
+      });
+      if (!outcome) return json(res, 409, { error: 'AI consent changed. Open Ask Sunwise before trying again.' });
+      return json(res, outcome.kind === 'draft' ? 201 : 200, outcome);
+    }
     if (method === 'POST' && pathname === '/api/copilot') {
       if (!openAiApiKey) return json(res, 503, { error: 'The AI copilot is not configured yet. Set OPENAI_API_KEY in the hosting environment.' });
-      const rate = await takePersistentRateLimit(`ai:installer:${installer.id}`, aiCallsHourlyLimit, 60 * 60 * 1000);
+      const rate = await takeInstallerAiLimit(installer.id);
       if (!rate.allowed) return json(res, 429, { error: 'AI request limit reached for this hour. Try again later.' }, { 'Retry-After': String(rate.retryAfter) });
       const body = await requestJson(req, 4000);
-      if (installer.copilot?.consentVersion !== '2026-12-v1') return json(res, 403, { error: 'Accept the AI data processing notice before starting a chat.' });
+      if (installer.copilot?.consentVersion !== AI_CONSENT_VERSION) return json(res, 403, { error: 'Accept the AI data processing notice before starting a chat.' });
       const prompt = String(body.prompt || '').trim().slice(0, 2000);
       if (!prompt) return json(res, 400, { error: 'Enter a message for Sunwise.' });
       const history = Array.isArray(installer.copilot.messages) ? installer.copilot.messages : [];
@@ -1213,7 +1301,7 @@ async function handleApi(req, res) {
         const reply = { role: 'assistant', content: String(generated.answer || '').slice(0, 4000), actions, createdAt };
         const saved = await updateStore(data => {
           const account = data.installers.find(item => item.id === installer.id);
-          if (!account || account.copilot?.consentVersion !== '2026-12-v1') return false;
+          if (!account || account.copilot?.consentVersion !== AI_CONSENT_VERSION) return false;
           const stored = Array.isArray(account.copilot.messages) ? account.copilot.messages : [];
           account.copilot.messages = [...stored, userMessage, reply].slice(-80);
           return true;
@@ -1230,7 +1318,7 @@ async function handleApi(req, res) {
     }
     if (method === 'POST' && pathname === '/api/catalog/import-preview') {
       if (!openAiApiKey) return json(res, 503, { error: 'AI catalog import is not configured yet. Set OPENAI_API_KEY in the hosting environment.' });
-      const rate = await takePersistentRateLimit(`ai:installer:${installer.id}`, aiCallsHourlyLimit, 60 * 60 * 1000);
+      const rate = await takeInstallerAiLimit(installer.id);
       if (!rate.allowed) return json(res, 429, { error: 'AI request limit reached for this hour. Try again later.' }, { 'Retry-After': String(rate.retryAfter) });
       const body = await requestJson(req, 12_000_000);
       if (body.consent !== true) return json(res, 400, { error: 'Confirm the AI data processing notice before continuing.' });
@@ -1587,6 +1675,7 @@ function shutdown(signal) {
   const forceClose = setTimeout(() => server.closeAllConnections?.(), 10000);
   forceClose.unref();
   server.close(async error => {
+    await whatsappSurveys.stop();
     clearTimeout(forceClose);
     if (postgresStore) {
       try { await postgresStore.close(); }
@@ -1607,6 +1696,7 @@ process.once('SIGINT', () => shutdown('SIGINT'));
 initializeStore().then(async () => {
   if (production && kycRetentionDays) await cleanupExpiredKyc();
   server.listen(port, host, () => {
+    whatsappSurveys.start();
     console.log(`Sunwise is available at ${production ? publicOrigin : `http://${host}:${port}`}`);
     if (!production) console.log(`Development mode: ${storageBackend} storage is active.`);
   });
