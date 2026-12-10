@@ -58,64 +58,7 @@ async function recordPayment(pool, installerId, input, { schema = 'public' } = {
       return entry.response;
     }
 
-    const selected = await client.query(
-      `SELECT s.id, s.invoice_id, i.installer_id, i.status AS invoice_status
-       FROM ${db}."invoice_stages" s JOIN ${db}."invoices" i ON i.id = s.invoice_id
-       WHERE s.id = $1 FOR UPDATE OF s, i`,
-      [stageId]
-    );
-    const stage = selected.rows[0];
-    if (!stage || stage.installer_id !== installerId) throw commandError(404, 'not_found', 'Invoice stage not found.');
-    if (stage.invoice_status === 'void' || stage.invoice_status === 'draft') {
-      throw commandError(409, 'invoice_not_open', 'Invoice is not open for payment.');
-    }
-
-    let inserted = await client.query(
-      `INSERT INTO ${db}."payments" (stage_id, kind, amount_kobo, method, reference, confirmed_by)
-       VALUES ($1, 'receipt', $2, $3, $4, $5)
-       ON CONFLICT (stage_id, reference) WHERE reference IS NOT NULL DO NOTHING RETURNING *`,
-      [stageId, amountKobo, method, reference, installerId]
-    );
-    let payment = inserted.rows[0];
-    if (!payment && reference !== null) {
-      const existing = await client.query(
-        `SELECT * FROM ${db}."payments" WHERE stage_id = $1 AND reference = $2`,
-        [stageId, reference]
-      );
-      payment = existing.rows[0];
-      if (!payment) throw new Error('Payment reference conflict could not be resolved.');
-      if (payment.kind !== 'receipt' || koboNumber(payment.amount_kobo, 'Recorded payment amount') !== amountKobo || payment.method !== method) {
-        throw commandError(409, 'reference_conflict', 'This payment reference is already recorded with different details.');
-      }
-    }
-
-    const balanceResult = await client.query(
-      `SELECT balance_kobo FROM ${db}."stage_balances" WHERE stage_id = $1`,
-      [stageId]
-    );
-    if (!balanceResult.rows.length) throw new Error('Payment stage balance was not available.');
-    const balanceKobo = koboNumber(balanceResult.rows[0].balance_kobo, 'Stage balance');
-    const statusResult = await client.query(
-      `SELECT count(*) FILTER (WHERE b.balance_kobo <= 0)::integer AS settled,
-              count(*)::integer AS total,
-              coalesce(sum(b.paid_kobo), 0)::bigint AS paid
-       FROM ${db}."stage_balances" b WHERE b.invoice_id = $1`,
-      [stage.invoice_id]
-    );
-    const totals = statusResult.rows[0];
-    const paid = koboNumber(totals.paid, 'Invoice paid total');
-    const status = Number(totals.settled) === Number(totals.total) ? 'paid' : paid > 0 ? 'partial' : 'issued';
-    await client.query(
-      `UPDATE ${db}."invoices" SET status = $2 WHERE id = $1 AND installer_id = $3 AND status <> 'void'`,
-      [stage.invoice_id, status, installerId]
-    );
-    const overpaid = balanceKobo < 0;
-    await client.query(
-      `INSERT INTO ${db}."audit_log" (installer_id, actor, action, entity, entity_id, args)
-       VALUES ($1, $2, 'payment.record', 'payment', $3, $4::jsonb)`,
-      [installerId, `installer:${installerId}`, payment.id, JSON.stringify({ amountKobo, method, reference, overpaid })]
-    );
-    const response = { payment, balanceKobo, overpaid };
+    const response = await recordPaymentWithinTransaction(client, installerId, { stageId, amountKobo, method, reference }, db);
     await client.query(
       `UPDATE ${db}."command_log" SET response = $2::jsonb WHERE idempotency_key = $1 AND installer_id = $3 AND command = 'payment.record'`,
       [idempotencyKey, JSON.stringify(response), installerId]
@@ -128,6 +71,56 @@ async function recordPayment(pool, installerId, input, { schema = 'public' } = {
   } finally {
     client.release();
   }
+}
+
+async function recordPaymentWithinTransaction(client, installerId, { stageId, amountKobo, method, reference = null }, db) {
+  const selected = await client.query(
+    `SELECT s.id, s.invoice_id, i.installer_id, i.status AS invoice_status
+     FROM ${db}."invoice_stages" s JOIN ${db}."invoices" i ON i.id = s.invoice_id
+     WHERE s.id = $1 FOR UPDATE OF s, i`,
+    [stageId]
+  );
+  const stage = selected.rows[0];
+  if (!stage || stage.installer_id !== installerId) throw commandError(404, 'not_found', 'Invoice stage not found.');
+  if (stage.invoice_status === 'void' || stage.invoice_status === 'draft') throw commandError(409, 'invoice_not_open', 'Invoice is not open for payment.');
+
+  const inserted = await client.query(
+    `INSERT INTO ${db}."payments" (stage_id, kind, amount_kobo, method, reference, confirmed_by)
+     VALUES ($1, 'receipt', $2, $3, $4, $5)
+     ON CONFLICT (stage_id, reference) WHERE reference IS NOT NULL DO NOTHING RETURNING *`,
+    [stageId, amountKobo, method, reference, installerId]
+  );
+  let payment = inserted.rows[0];
+  if (!payment && reference !== null) {
+    const existing = await client.query(`SELECT * FROM ${db}."payments" WHERE stage_id = $1 AND reference = $2`, [stageId, reference]);
+    payment = existing.rows[0];
+    if (!payment) throw new Error('Payment reference conflict could not be resolved.');
+    if (payment.kind !== 'receipt' || koboNumber(payment.amount_kobo, 'Recorded payment amount') !== amountKobo || payment.method !== method) {
+      throw commandError(409, 'reference_conflict', 'This payment reference is already recorded with different details.');
+    }
+  }
+
+  const balanceResult = await client.query(`SELECT balance_kobo FROM ${db}."stage_balances" WHERE stage_id = $1`, [stageId]);
+  if (!balanceResult.rows.length) throw new Error('Payment stage balance was not available.');
+  const balanceKobo = koboNumber(balanceResult.rows[0].balance_kobo, 'Stage balance');
+  const statusResult = await client.query(
+    `SELECT count(*) FILTER (WHERE b.balance_kobo <= 0)::integer AS settled,
+            count(*)::integer AS total,
+            coalesce(sum(b.paid_kobo), 0)::bigint AS paid
+     FROM ${db}."stage_balances" b WHERE b.invoice_id = $1`,
+    [stage.invoice_id]
+  );
+  const totals = statusResult.rows[0];
+  const paid = koboNumber(totals.paid, 'Invoice paid total');
+  const status = Number(totals.settled) === Number(totals.total) ? 'paid' : paid > 0 ? 'partial' : 'issued';
+  await client.query(`UPDATE ${db}."invoices" SET status = $2 WHERE id = $1 AND installer_id = $3 AND status <> 'void'`, [stage.invoice_id, status, installerId]);
+  const overpaid = balanceKobo < 0;
+  await client.query(
+    `INSERT INTO ${db}."audit_log" (installer_id, actor, action, entity, entity_id, args)
+     VALUES ($1, $2, 'payment.record', 'payment', $3, $4::jsonb)`,
+    [installerId, `installer:${installerId}`, payment.id, JSON.stringify({ amountKobo, method, reference, overpaid })]
+  );
+  return { payment, balanceKobo, overpaid };
 }
 
 async function reversePayment(pool, installerId, input, { schema = 'public' } = {}) {
@@ -226,4 +219,4 @@ async function reversePayment(pool, installerId, input, { schema = 'public' } = 
   }
 }
 
-module.exports = { recordPayment, reversePayment };
+module.exports = { recordPayment, reversePayment, recordPaymentWithinTransaction, validSchema, commandError };

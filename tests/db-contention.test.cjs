@@ -6,6 +6,7 @@ const { databaseConfig } = require('../postgres-store');
 const { runMigrations } = require('../server/db/migrate');
 const { PostgresRepository } = require('../server/db/repository');
 const { recordPayment, reversePayment } = require('../server/commands/record-payment');
+const { resolveTransferNotice } = require('../server/commands/resolve-notice');
 const { acceptLatestQuote, postCustomerMessage, createTransferNotice, hashPortalToken } = require('../server/commands/customer-actions');
 const { parseInvariantQueries, assertDatabaseInvariants } = require('../scripts/check-invariants');
 const { encryptField, decryptField, needsReencrypt } = require('../server/security');
@@ -103,7 +104,7 @@ test('relational repository accepts 50 concurrent tenant-scoped writes without l
     assert.equal(issuedInvoice.invoice.status, 'issued');
     assert.equal(issuedInvoice.stages.reduce((sum, row) => sum + Number(row.amount_kobo), 0), 100);
     const stage = { rows: [issuedInvoice.stages[0]] };
-    await createTransferNotice(pool, portalToken, {
+    const notice = await createTransferNotice(pool, portalToken, {
       stageId: stage.rows[0].id,
       amountKobo: 60,
       reference: `NOTICE-${randomUUID()}`,
@@ -115,14 +116,18 @@ test('relational repository accepts 50 concurrent tenant-scoped writes without l
       stageId: stage.rows[0].id,
       amountKobo: 60,
       method: 'manual_transfer',
-      reference: `PAY-${randomUUID()}`,
+      reference: notice.reference,
       idempotencyKey: randomUUID()
     };
-    const [firstPayment, repeatedPayment] = await Promise.all([
-      recordPayment(pool, installerId, paymentInput, { schema }),
-      recordPayment(pool, installerId, paymentInput, { schema })
+    const noticeDecisionInput = { noticeId: notice.id, decision: 'accepted', idempotencyKey: randomUUID() };
+    const [firstDecision, repeatedDecision] = await Promise.all([
+      resolveTransferNotice(pool, installerId, noticeDecisionInput, { schema }),
+      resolveTransferNotice(pool, installerId, noticeDecisionInput, { schema })
     ]);
-    assert.deepEqual(repeatedPayment, firstPayment);
+    assert.deepEqual(repeatedDecision, firstDecision);
+    assert.equal(firstDecision.notice.status, 'accepted');
+    assert.equal(firstDecision.notice.payment_id, firstDecision.payment.id);
+    const firstPayment = firstDecision;
     assert.equal(firstPayment.balanceKobo, 40);
     assert.equal(firstPayment.overpaid, false);
     const payment = firstPayment.payment;
@@ -130,6 +135,22 @@ test('relational repository accepts 50 concurrent tenant-scoped writes without l
     assert.equal(retriedReference.payment.id, payment.id);
     assert.equal(retriedReference.balanceKobo, 40);
     await assert.rejects(recordPayment(pool, randomUUID(), paymentInput, { schema }), (error) => error.code === 'idempotency_conflict');
+    const rejectedNotice = await createTransferNotice(pool, portalToken, {
+      stageId: stage.rows[0].id,
+      amountKobo: 10,
+      reference: `REJECT-${randomUUID()}`,
+      senderName: 'Test Customer'
+    }, { schema });
+    const beforeRejectCount = await pool.query(`SELECT count(*)::integer AS count FROM "${schema}".payments`);
+    const rejection = await resolveTransferNotice(pool, installerId, {
+      noticeId: rejectedNotice.id,
+      decision: 'rejected',
+      idempotencyKey: randomUUID()
+    }, { schema });
+    assert.equal(rejection.notice.status, 'rejected');
+    assert.equal(rejection.notice.payment_id, null);
+    const afterRejectCount = await pool.query(`SELECT count(*)::integer AS count FROM "${schema}".payments`);
+    assert.equal(afterRejectCount.rows[0].count, beforeRejectCount.rows[0].count);
     const reversalInput = { paymentId: payment.id, amountKobo: 50, note: 'Correction', idempotencyKey: randomUUID() };
     const [firstReversal, repeatedReversal] = await Promise.all([
       reversePayment(pool, installerId, reversalInput, { schema }),

@@ -5,7 +5,7 @@
   "description": "Solar installer project and customer workspace",
   "scripts": {
     "start": "node server.js",
-    "test": "node --test smoke-test.js tests/sizing.test.cjs tests/sun-hours.test.cjs tests/db-migrate.test.cjs tests/db-repository.test.cjs tests/db-contention.test.cjs tests/db-invariants.test.cjs tests/record-payment.test.cjs tests/customer-actions.test.cjs tests/state-machines.test.cjs tests/field-security.test.cjs tests/invoice-command.test.cjs",
+    "test": "node --test smoke-test.js tests/sizing.test.cjs tests/sun-hours.test.cjs tests/db-migrate.test.cjs tests/db-repository.test.cjs tests/db-contention.test.cjs tests/db-invariants.test.cjs tests/record-payment.test.cjs tests/customer-actions.test.cjs tests/resolve-notice.test.cjs tests/state-machines.test.cjs tests/field-security.test.cjs tests/invoice-command.test.cjs",
     "sun-hours": "node scripts/sun-hours.js",
     "encrypt-store": "node encrypt-store.js",
     "restore-store": "node restore-store.js",
