@@ -320,7 +320,10 @@ test('quote electrical review compares panel and inverter nameplate limits and f
   const app = fs.readFileSync(path.join(root, 'app.js'), 'utf8');
   assert.match(app, /window\.SunwiseQuoteReview\.reviewQuote\(db\.catalog,project\.items,project\.design\)/, 'save an engineering-review snapshot when new quotes are created and edited');
   assert.match(app, /recommendPanelQuantity\(panel,inverter,design\.pv\)/, 'adjust the suggested panel count only when recorded specs and inverter limits permit it');
-  assert.match(app, /Electrical design review · required before installation/);
+  assert.match(app, /Electrical design review/);
+  assert.match(app, /Complete nameplate specifications are missing for/);
+  assert.match(app, /open-inventory-review/);
+  assert.match(app, /\.modal \.detail-cards.*\.modal \.portal-hero/);
   assert.match(app, /if\(portalMode\|\|!project/ , 'do not expose installer-only technical review notes to customers');
 });
 
@@ -1214,7 +1217,7 @@ test('account settings have a clear responsive verification layout and expose th
   const server = fs.readFileSync(path.join(root, 'server.js'), 'utf8');
   const styles = fs.readFileSync(path.join(root, 'styles.css'), 'utf8');
   assert.match(shell, /account-settings\.js\?v=\d+/);
-  assert.match(shell, /app\.js\?v=107/);
+  assert.match(shell, /app\.js\?v=108/);
   assert.match(account, /class="settings-section"/);
   assert.match(account, /Email codes are unavailable until an email API or SMTP provider is configured/);
   assert.match(account, /SMS codes are unavailable until Messaging\.ng or Twilio is configured/);
