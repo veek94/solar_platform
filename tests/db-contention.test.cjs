@@ -5,7 +5,7 @@ const { Pool } = require('pg');
 const { databaseConfig } = require('../postgres-store');
 const { runMigrations } = require('../server/db/migrate');
 const { PostgresRepository } = require('../server/db/repository');
-const { recordPayment } = require('../server/commands/record-payment');
+const { recordPayment, reversePayment } = require('../server/commands/record-payment');
 const { acceptLatestQuote, postCustomerMessage, createTransferNotice, hashPortalToken } = require('../server/commands/customer-actions');
 const { parseInvariantQueries, assertDatabaseInvariants } = require('../scripts/check-invariants');
 const { encryptField, decryptField, needsReencrypt } = require('../server/security');
@@ -123,6 +123,19 @@ test('relational repository accepts 50 concurrent tenant-scoped writes without l
     assert.equal(retriedReference.payment.id, payment.id);
     assert.equal(retriedReference.balanceKobo, 40);
     await assert.rejects(recordPayment(pool, randomUUID(), paymentInput, { schema }), (error) => error.code === 'idempotency_conflict');
+    const reversalInput = { paymentId: payment.id, amountKobo: 50, note: 'Correction', idempotencyKey: randomUUID() };
+    const [firstReversal, repeatedReversal] = await Promise.all([
+      reversePayment(pool, installerId, reversalInput, { schema }),
+      reversePayment(pool, installerId, reversalInput, { schema })
+    ]);
+    assert.deepEqual(repeatedReversal, firstReversal);
+    assert.equal(firstReversal.payment.kind, 'reversal');
+    assert.equal(firstReversal.balanceKobo, 90);
+    await assert.rejects(reversePayment(pool, installerId, {
+      ...reversalInput,
+      amountKobo: 11,
+      idempotencyKey: randomUUID()
+    }, { schema }), (error) => error.code === 'amount_exceeds_remaining');
     const client = await pool.connect();
     try {
       const sql = await fs.readFile(path.join(__dirname, '..', 'scripts', 'invariants.sql'), 'utf8');
