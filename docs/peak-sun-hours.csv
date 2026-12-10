@@ -1,0 +1,38 @@
+state,capital,design_psh,annual_psh,source,period,plane
+Abia,Umuahia,3.79,4.56,NASA POWER,2015-2024,horizontal
+Adamawa,Yola,4.69,5.7,NASA POWER,2015-2024,horizontal
+Akwa Ibom,Uyo,3.79,4.56,NASA POWER,2015-2024,horizontal
+Anambra,Awka,4,4.77,NASA POWER,2015-2024,horizontal
+Bauchi,Bauchi,5.03,5.78,NASA POWER,2015-2024,horizontal
+Bayelsa,Yenagoa,3.32,4.22,NASA POWER,2015-2024,horizontal
+Benue,Makurdi,4.2,5.07,NASA POWER,2015-2024,horizontal
+Borno,Maiduguri,4.98,5.91,NASA POWER,2015-2024,horizontal
+Cross River,Calabar,3.27,4.24,NASA POWER,2015-2024,horizontal
+Delta,Asaba,3.9,4.61,NASA POWER,2015-2024,horizontal
+Ebonyi,Abakaliki,4.09,4.93,NASA POWER,2015-2024,horizontal
+Edo,Benin City,3.67,4.48,NASA POWER,2015-2024,horizontal
+Ekiti,Ado-Ekiti,3.88,4.74,NASA POWER,2015-2024,horizontal
+Enugu,Enugu,4,4.77,NASA POWER,2015-2024,horizontal
+FCT,Abuja,4.06,5.28,NASA POWER,2015-2024,horizontal
+Gombe,Gombe,4.87,5.8,NASA POWER,2015-2024,horizontal
+Imo,Owerri,3.79,4.56,NASA POWER,2015-2024,horizontal
+Jigawa,Dutse,5.23,5.84,NASA POWER,2015-2024,horizontal
+Kaduna,Kaduna,4.42,5.59,NASA POWER,2015-2024,horizontal
+Kano,Kano,5.33,5.95,NASA POWER,2015-2024,horizontal
+Katsina,Katsina,5.07,5.85,NASA POWER,2015-2024,horizontal
+Kebbi,Birnin Kebbi,5.05,5.78,NASA POWER,2015-2024,horizontal
+Kogi,Lokoja,4.16,4.88,NASA POWER,2015-2024,horizontal
+Kwara,Ilorin,3.99,5.04,NASA POWER,2015-2024,horizontal
+Lagos,Ikeja,3.82,4.61,NASA POWER,2015-2024,horizontal
+Nasarawa,Lafia,4.22,5.23,NASA POWER,2015-2024,horizontal
+Niger,Minna,4.13,5.21,NASA POWER,2015-2024,horizontal
+Ogun,Abeokuta,3.62,4.65,NASA POWER,2015-2024,horizontal
+Ondo,Akure,3.88,4.74,NASA POWER,2015-2024,horizontal
+Osun,Oshogbo,3.57,4.61,NASA POWER,2015-2024,horizontal
+Oyo,Ibadan,3.62,4.65,NASA POWER,2015-2024,horizontal
+Plateau,Jos,4.07,5.3,NASA POWER,2015-2024,horizontal
+Rivers,Port Harcourt,3.24,4.16,NASA POWER,2015-2024,horizontal
+Sokoto,Sokoto,5.33,5.96,NASA POWER,2015-2024,horizontal
+Taraba,Jalingo,4.28,5.4,NASA POWER,2015-2024,horizontal
+Yobe,Damaturu,5.19,5.96,NASA POWER,2015-2024,horizontal
+Zamfara,Gusau,4.96,5.83,NASA POWER,2015-2024,horizontal

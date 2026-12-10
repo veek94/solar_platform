@@ -376,6 +376,9 @@ test('workspace API serves the shared design engine and replaces client-supplied
   const sharedScript = await fetch(`${server.base}/shared/sizing.js`);
   assert.equal(sharedScript.status, 200);
   assert.match(await sharedScript.text(), /SunwiseEngineeringSizing/);
+  const solarResource = await fetch(`${server.base}/peak-sun-hours.json`).then(response => response.json());
+  assert.equal(solarResource.states.LAGOS.source, 'NASA POWER');
+  assert.notEqual(solarResource.states.LAGOS.design, solarResource.states.KANO.design);
 
   let response = await api(server, '/api/workspace', { cookie });
   const project = {
@@ -391,6 +394,24 @@ test('workspace API serves the shared design engine and replaces client-supplied
   assert.equal(saved.raw.energy, 400);
   assert.notEqual(saved.inverter, 999);
   assert.equal(saved.sizingVersion, '3.0.0');
+
+  const profiledProject = {
+    id: 'profiled-project', name: 'Backup profile check', state: 'Lagos', psh: solarResource.states.LAGOS.design,
+    pshSource: 'client supplied value', pshVerified: true, surveyMode: 'aggregate',
+    aggregateLoad: { dailyEnergyKwh: 24, peakLoadKw: 2, backupHours: 6 },
+    backupWindow: { start: 18, end: 24 }, loadProfile: { night: 0.1, day: 0.3, evening: 0.6 },
+    design: { backupEnergy: 999, assumptionsSnapshot: { untrusted: true } }
+  };
+  response = await api(server, '/api/workspace', { cookie });
+  const profiledWorkspace = { ...response.data.workspace, projects: [profiledProject] };
+  response = await api(server, '/api/workspace', { method: 'PUT', cookie, body: { baseVersion: response.data.version, workspace: profiledWorkspace } });
+  assert.equal(response.response.status, 200);
+  response = await api(server, '/api/workspace', { cookie });
+  const profileSaved = response.data.workspace.projects[0];
+  assert.equal(profileSaved.design.backupEnergy, 14.4);
+  assert.equal(profileSaved.design.assumptions.batteryShare, 0.7);
+  assert.equal(profileSaved.design.assumptionsSnapshot.pshSource.startsWith('NASA POWER'), true);
+  assert.equal(profileSaved.design.assumptionsSnapshot.untrusted, undefined);
 });
 
 test('equipment catalog keeps installation add-ons inside the main equipment flow', () => {

@@ -1,0 +1,306 @@
+{
+  "source": "NASA POWER",
+  "period": "2015–2024",
+  "parameter": "ALLSKY_SFC_SW_DWN",
+  "plane": "horizontal",
+  "tiltGainApplied": false,
+  "updatedAt": "2026-12-10T07:44:59.090Z",
+  "states": {
+    "ABIA": {
+      "design": 3.79,
+      "annual": 4.56,
+      "capital": "Umuahia",
+      "latitude": 5.532,
+      "longitude": 7.486,
+      "source": "NASA POWER"
+    },
+    "ADAMAWA": {
+      "design": 4.69,
+      "annual": 5.7,
+      "capital": "Yola",
+      "latitude": 9.203,
+      "longitude": 12.495,
+      "source": "NASA POWER"
+    },
+    "AKWAIBOM": {
+      "design": 3.79,
+      "annual": 4.56,
+      "capital": "Uyo",
+      "latitude": 5.051,
+      "longitude": 7.933,
+      "source": "NASA POWER"
+    },
+    "ANAMBRA": {
+      "design": 4,
+      "annual": 4.77,
+      "capital": "Awka",
+      "latitude": 6.211,
+      "longitude": 7.072,
+      "source": "NASA POWER"
+    },
+    "BAUCHI": {
+      "design": 5.03,
+      "annual": 5.78,
+      "capital": "Bauchi",
+      "latitude": 10.315,
+      "longitude": 9.844,
+      "source": "NASA POWER"
+    },
+    "BAYELSA": {
+      "design": 3.32,
+      "annual": 4.22,
+      "capital": "Yenagoa",
+      "latitude": 4.924,
+      "longitude": 6.264,
+      "source": "NASA POWER"
+    },
+    "BENUE": {
+      "design": 4.2,
+      "annual": 5.07,
+      "capital": "Makurdi",
+      "latitude": 7.732,
+      "longitude": 8.539,
+      "source": "NASA POWER"
+    },
+    "BORNO": {
+      "design": 4.98,
+      "annual": 5.91,
+      "capital": "Maiduguri",
+      "latitude": 11.832,
+      "longitude": 13.151,
+      "source": "NASA POWER"
+    },
+    "CROSSRIVER": {
+      "design": 3.27,
+      "annual": 4.24,
+      "capital": "Calabar",
+      "latitude": 4.951,
+      "longitude": 8.325,
+      "source": "NASA POWER"
+    },
+    "DELTA": {
+      "design": 3.9,
+      "annual": 4.61,
+      "capital": "Asaba",
+      "latitude": 6.198,
+      "longitude": 6.733,
+      "source": "NASA POWER"
+    },
+    "EBONYI": {
+      "design": 4.09,
+      "annual": 4.93,
+      "capital": "Abakaliki",
+      "latitude": 6.324,
+      "longitude": 8.113,
+      "source": "NASA POWER"
+    },
+    "EDO": {
+      "design": 3.67,
+      "annual": 4.48,
+      "capital": "Benin City",
+      "latitude": 6.335,
+      "longitude": 5.603,
+      "source": "NASA POWER"
+    },
+    "EKITI": {
+      "design": 3.88,
+      "annual": 4.74,
+      "capital": "Ado-Ekiti",
+      "latitude": 7.623,
+      "longitude": 5.221,
+      "source": "NASA POWER"
+    },
+    "ENUGU": {
+      "design": 4,
+      "annual": 4.77,
+      "capital": "Enugu",
+      "latitude": 6.458,
+      "longitude": 7.546,
+      "source": "NASA POWER"
+    },
+    "FCT": {
+      "design": 4.06,
+      "annual": 5.28,
+      "capital": "Abuja",
+      "latitude": 9.076,
+      "longitude": 7.398,
+      "source": "NASA POWER"
+    },
+    "GOMBE": {
+      "design": 4.87,
+      "annual": 5.8,
+      "capital": "Gombe",
+      "latitude": 10.289,
+      "longitude": 11.167,
+      "source": "NASA POWER"
+    },
+    "IMO": {
+      "design": 3.79,
+      "annual": 4.56,
+      "capital": "Owerri",
+      "latitude": 5.489,
+      "longitude": 7.035,
+      "source": "NASA POWER"
+    },
+    "JIGAWA": {
+      "design": 5.23,
+      "annual": 5.84,
+      "capital": "Dutse",
+      "latitude": 11.759,
+      "longitude": 9.339,
+      "source": "NASA POWER"
+    },
+    "KADUNA": {
+      "design": 4.42,
+      "annual": 5.59,
+      "capital": "Kaduna",
+      "latitude": 10.523,
+      "longitude": 7.438,
+      "source": "NASA POWER"
+    },
+    "KANO": {
+      "design": 5.33,
+      "annual": 5.95,
+      "capital": "Kano",
+      "latitude": 12.002,
+      "longitude": 8.592,
+      "source": "NASA POWER"
+    },
+    "KATSINA": {
+      "design": 5.07,
+      "annual": 5.85,
+      "capital": "Katsina",
+      "latitude": 12.99,
+      "longitude": 7.601,
+      "source": "NASA POWER"
+    },
+    "KEBBI": {
+      "design": 5.05,
+      "annual": 5.78,
+      "capital": "Birnin Kebbi",
+      "latitude": 12.453,
+      "longitude": 4.197,
+      "source": "NASA POWER"
+    },
+    "KOGI": {
+      "design": 4.16,
+      "annual": 4.88,
+      "capital": "Lokoja",
+      "latitude": 7.802,
+      "longitude": 6.734,
+      "source": "NASA POWER"
+    },
+    "KWARA": {
+      "design": 3.99,
+      "annual": 5.04,
+      "capital": "Ilorin",
+      "latitude": 8.496,
+      "longitude": 4.542,
+      "source": "NASA POWER"
+    },
+    "LAGOS": {
+      "design": 3.82,
+      "annual": 4.61,
+      "capital": "Ikeja",
+      "latitude": 6.601,
+      "longitude": 3.351,
+      "source": "NASA POWER"
+    },
+    "NASARAWA": {
+      "design": 4.22,
+      "annual": 5.23,
+      "capital": "Lafia",
+      "latitude": 8.493,
+      "longitude": 8.515,
+      "source": "NASA POWER"
+    },
+    "NIGER": {
+      "design": 4.13,
+      "annual": 5.21,
+      "capital": "Minna",
+      "latitude": 9.613,
+      "longitude": 6.557,
+      "source": "NASA POWER"
+    },
+    "OGUN": {
+      "design": 3.62,
+      "annual": 4.65,
+      "capital": "Abeokuta",
+      "latitude": 7.147,
+      "longitude": 3.361,
+      "source": "NASA POWER"
+    },
+    "ONDO": {
+      "design": 3.88,
+      "annual": 4.74,
+      "capital": "Akure",
+      "latitude": 7.257,
+      "longitude": 5.205,
+      "source": "NASA POWER"
+    },
+    "OSUN": {
+      "design": 3.57,
+      "annual": 4.61,
+      "capital": "Oshogbo",
+      "latitude": 7.782,
+      "longitude": 4.541,
+      "source": "NASA POWER"
+    },
+    "OYO": {
+      "design": 3.62,
+      "annual": 4.65,
+      "capital": "Ibadan",
+      "latitude": 7.377,
+      "longitude": 3.947,
+      "source": "NASA POWER"
+    },
+    "PLATEAU": {
+      "design": 4.07,
+      "annual": 5.3,
+      "capital": "Jos",
+      "latitude": 9.896,
+      "longitude": 8.858,
+      "source": "NASA POWER"
+    },
+    "RIVERS": {
+      "design": 3.24,
+      "annual": 4.16,
+      "capital": "Port Harcourt",
+      "latitude": 4.815,
+      "longitude": 7.049,
+      "source": "NASA POWER"
+    },
+    "SOKOTO": {
+      "design": 5.33,
+      "annual": 5.96,
+      "capital": "Sokoto",
+      "latitude": 13.062,
+      "longitude": 5.243,
+      "source": "NASA POWER"
+    },
+    "TARABA": {
+      "design": 4.28,
+      "annual": 5.4,
+      "capital": "Jalingo",
+      "latitude": 8.893,
+      "longitude": 11.359,
+      "source": "NASA POWER"
+    },
+    "YOBE": {
+      "design": 5.19,
+      "annual": 5.96,
+      "capital": "Damaturu",
+      "latitude": 11.747,
+      "longitude": 11.96,
+      "source": "NASA POWER"
+    },
+    "ZAMFARA": {
+      "design": 4.96,
+      "annual": 5.83,
+      "capital": "Gusau",
+      "latitude": 12.17,
+      "longitude": 6.664,
+      "source": "NASA POWER"
+    }
+  }
+}

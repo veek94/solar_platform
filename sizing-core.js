@@ -41,11 +41,11 @@
       dod: Number(params.batteryUsablePct) / 100
     };
   }
-  function fromLoads(loads, peakSunHours, params) {
+  function fromLoads(loads, peakSunHours, params, batteryShare = 0) {
     const a = assumptions(params);
     const inv = engine.requiredInverter(loads, a);
     const bat = engine.requiredBattery(loads, 'lifepo4', a);
-    const pv = engine.requiredPvWp(loads, { psh: Number(peakSunHours) }, a);
+    const pv = engine.requiredPvWp(loads, { psh: Number(peakSunHours), batteryShare }, a);
     const ceilTo = (value, step) => Math.ceil((value - 1e-9) / step) * step;
     const round = value => +value.toFixed(2);
     const energy = loads.dailyWh / 1000;
@@ -61,10 +61,23 @@
       battery: round(Math.max(Number(params.minBattery), ceilTo(batteryTarget, Number(params.batteryStep)))),
       pv: round(Math.max(Number(params.minPv), ceilTo(pvTarget, Number(params.pvStep)))),
       raw: { energy: loads.dailyWh, backupEnergy: loads.backupWh, runningW: loads.runningW, surgeExtraW: loads.surgeExtraW, peak: loads.peakW, inverterTarget, batteryTarget, pvTarget },
-      assumptions: { ...engine.DEFAULTS, ...a, psh: Number(peakSunHours) }
+      assumptions: { ...engine.DEFAULTS, ...a, psh: Number(peakSunHours), batteryShare }
     };
   }
-  function calculateDesign(appliances, peakSunHours, params = DEFAULT_SIZING_PARAMS) {
+  function sizingContext(context = {}) {
+    const window = context.window || { start: 0, end: 24 };
+    const profile = context.profile || engine.FLAT_PROFILE;
+    for (const key of ['night', 'day', 'evening']) {
+      if (!Number.isFinite(Number(profile[key])) || Number(profile[key]) < 0 || Number(profile[key]) > 1) {
+        throw new RangeError('Load profile shares must be between 0 and 1.');
+      }
+    }
+    if (Math.abs(profile.night + profile.day + profile.evening - 1) > 1e-6) {
+      throw new RangeError('Load profile shares must sum to 1.');
+    }
+    return { window, profile: { night: Number(profile.night), day: Number(profile.day), evening: Number(profile.evening) } };
+  }
+  function calculateDesign(appliances, peakSunHours, params = DEFAULT_SIZING_PARAMS, context = {}) {
     if (!Array.isArray(appliances) || appliances.length === 0) throw new TypeError('At least one appliance is required.');
     if (!Number.isFinite(Number(peakSunHours)) || Number(peakSunHours) <= 0) throw new RangeError('Peak sun hours must be greater than zero.');
     if (!isSizingParamsValid(params)) throw new RangeError('Sizing assumptions are invalid.');
@@ -88,10 +101,12 @@
         hoursPerDay: Number(item.hours), hoursInWindow: Number(item.backupHours ?? 0)
       };
     });
-    const loads = engine.computeLoads({ appliances: normalized, window: { start: 0, end: 24 } });
-    return fromLoads(loads, peakSunHours, params);
+    const normalizedContext = sizingContext(context);
+    const window = normalizedContext.window;
+    const loads = engine.computeLoads({ appliances: normalized, window });
+    return fromLoads(loads, peakSunHours, params, context.offGrid ? engine.batteryShareFromProfile(normalizedContext.profile) : 0);
   }
-  function calculateAggregateLoadDesign(load, peakSunHours, params = DEFAULT_SIZING_PARAMS) {
+  function calculateAggregateLoadDesign(load, peakSunHours, params = DEFAULT_SIZING_PARAMS, context = {}) {
     const dailyEnergyKwh = Number(load?.dailyEnergyKwh);
     const peakLoadKw = Number(load?.peakLoadKw);
     const backupHours = Number(load?.backupHours);
@@ -100,14 +115,11 @@
       || dailyEnergyKwh > peakLoadKw * 24) {
       throw new RangeError('Enter valid daily energy, peak load, and backup duration values.');
     }
-    const loads = {
-      dailyWh: dailyEnergyKwh * 1000,
-      backupWh: dailyEnergyKwh * 1000 * backupHours / 24,
-      runningW: peakLoadKw * 1000,
-      surgeExtraW: 0,
-      peakW: peakLoadKw * 1000
-    };
-    return fromLoads(loads, peakSunHours, params);
+    const normalizedContext = sizingContext(context);
+    const window = context.window || normalizedContext.window;
+    const profile = normalizedContext.profile;
+    const loads = engine.computeLoadsAggregate({ dailyWh: dailyEnergyKwh * 1000, runningW: peakLoadKw * 1000, window, profile });
+    return fromLoads(loads, peakSunHours, params, context.offGrid ? engine.batteryShareFromProfile(profile) : 0);
   }
   return { SIZING_VERSION, DEFAULT_SIZING_PARAMS, isSizingParamsValid, calculateDesign, calculateAggregateLoadDesign, engineeringEngine: engine };
 });

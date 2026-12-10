@@ -9,6 +9,7 @@ const { encodeStore, decodeStore, loadEncryptionKey } = require('./store-crypto'
 const { calculateDesign: calculateSharedDesign, calculateAggregateLoadDesign: calculateSharedAggregateDesign, DEFAULT_SIZING_PARAMS } = require('./sizing-core');
 
 const root = __dirname;
+const peakSunHoursConfig = (() => { try { return JSON.parse(fs.readFileSync(path.join(root, 'peak-sun-hours.json'), 'utf8')); } catch { return { states: {} }; } })();
 const scrypt = promisify(crypto.scrypt);
 const PASSWORD_KDF_CURRENT = Object.freeze({ algorithm: 'scrypt', cost: 32768, blockSize: 8, parallelization: 1, keyLength: 64 });
 const PASSWORD_KDF_LEGACY = Object.freeze({ algorithm: 'scrypt', cost: 16384, blockSize: 8, parallelization: 1, keyLength: 64 });
@@ -177,10 +178,11 @@ const mime = {
   '.html': 'text/html; charset=utf-8',
   '.css': 'text/css; charset=utf-8',
   '.js': 'text/javascript; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
   '.svg': 'image/svg+xml',
   '.webmanifest': 'application/manifest+json; charset=utf-8'
 };
-const publicFiles = new Set(['landing.html', 'landing.js', 'index.html', 'styles.css', 'app.js', 'sizing-core.js', 'shared/sizing.js', 'catalog-specs.js', 'quote-review.js', 'account-settings.js', 'startup.js', 'dashboard-greeting.js', 'catalog-restore.js', 'workspace-features.js', 'manifest.webmanifest', 'sunwise-icon.svg', 'service-worker.js', 'robots.txt']);
+const publicFiles = new Set(['landing.html', 'landing.js', 'index.html', 'styles.css', 'app.js', 'sizing-core.js', 'shared/sizing.js', 'catalog-specs.js', 'quote-review.js', 'account-settings.js', 'startup.js', 'dashboard-greeting.js', 'catalog-restore.js', 'workspace-features.js', 'survey-engineering.js', 'peak-sun-hours.json', 'manifest.webmanifest', 'sunwise-icon.svg', 'service-worker.js', 'robots.txt']);
 const dataDir = process.env.DATA_DIR ? path.resolve(process.env.DATA_DIR) : path.join(root, 'data');
 const storeFile = path.join(dataDir, 'store.json');
 const sessionDuration = 7 * 24 * 60 * 60 * 1000;
@@ -564,9 +566,36 @@ function recalculateWorkspaceDesigns(workspace) {
     const psh = Number(project.psh);
     try {
       if (project.surveyMode === 'aggregate' && project.aggregateLoad) {
-        project.design = calculateSharedAggregateDesign(project.aggregateLoad, psh, params);
+        project.design = calculateSharedAggregateDesign(project.aggregateLoad, psh, params, {
+          window: project.backupWindow || { start: 0, end: Number(project.aggregateLoad.backupHours) || 24 },
+          profile: project.loadProfile,
+          offGrid: true
+        });
       } else if (Array.isArray(project.appliances) && project.appliances.length) {
-        project.design = calculateSharedDesign(project.appliances, psh, params);
+        project.design = calculateSharedDesign(project.appliances, psh, params, {
+          window: project.backupWindow || { start: 0, end: 24 },
+          profile: project.loadProfile,
+          offGrid: true
+        });
+      }
+      if (project.design && Object.keys(project.design).length) {
+        project.pshSource = String(project.pshSource || 'Unverified peak sun-hours estimate').slice(0, 180);
+        const stateKey = String(project.state || '').normalize('NFKD').replace(/[^A-Za-z0-9]/g, '').toUpperCase();
+        const solarResource = peakSunHoursConfig.states?.[stateKey];
+        const resourceMatches = solarResource && Math.abs(Number(solarResource.design) - psh) < 0.005;
+        project.pshVerified = Boolean(resourceMatches);
+        if (resourceMatches) project.pshSource = `${solarResource.source || peakSunHoursConfig.source || 'NASA POWER'} · ${peakSunHoursConfig.period || '2015–2024'} · horizontal plane`;
+        else project.pshSource = `Unverified installer estimate · ${psh} peak sun hours`;
+        project.designAssumptions = {
+          sizingVersion: project.design.sizingVersion,
+          peakSunHours: psh,
+          pshSource: project.pshSource,
+          pshVerified: project.pshVerified,
+          designParams: params,
+          backupWindow: project.backupWindow || { start: 0, end: 24 },
+          loadProfile: project.loadProfile || { night: 0.25, day: 0.5, evening: 0.25 }
+        };
+        project.design.assumptionsSnapshot = structuredClone(project.designAssumptions);
       }
     } catch (error) {
       const invalid = new Error(`Project ${String(project.name || project.id || '').slice(0, 80)} has invalid survey sizing inputs: ${error.message}`);
@@ -768,7 +797,7 @@ function customerView(installer, project) {
   }));
   const profile = installer.businessProfile || {}, verification = contactVerificationStatus(installer);
   const businessContact = { businessName:String(profile.businessName||installer.name||'Installer').slice(0,120), email:installer.email, phone:String(profile.phone||'').slice(0,40), address:String(profile.address||'').slice(0,200), verified:verification.canSubmitKyc&&installer.kyc?.status==='Verified' };
-  return { businessName:businessContact.businessName, businessContact, project:{id:project.id,name:project.name,customer:project.customer,city:project.city,state:project.state,address:project.address,status:project.status,validity:project.validity || '14 days',design:project.design,appliances:project.appliances || [],surveyMode:project.surveyMode || 'appliances',aggregateLoad:project.aggregateLoad || null,items:publicItems(project.items),budgetOffers:(project.budgetOffers||[]).map(o=>({id:o.id,title:o.title,amount:o.amount,description:o.description})),customerRequest:project.customerRequest?{status:project.customerRequest.status,message:project.customerRequest.message,budget:project.customerRequest.budget,selectedOfferId:project.customerRequest.selectedOfferId,selectedOfferTitle:project.customerRequest.selectedOfferTitle,selectedOfferAmount:project.customerRequest.selectedOfferAmount}:null,messages:(project.customerMessages || []).map(m=>({from:m.from,message:m.message,createdAt:m.createdAt}))},invoices };
+  return { businessName:businessContact.businessName, businessContact, project:{id:project.id,name:project.name,customer:project.customer,city:project.city,state:project.state,address:project.address,status:project.status,validity:project.validity || '14 days',design:project.design,psh:project.psh,pshSource:project.pshSource || 'Unverified peak sun-hours estimate',appliances:project.appliances || [],surveyMode:project.surveyMode || 'appliances',aggregateLoad:project.aggregateLoad || null,items:publicItems(project.items),budgetOffers:(project.budgetOffers||[]).map(o=>({id:o.id,title:o.title,amount:o.amount,description:o.description})),customerRequest:project.customerRequest?{status:project.customerRequest.status,message:project.customerRequest.message,budget:project.customerRequest.budget,selectedOfferId:project.customerRequest.selectedOfferId,selectedOfferTitle:project.customerRequest.selectedOfferTitle,selectedOfferAmount:project.customerRequest.selectedOfferAmount}:null,messages:(project.customerMessages || []).map(m=>({from:m.from,message:m.message,createdAt:m.createdAt}))},invoices };
 }
 function queuePasswordResetEmail(req, email, token, tokenHash, installerId) {
   const requestProtocol = req.socket.encrypted || req.headers['x-forwarded-proto'] === 'https' ? 'https' : 'http';

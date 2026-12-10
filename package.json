@@ -5,7 +5,8 @@
   "description": "Solar installer project and customer workspace",
   "scripts": {
     "start": "node server.js",
-    "test": "node --test smoke-test.js tests/sizing.test.cjs",
+    "test": "node --test smoke-test.js tests/sizing.test.cjs tests/sun-hours.test.cjs",
+    "sun-hours": "node scripts/sun-hours.js",
     "encrypt-store": "node encrypt-store.js",
     "restore-store": "node restore-store.js",
     "migrate-to-postgres": "node migrate-to-postgres.js",

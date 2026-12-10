@@ -2,6 +2,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const S = require('../shared/sizing.js');
 const U = require('../shared/utils.js');
+const Core = require('../sizing-core.js');
 
 const close = (a, b, eps = 0.5) => assert.ok(Math.abs(a - b) <= eps, `${a} !~ ${b}`);
 
@@ -42,6 +43,22 @@ test('G3 profile: flat reproduces total/24; evening-heavy gives more', () => {
   close(heavy.backupWh, 14400);
   assert.deepEqual(S.windowHours(22, 4), [22, 23, 0, 1, 2, 3]);
   assert.equal(S.windowHours(5, 5).length, 24);
+});
+
+test('survey sizing applies a selected backup window and an aggregate time-of-day profile', () => {
+  const aggregate = Core.calculateAggregateLoadDesign(
+    { dailyEnergyKwh: 24, peakLoadKw: 2, backupHours: 8 }, 4.5, Core.DEFAULT_SIZING_PARAMS,
+    { window: { start: 18, end: 24 }, profile: { night: 0.1, day: 0.3, evening: 0.6 }, offGrid: true }
+  );
+  close(aggregate.backupEnergy, 14.4, 0.01);
+  assert.equal(aggregate.assumptions.batteryShare, 0.7);
+  const detailed = Core.calculateDesign([
+    { name: 'Light', qty: 1, watts: 100, hours: 5, backupHours: 4, useFactor: 1, dutyCycle: 1, isMotor: false }
+  ], 4.5, Core.DEFAULT_SIZING_PARAMS, { window: { start: 18, end: 22 } });
+  close(detailed.backupEnergy, 0.4, 0.01);
+  assert.throws(() => Core.calculateDesign([
+    { name: 'Light', qty: 1, watts: 100, hours: 5, backupHours: 6, isMotor: false }
+  ], 4.5, Core.DEFAULT_SIZING_PARAMS, { window: { start: 18, end: 22 } }), /hoursInWindow/);
 });
 
 const PANEL = { id: 'p550', wp: 550, voc: 49.5, vmp: 41.5, isc: 14, tcVoc: -0.0025, tcVmp: -0.0029 };
