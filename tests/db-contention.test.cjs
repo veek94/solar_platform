@@ -5,6 +5,9 @@ const { Pool } = require('pg');
 const { databaseConfig } = require('../postgres-store');
 const { runMigrations } = require('../server/db/migrate');
 const { PostgresRepository } = require('../server/db/repository');
+const { parseInvariantQueries, assertDatabaseInvariants } = require('../scripts/check-invariants');
+const fs = require('node:fs/promises');
+const path = require('node:path');
 
 test('relational repository accepts 50 concurrent tenant-scoped writes without loss', {
   skip: !process.env.TEST_POSTGRES_URL && 'TEST_POSTGRES_URL is not set'
@@ -33,6 +36,46 @@ test('relational repository accepts 50 concurrent tenant-scoped writes without l
     const count = await pool.query(`SELECT count(*)::integer AS count FROM "${schema}".messages WHERE project_id = $1`, [projectId]);
     assert.equal(count.rows[0].count, 50);
     assert.equal(await repository.appendInstallerMessage(randomUUID(), projectId, 'Cross-tenant write'), null);
+    const quote = await pool.query(
+      `INSERT INTO "${schema}".quotes (project_id, installer_id, number) VALUES ($1, $2, $3) RETURNING id`,
+      [projectId, installerId, `Q-${randomUUID()}`]
+    );
+    const quoteVersion = await pool.query(
+      `INSERT INTO "${schema}".quote_versions (quote_id, version, sizing_version, assumptions, subtotal_kobo, total_kobo, cost_total_kobo)
+       VALUES ($1, 1, 'test-v1', '{}', 100, 100, 80) RETURNING id`,
+      [quote.rows[0].id]
+    );
+    const invoice = await pool.query(
+      `INSERT INTO "${schema}".invoices (project_id, installer_id, quote_version_id, number, status, total_kobo)
+       VALUES ($1, $2, $3, $4, 'issued', 100) RETURNING id`,
+      [projectId, installerId, quoteVersion.rows[0].id, `I-${randomUUID()}`]
+    );
+    const stage = await pool.query(
+      `INSERT INTO "${schema}".invoice_stages (invoice_id, position, label, amount_kobo, due_date, reference_code)
+       VALUES ($1, 1, 'Full payment', 100, current_date, $2) RETURNING id`,
+      [invoice.rows[0].id, `R-${randomUUID()}`]
+    );
+    const payment = await pool.query(
+      `INSERT INTO "${schema}".payments (stage_id, kind, amount_kobo, method, confirmed_by)
+       VALUES ($1, 'receipt', 60, 'manual_transfer', $2) RETURNING id`,
+      [stage.rows[0].id, installerId]
+    );
+    const client = await pool.connect();
+    try {
+      const sql = await fs.readFile(path.join(__dirname, '..', 'scripts', 'invariants.sql'), 'utf8');
+      const queries = parseInvariantQueries(sql);
+      await assertDatabaseInvariants({ client, schema, queries });
+      await assert.rejects(pool.query(`UPDATE "${schema}".payments SET amount_kobo = 1 WHERE id = $1`, [payment.rows[0].id]), /append-only/);
+      await assert.rejects(pool.query(`DELETE FROM "${schema}".payments WHERE id = $1`, [payment.rows[0].id]), /append-only/);
+      await pool.query(
+        `INSERT INTO "${schema}".payments (stage_id, kind, amount_kobo, reverses_id, method, confirmed_by)
+         VALUES ($1, 'reversal', 61, $2, 'manual_transfer', $3)`,
+        [stage.rows[0].id, payment.rows[0].id, installerId]
+      );
+      await assert.rejects(assertDatabaseInvariants({ client, schema, queries }), /Invariant reversal_does_not_exceed_receipt returned 1 row/);
+    } finally {
+      client.release();
+    }
   } finally {
     await pool.query(`DROP SCHEMA IF EXISTS "${schema}" CASCADE`);
     await pool.end();
