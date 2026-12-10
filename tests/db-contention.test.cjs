@@ -5,6 +5,7 @@ const { Pool } = require('pg');
 const { databaseConfig } = require('../postgres-store');
 const { runMigrations } = require('../server/db/migrate');
 const { PostgresRepository } = require('../server/db/repository');
+const { recordPayment } = require('../server/commands/record-payment');
 const { parseInvariantQueries, assertDatabaseInvariants } = require('../scripts/check-invariants');
 const fs = require('node:fs/promises');
 const path = require('node:path');
@@ -55,22 +56,36 @@ test('relational repository accepts 50 concurrent tenant-scoped writes without l
        VALUES ($1, 1, 'Full payment', 100, current_date, $2) RETURNING id`,
       [invoice.rows[0].id, `R-${randomUUID()}`]
     );
-    const payment = await pool.query(
-      `INSERT INTO "${schema}".payments (stage_id, kind, amount_kobo, method, confirmed_by)
-       VALUES ($1, 'receipt', 60, 'manual_transfer', $2) RETURNING id`,
-      [stage.rows[0].id, installerId]
-    );
+    const paymentInput = {
+      stageId: stage.rows[0].id,
+      amountKobo: 60,
+      method: 'manual_transfer',
+      reference: `PAY-${randomUUID()}`,
+      idempotencyKey: randomUUID()
+    };
+    const [firstPayment, repeatedPayment] = await Promise.all([
+      recordPayment(pool, installerId, paymentInput, { schema }),
+      recordPayment(pool, installerId, paymentInput, { schema })
+    ]);
+    assert.deepEqual(repeatedPayment, firstPayment);
+    assert.equal(firstPayment.balanceKobo, 40);
+    assert.equal(firstPayment.overpaid, false);
+    const payment = firstPayment.payment;
+    const retriedReference = await recordPayment(pool, installerId, { ...paymentInput, idempotencyKey: randomUUID() }, { schema });
+    assert.equal(retriedReference.payment.id, payment.id);
+    assert.equal(retriedReference.balanceKobo, 40);
+    await assert.rejects(recordPayment(pool, randomUUID(), paymentInput, { schema }), (error) => error.code === 'idempotency_conflict');
     const client = await pool.connect();
     try {
       const sql = await fs.readFile(path.join(__dirname, '..', 'scripts', 'invariants.sql'), 'utf8');
       const queries = parseInvariantQueries(sql);
       await assertDatabaseInvariants({ client, schema, queries });
-      await assert.rejects(pool.query(`UPDATE "${schema}".payments SET amount_kobo = 1 WHERE id = $1`, [payment.rows[0].id]), /append-only/);
-      await assert.rejects(pool.query(`DELETE FROM "${schema}".payments WHERE id = $1`, [payment.rows[0].id]), /append-only/);
+      await assert.rejects(pool.query(`UPDATE "${schema}".payments SET amount_kobo = 1 WHERE id = $1`, [payment.id]), /append-only/);
+      await assert.rejects(pool.query(`DELETE FROM "${schema}".payments WHERE id = $1`, [payment.id]), /append-only/);
       await pool.query(
         `INSERT INTO "${schema}".payments (stage_id, kind, amount_kobo, reverses_id, method, confirmed_by)
          VALUES ($1, 'reversal', 61, $2, 'manual_transfer', $3)`,
-        [stage.rows[0].id, payment.rows[0].id, installerId]
+        [stage.rows[0].id, payment.id, installerId]
       );
       await assert.rejects(assertDatabaseInvariants({ client, schema, queries }), /Invariant reversal_does_not_exceed_receipt returned 1 row/);
     } finally {
