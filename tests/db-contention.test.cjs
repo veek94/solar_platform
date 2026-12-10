@@ -12,6 +12,7 @@ const { parseInvariantQueries, assertDatabaseInvariants } = require('../scripts/
 const { encryptField, decryptField, needsReencrypt } = require('../server/security');
 const { rotateEncryptedContacts } = require('../server/db/rotate-fields');
 const { createInvoice } = require('../server/commands/create-invoice');
+const { createProject } = require('../server/commands/create-project');
 const fs = require('node:fs/promises');
 const path = require('node:path');
 
@@ -160,6 +161,15 @@ test('relational repository accepts 50 concurrent tenant-scoped writes without l
     assert.equal(rejection.notice.payment_id, null);
     const afterRejectCount = await pool.query(`SELECT count(*)::integer AS count FROM "${schema}".payments`);
     assert.equal(afterRejectCount.rows[0].count, beforeRejectCount.rows[0].count);
+    const [secondProject, thirdProject] = await Promise.all([
+      createProject(pool, installerId, { customerId, title: 'Second active project', idempotencyKey: randomUUID() }, { schema }),
+      createProject(pool, installerId, { customerId, title: 'Third active project', idempotencyKey: randomUUID() }, { schema })
+    ]);
+    assert.equal(secondProject.project.status, 'survey');
+    assert.equal(thirdProject.project.status, 'survey');
+    await assert.rejects(createProject(pool, installerId, { customerId, title: 'Fourth active project', idempotencyKey: randomUUID() }, { schema }), (error) => error.status === 402 && error.code === 'plan_limit');
+    const otherProject = await createProject(pool, otherInstallerId, { customerId, title: 'Foreign customer', idempotencyKey: randomUUID() }, { schema }).catch((error) => error);
+    assert.equal(otherProject.code, 'customer_not_found');
     const reversalInput = { paymentId: payment.id, amountKobo: 50, note: 'Correction', idempotencyKey: randomUUID() };
     const [firstReversal, repeatedReversal] = await Promise.all([
       reversePayment(pool, installerId, reversalInput, { schema }),
