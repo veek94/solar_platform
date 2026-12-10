@@ -6,6 +6,7 @@ const { databaseConfig } = require('../postgres-store');
 const { runMigrations } = require('../server/db/migrate');
 const { PostgresRepository } = require('../server/db/repository');
 const { recordPayment } = require('../server/commands/record-payment');
+const { acceptLatestQuote, postCustomerMessage, createTransferNotice, hashPortalToken } = require('../server/commands/customer-actions');
 const { parseInvariantQueries, assertDatabaseInvariants } = require('../scripts/check-invariants');
 const fs = require('node:fs/promises');
 const path = require('node:path');
@@ -27,7 +28,7 @@ test('relational repository accepts 50 concurrent tenant-scoped writes without l
     const projectId = randomUUID();
     await pool.query(`INSERT INTO "${schema}".installers (id, email, password_hash, business_name) VALUES ($1, $2, $3, $4)`, [installerId, `${installerId}@example.test`, 'test-hash', 'Test Installer']);
     await pool.query(`INSERT INTO "${schema}".customers (id, installer_id, name) VALUES ($1, $2, $3)`, [customerId, installerId, 'Test Customer']);
-    await pool.query(`INSERT INTO "${schema}".projects (id, installer_id, customer_id, title) VALUES ($1, $2, $3, $4)`, [projectId, installerId, customerId, 'Contention test']);
+    await pool.query(`INSERT INTO "${schema}".projects (id, installer_id, customer_id, title, status) VALUES ($1, $2, $3, $4, 'quoted')`, [projectId, installerId, customerId, 'Contention test']);
 
     const repository = new PostgresRepository({ pool, schema });
     const results = await Promise.all(Array.from({ length: 50 }, (_, index) =>
@@ -37,15 +38,29 @@ test('relational repository accepts 50 concurrent tenant-scoped writes without l
     const count = await pool.query(`SELECT count(*)::integer AS count FROM "${schema}".messages WHERE project_id = $1`, [projectId]);
     assert.equal(count.rows[0].count, 50);
     assert.equal(await repository.appendInstallerMessage(randomUUID(), projectId, 'Cross-tenant write'), null);
+    const portalToken = randomBytes(32).toString('base64url');
+    await pool.query(
+      `INSERT INTO "${schema}".customer_links (project_id, token_hash, expires_at) VALUES ($1, $2, now() + interval '30 days')`,
+      [projectId, hashPortalToken(portalToken)]
+    );
+    await postCustomerMessage(pool, portalToken, 'Can you confirm the installation date?', { schema });
+    const editedProject = await repository.updateProject(installerId, projectId, 1, { title: 'Contention test updated' });
+    assert.equal(editedProject.version, 2);
     const quote = await pool.query(
       `INSERT INTO "${schema}".quotes (project_id, installer_id, number) VALUES ($1, $2, $3) RETURNING id`,
       [projectId, installerId, `Q-${randomUUID()}`]
     );
     const quoteVersion = await pool.query(
-      `INSERT INTO "${schema}".quote_versions (quote_id, version, sizing_version, assumptions, subtotal_kobo, total_kobo, cost_total_kobo)
-       VALUES ($1, 1, 'test-v1', '{}', 100, 100, 80) RETURNING id`,
+      `INSERT INTO "${schema}".quote_versions (quote_id, version, sizing_version, assumptions, subtotal_kobo, total_kobo, cost_total_kobo, sent_at)
+       VALUES ($1, 1, 'test-v1', '{}', 100, 100, 80, now()) RETURNING id`,
       [quote.rows[0].id]
     );
+    const accepted = await acceptLatestQuote(pool, portalToken, { schema });
+    assert.equal(accepted.alreadyAccepted, false);
+    assert.equal((await acceptLatestQuote(pool, portalToken, { schema })).alreadyAccepted, true);
+    const projectAfterCustomerAction = await repository.getProject(installerId, projectId);
+    assert.equal(projectAfterCustomerAction.status, 'accepted');
+    assert.equal(projectAfterCustomerAction.version, 2);
     const invoice = await pool.query(
       `INSERT INTO "${schema}".invoices (project_id, installer_id, quote_version_id, number, status, total_kobo)
        VALUES ($1, $2, $3, $4, 'issued', 100) RETURNING id`,
@@ -56,6 +71,14 @@ test('relational repository accepts 50 concurrent tenant-scoped writes without l
        VALUES ($1, 1, 'Full payment', 100, current_date, $2) RETURNING id`,
       [invoice.rows[0].id, `R-${randomUUID()}`]
     );
+    await createTransferNotice(pool, portalToken, {
+      stageId: stage.rows[0].id,
+      amountKobo: 60,
+      reference: `NOTICE-${randomUUID()}`,
+      senderName: 'Test Customer'
+    }, { schema });
+    const paymentCountBeforeConfirmation = await pool.query(`SELECT count(*)::integer AS count FROM "${schema}".payments`);
+    assert.equal(paymentCountBeforeConfirmation.rows[0].count, 0);
     const paymentInput = {
       stageId: stage.rows[0].id,
       amountKobo: 60,
