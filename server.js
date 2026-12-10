@@ -11,8 +11,21 @@ const { calculateDesign: calculateSharedDesign, calculateAggregateLoadDesign: ca
 const root = __dirname;
 const peakSunHoursConfig = (() => { try { return JSON.parse(fs.readFileSync(path.join(root, 'peak-sun-hours.json'), 'utf8')); } catch { return { states: {} }; } })();
 const scrypt = promisify(crypto.scrypt);
-const PASSWORD_KDF_CURRENT = Object.freeze({ algorithm: 'scrypt', cost: 32768, blockSize: 8, parallelization: 1, keyLength: 64 });
+const PASSWORD_KDF_CURRENT = Object.freeze({ algorithm: 'scrypt', cost: 131072, blockSize: 8, parallelization: 1, keyLength: 64 });
+const PASSWORD_KDF_PREVIOUS = Object.freeze({ algorithm: 'scrypt', cost: 32768, blockSize: 8, parallelization: 1, keyLength: 64 });
 const PASSWORD_KDF_LEGACY = Object.freeze({ algorithm: 'scrypt', cost: 16384, blockSize: 8, parallelization: 1, keyLength: 64 });
+const MAX_CONCURRENT_PASSWORD_HASHES = 2;
+let activePasswordHashes = 0;
+const passwordHashWaiters = [];
+async function acquirePasswordHashSlot() {
+  if (activePasswordHashes < MAX_CONCURRENT_PASSWORD_HASHES) { activePasswordHashes++; return; }
+  await new Promise(resolve => passwordHashWaiters.push(resolve));
+}
+function releasePasswordHashSlot() {
+  const next = passwordHashWaiters.shift();
+  if (next) next();
+  else activePasswordHashes--;
+}
 function storedPasswordKdf(installer) {
   if (!installer?.passwordKdf) return PASSWORD_KDF_LEGACY;
   const kdf = installer.passwordKdf;
@@ -21,6 +34,11 @@ function storedPasswordKdf(installer) {
     && kdf.blockSize === PASSWORD_KDF_CURRENT.blockSize
     && kdf.parallelization === PASSWORD_KDF_CURRENT.parallelization
     && kdf.keyLength === PASSWORD_KDF_CURRENT.keyLength) return PASSWORD_KDF_CURRENT;
+  if (kdf.algorithm === PASSWORD_KDF_PREVIOUS.algorithm
+    && kdf.cost === PASSWORD_KDF_PREVIOUS.cost
+    && kdf.blockSize === PASSWORD_KDF_PREVIOUS.blockSize
+    && kdf.parallelization === PASSWORD_KDF_PREVIOUS.parallelization
+    && kdf.keyLength === PASSWORD_KDF_PREVIOUS.keyLength) return PASSWORD_KDF_PREVIOUS;
   if (kdf.algorithm === PASSWORD_KDF_LEGACY.algorithm
     && kdf.cost === PASSWORD_KDF_LEGACY.cost
     && kdf.blockSize === PASSWORD_KDF_LEGACY.blockSize
@@ -29,9 +47,12 @@ function storedPasswordKdf(installer) {
   return null;
 }
 async function derivePasswordHash(password, salt, kdf = PASSWORD_KDF_CURRENT) {
-  return (await scrypt(password, salt, kdf.keyLength, {
-    N: kdf.cost, r: kdf.blockSize, p: kdf.parallelization, maxmem: 64 * 1024 * 1024
-  })).toString('hex');
+  await acquirePasswordHashSlot();
+  try {
+    return (await scrypt(password, salt, kdf.keyLength, {
+      N: kdf.cost, r: kdf.blockSize, p: kdf.parallelization, maxmem: 256 * 1024 * 1024
+    })).toString('hex');
+  } finally { releasePasswordHashSlot(); }
 }
 async function createPasswordCredential(password) {
   const salt = crypto.randomBytes(16).toString('hex');
@@ -941,11 +962,11 @@ async function handleApi(req, res) {
         });
         return json(res, 401, { error: 'Email or password is incorrect.' });
       }
-      if (!installer.passwordKdf) {
+      if (storedPasswordKdf(installer) !== PASSWORD_KDF_CURRENT) {
         const upgraded = await createPasswordCredential(password.slice(0, 256));
         await updateStore(state => {
           const target = state.installers.find(item => item.id === installer.id);
-          if (target && !target.passwordKdf && target.passwordHash === installer.passwordHash && target.salt === installer.salt) Object.assign(target, upgraded);
+          if (target && storedPasswordKdf(target) !== PASSWORD_KDF_CURRENT && target.passwordHash === installer.passwordHash && target.salt === installer.salt) Object.assign(target, upgraded);
         });
       }
       await updateStore(state => { state.loginAttempts = (state.loginAttempts || []).filter(item => item.key !== accountKey); });

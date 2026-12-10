@@ -1225,7 +1225,7 @@ test('installer password changes verify the current password and revoke other se
   });
   assert.equal(result.response.status, 201);
   const storedCredential = JSON.parse(fs.readFileSync(path.join(server.temporaryRoot, 'data', 'store.json'), 'utf8')).installers[0];
-  assert.deepEqual(storedCredential.passwordKdf, { algorithm: 'scrypt', cost: 32768, blockSize: 8, parallelization: 1, keyLength: 64 });
+  assert.deepEqual(storedCredential.passwordKdf, { algorithm: 'scrypt', cost: 131072, blockSize: 8, parallelization: 1, keyLength: 64 });
   const currentCookie = result.response.headers.get('set-cookie').split(';')[0];
   result = await api(server, '/api/login', {
     method: 'POST', body: { email: 'password@example.test', password: originalPassword }
@@ -1280,9 +1280,20 @@ test('legacy password credentials upgrade after a successful sign-in', async t =
 
   const login = await api(server, '/api/login', { method: 'POST', body: { email: installer.email, password } });
   assert.equal(login.response.status, 200);
-  const upgraded = JSON.parse(fs.readFileSync(storePath, 'utf8')).installers[0];
-  assert.deepEqual(upgraded.passwordKdf, { algorithm: 'scrypt', cost: 32768, blockSize: 8, parallelization: 1, keyLength: 64 });
+  let upgraded = JSON.parse(fs.readFileSync(storePath, 'utf8')).installers[0];
+  assert.deepEqual(upgraded.passwordKdf, { algorithm: 'scrypt', cost: 131072, blockSize: 8, parallelization: 1, keyLength: 64 });
   assert.notEqual(upgraded.passwordHash, installer.passwordHash);
+
+  const previousState = JSON.parse(fs.readFileSync(storePath, 'utf8'));
+  const previousHash = (await promisify(crypto.scrypt)(password, previousState.installers[0].salt, 64, { N: 32768, r: 8, p: 1, maxmem: 64 * 1024 * 1024 })).toString('hex');
+  previousState.installers[0].passwordHash = previousHash;
+  previousState.installers[0].passwordKdf = { algorithm: 'scrypt', cost: 32768, blockSize: 8, parallelization: 1, keyLength: 64 };
+  fs.writeFileSync(storePath, JSON.stringify(previousState));
+  const previousLogin = await api(server, '/api/login', { method: 'POST', body: { email: installer.email, password } });
+  assert.equal(previousLogin.response.status, 200, 'the previous deployed KDF remains verifiable');
+  upgraded = JSON.parse(fs.readFileSync(storePath, 'utf8')).installers[0];
+  assert.deepEqual(upgraded.passwordKdf, { algorithm: 'scrypt', cost: 131072, blockSize: 8, parallelization: 1, keyLength: 64 });
+  assert.notEqual(upgraded.passwordHash, previousHash, 'previous KDF credentials upgrade after login');
 });
 
 test('password change control is present only in the account workspace and uses current-password checks', () => {
