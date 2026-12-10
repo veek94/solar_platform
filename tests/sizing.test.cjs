@@ -1,5 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const vm = require('node:vm');
 const S = require('../shared/sizing.js');
 const U = require('../shared/utils.js');
 const Core = require('../sizing-core.js');
@@ -108,6 +109,44 @@ test('G7 sizeSystem end to end is deterministic and monotonic in load', () => {
   assert.ok(more.reqInv.requiredVA >= a.reqInv.requiredVA);
   assert.ok(more.reqBat.eNominalWh >= a.reqBat.eNominalWh);
   assert.throws(() => S.computeLoads({ appliances: [{ qty: 0, watts: 10, hoursPerDay: 1, hoursInWindow: 1 }], window: WIN }), S.ValidationError);
+});
+
+test('sizing invariants hold across a deterministic range of loads and array limits', () => {
+  for (const watts of [25, 60, 125, 300, 750, 1200]) {
+    const base = S.computeLoads({ appliances: HOUSE, window: WIN });
+    const withAddedLoad = S.computeLoads({ appliances: [...HOUSE, { name: 'Added load', qty: 1, watts, hoursPerDay: 2, hoursInWindow: 2 }], window: WIN });
+    const baseDesign = S.requiredInverter(base);
+    const addedDesign = S.requiredInverter(withAddedLoad);
+    assert.ok(addedDesign.requiredVA >= baseDesign.requiredVA, `adding ${watts} W cannot lower required VA`);
+    assert.ok(S.requiredBattery(withAddedLoad, 'lifepo4').eNominalWh >= S.requiredBattery(base, 'lifepo4').eNominalWh, `adding ${watts} W cannot lower battery capacity`);
+  }
+
+  const load = S.computeLoads({ appliances: HOUSE, window: WIN });
+  assert.ok(S.requiredInverter(load, { pf: 0.95 }).requiredVA <= S.requiredInverter(load, { pf: 0.75 }).requiredVA, 'a higher power factor cannot increase required VA');
+  const request = S.requiredInverter(load);
+  const rejected = S.selectInverter([{ id: 'weak-surge', ratedVa: request.requiredVA, surgeVa: request.requiredSurgeVA - 1, costKobo: 1 }], request);
+  assert.equal(rejected.item, null, 'an inverter below the required surge VA is never selected');
+
+  for (const targetWp of [550, 1100, 2200, 3300, 5500]) {
+    const designed = S.designArray(targetWp, [PANEL], INV);
+    if (!designed.array) continue;
+    const vocCold = S.tempAdjust(PANEL.voc, PANEL.tcVoc, S.DEFAULTS.tempColdC);
+    const vmpHot = S.tempAdjust(PANEL.vmp, PANEL.tcVmp, S.DEFAULTS.tempCellHotC);
+    assert.ok(designed.array.series * vocCold <= INV.vdcMax, 'cold-string open-circuit voltage stays within the inverter maximum');
+    assert.ok(designed.array.series * vmpHot >= INV.mpptMin, 'hot-string operating voltage reaches the MPPT minimum');
+  }
+});
+
+test('browser and server sizing modules produce identical results for the same fixture', () => {
+  const browserContext = { globalThis: null };
+  browserContext.globalThis = browserContext;
+  const source = require('node:fs').readFileSync(require('node:path').join(__dirname, '..', 'shared', 'sizing.js'), 'utf8');
+  vm.runInNewContext(source, browserContext);
+  const browserSizing = browserContext.SunwiseEngineeringSizing;
+  const fixture = { appliances: HOUSE, window: WIN };
+  const serverResult = S.computeLoads(fixture);
+  const browserResult = browserSizing.computeLoads(fixture);
+  assert.deepEqual(JSON.parse(JSON.stringify(browserResult)), JSON.parse(JSON.stringify(serverResult)));
 });
 
 test('U1 phone normalisation and WhatsApp link', () => {
