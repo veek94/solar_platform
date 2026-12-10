@@ -1531,7 +1531,7 @@ test('Resend sends email verification over HTTPS and reports sender or credentia
 
 test('government ID documents require encryption, remain private, and can be removed', async t => {
   const key = crypto.randomBytes(32).toString('base64');
-  const server = await startServer({ DATA_ENCRYPTION_KEY: key, KYC_RETENTION_DAYS: '30' });
+  const server = await startServer({ DATA_ENCRYPTION_KEY: key, KYC_RETENTION_DAYS: '30', ID_UPLOAD_DAILY_LIMIT: '5' });
   t.after(() => stopServer(server));
   const registered = await api(server, '/api/register', { method: 'POST', body: { name: 'KYC Installer', email: 'kyc@example.test', password: 'Kyc-password-12345' } });
   const cookie = registered.response.headers.get('set-cookie').split(';')[0];
@@ -1577,6 +1577,21 @@ test('government ID documents require encryption, remain private, and can be rem
   result = await api(server, '/api/account/kyc', { method: 'DELETE', cookie });
   assert.equal(result.response.status, 200);
   assert.equal((await api(server, '/api/account/kyc', { cookie })).data.kyc, null);
+});
+
+test('FEATURE_ID_UPLOAD=false pauses KYC APIs and hides the submission controls', async t => {
+  const key = crypto.randomBytes(32).toString('base64');
+  const server = await startServer({ NODE_ENV: 'production', STORAGE_BACKEND: 'file', PUBLIC_ORIGIN: 'https://sunwise.example', DATA_ENCRYPTION_KEY: key, KYC_RETENTION_DAYS: '730', FEATURE_ID_UPLOAD: 'false' });
+  t.after(() => stopServer(server));
+  const registered = await api(server, '/api/register', { method: 'POST', body: { name: 'Paused KYC Installer', email: 'paused-kyc@example.test', password: 'Paused-kyc-password-12345' } });
+  assert.equal(registered.response.status, 201);
+  const cookie = registered.response.headers.get('set-cookie').split(';')[0];
+  assert.equal((await api(server, '/api/account/kyc', { cookie })).response.status, 404);
+  assert.equal((await api(server, '/api/account/kyc', { method: 'POST', cookie, body: {} })).response.status, 404);
+  assert.equal((await api(server, '/api/admin/kyc', { cookie })).response.status, 404);
+  const accountSettings = fs.readFileSync(path.join(root, 'app.js'), 'utf8').split('\n').find(line => line.startsWith('async function openAccountSettings()')) || '';
+  assert.match(accountSettings, /response\.status===404\)\{kycEnabled=false/);
+  assert.match(accountSettings, /if\(!kycEnabled\)document\.querySelector\('\.account-kyc'\)\?\.remove\(\)/);
 });
 
 test('government ID upload is refused when encryption key is not configured', async t => {
