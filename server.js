@@ -6,6 +6,7 @@ const zlib = require('node:zlib');
 const { promisify } = require('node:util');
 const nodemailer = require('nodemailer');
 const { encodeStore, decodeStore, loadEncryptionKey } = require('./store-crypto');
+const { calculateDesign: calculateSharedDesign, calculateAggregateLoadDesign: calculateSharedAggregateDesign, DEFAULT_SIZING_PARAMS } = require('./sizing-core');
 
 const root = __dirname;
 const scrypt = promisify(crypto.scrypt);
@@ -179,7 +180,7 @@ const mime = {
   '.svg': 'image/svg+xml',
   '.webmanifest': 'application/manifest+json; charset=utf-8'
 };
-const publicFiles = new Set(['landing.html', 'landing.js', 'index.html', 'styles.css', 'app.js', 'sizing-core.js', 'catalog-specs.js', 'quote-review.js', 'account-settings.js', 'startup.js', 'dashboard-greeting.js', 'catalog-restore.js', 'workspace-features.js', 'manifest.webmanifest', 'sunwise-icon.svg', 'service-worker.js', 'robots.txt']);
+const publicFiles = new Set(['landing.html', 'landing.js', 'index.html', 'styles.css', 'app.js', 'sizing-core.js', 'shared/sizing.js', 'catalog-specs.js', 'quote-review.js', 'account-settings.js', 'startup.js', 'dashboard-greeting.js', 'catalog-restore.js', 'workspace-features.js', 'manifest.webmanifest', 'sunwise-icon.svg', 'service-worker.js', 'robots.txt']);
 const dataDir = process.env.DATA_DIR ? path.resolve(process.env.DATA_DIR) : path.join(root, 'data');
 const storeFile = path.join(dataDir, 'store.json');
 const sessionDuration = 7 * 24 * 60 * 60 * 1000;
@@ -554,6 +555,26 @@ function safeWorkspace(value) {
     && Array.isArray(value.projects) && Array.isArray(value.catalog) && Array.isArray(value.invoices)
     && (value.customCategories === undefined || (Array.isArray(value.customCategories) && value.customCategories.length <= 50 && value.customCategories.every(category => typeof category === 'string' && category.trim().length >= 2 && category.trim().length <= 50 && !/[<>\u0000-\u001f]/.test(category))))
     && Buffer.byteLength(JSON.stringify(value)) <= 1_500_000;
+}
+function recalculateWorkspaceDesigns(workspace) {
+  const result = structuredClone(workspace);
+  for (const project of result.projects) {
+    if (!project || typeof project !== 'object') continue;
+    const params = { ...DEFAULT_SIZING_PARAMS, ...(project.designParams || {}) };
+    const psh = Number(project.psh);
+    try {
+      if (project.surveyMode === 'aggregate' && project.aggregateLoad) {
+        project.design = calculateSharedAggregateDesign(project.aggregateLoad, psh, params);
+      } else if (Array.isArray(project.appliances) && project.appliances.length) {
+        project.design = calculateSharedDesign(project.appliances, psh, params);
+      }
+    } catch (error) {
+      const invalid = new Error(`Project ${String(project.name || project.id || '').slice(0, 80)} has invalid survey sizing inputs: ${error.message}`);
+      invalid.status = 422;
+      throw invalid;
+    }
+  }
+  return result;
 }
 const copilotReplySchema = {
   type: 'object', additionalProperties: false, required: ['answer', 'actions'], properties: {
@@ -1398,13 +1419,14 @@ async function handleApi(req, res) {
     if (method === 'PUT' && pathname === '/api/workspace') {
       const body = await requestJson(req);
       if (!safeWorkspace(body.workspace)) return json(res, 400, { error: 'Workspace data is invalid or too large.' });
+      const authoritativeWorkspace = recalculateWorkspaceDesigns(body.workspace);
       let removedProjectIds = [];
       const result = await updateStore(data => {
         const target = data.installers.find(x => x.id === installer.id);
         if (!target || target.version !== Number(body.baseVersion)) return { conflict: true, version: target?.version };
-        const nextProjectIds = new Set(body.workspace.projects.map(project => project?.id).filter(id => typeof id === 'string'));
+        const nextProjectIds = new Set(authoritativeWorkspace.projects.map(project => project?.id).filter(id => typeof id === 'string'));
         removedProjectIds = target.workspace.projects.map(project => project?.id).filter(id => typeof id === 'string' && !nextProjectIds.has(id));
-        target.workspace = { ...body.workspace, customCategories: Array.isArray(body.workspace.customCategories) ? [...new Set(body.workspace.customCategories.map(category => category.trim().replace(/\s+/g, ' ')).filter(category => category.length >= 2 && category.length <= 50))] : [] };
+        target.workspace = { ...authoritativeWorkspace, customCategories: Array.isArray(authoritativeWorkspace.customCategories) ? [...new Set(authoritativeWorkspace.customCategories.map(category => category.trim().replace(/\s+/g, ' ')).filter(category => category.length >= 2 && category.length <= 50))] : [] };
         target.version++;
         return { version: target.version };
       });
@@ -1458,7 +1480,7 @@ const server = http.createServer((req, res) => {
   }
 
   const requested = pathname === '/' ? 'landing.html' : pathname.startsWith('/customer/') || pathname === '/workspace' || pathname === '/workspace/' ? 'index.html' : pathname.replace(/^\/+/, '');
-  if (requested.includes('/') || !publicFiles.has(requested)) { res.writeHead(404).end('Not found'); return; }
+  if (!publicFiles.has(requested)) { res.writeHead(404).end('Not found'); return; }
   const file = path.resolve(root, requested);
   const relative = path.relative(root, file);
   if (relative.startsWith('..') || path.isAbsolute(relative)) {

@@ -21,7 +21,7 @@ const root = __dirname;
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 
 test('all shipped JavaScript files parse before deployment', () => {
-  for (const file of ['server.js', 'postgres-store.js', 'migrate-to-postgres.js', 'rotate-postgres-key.js', 'store-crypto.js', 'sizing-core.js', 'catalog-specs.js', 'quote-review.js', 'app.js', 'account-settings.js', 'catalog-restore.js', 'workspace-features.js', 'landing.js', 'startup.js', 'dashboard-greeting.js', 'service-worker.js']) {
+  for (const file of ['server.js', 'postgres-store.js', 'migrate-to-postgres.js', 'rotate-postgres-key.js', 'store-crypto.js', 'shared/sizing.js', 'shared/utils.js', 'sizing-core.js', 'catalog-specs.js', 'quote-review.js', 'app.js', 'account-settings.js', 'catalog-restore.js', 'workspace-features.js', 'landing.js', 'startup.js', 'dashboard-greeting.js', 'service-worker.js']) {
     assert.doesNotThrow(() => new vm.Script(fs.readFileSync(path.join(root, file), 'utf8'), { filename: file }), file);
   }
   const server = fs.readFileSync(path.join(root, 'server.js'), 'utf8');
@@ -252,7 +252,15 @@ test('sizing formula uses each appliance standby duration and adjustable assumpt
     pvPerformancePct: 50, minInverter: 0, minBattery: 0, minPv: 0,
     inverterStep: 0.25, batteryStep: 0.1, pvStep: 0.1
   });
-  assert.deepEqual([adjusted.inverter, adjusted.battery, adjusted.pv], [0.5, 1.7, 0.4]);
+  assert.deepEqual([adjusted.inverter, adjusted.battery, adjusted.pv], [0.5, 1.9, 0.4]);
+  const motorDesign = calculate([{ qty: 1, watts: 100, hours: 2, backupHours: 2, isMotor: true, surgeMult: 5 }], 4, {
+    ...defaults, minInverter: 0, minBattery: 0, minPv: 0, inverterStep: 0.1, batteryStep: 0.1, pvStep: 0.1
+  });
+  assert.equal(motorDesign.raw.runningW, 100);
+  assert.equal(motorDesign.raw.surgeExtraW, 400, 'starting surge is added for one motor while the running load remains on');
+  assert.equal(motorDesign.raw.peak, 500);
+  assert.equal(motorDesign.inverter, 0.8, 'motor surge is included before power factor and inverter headroom');
+  assert.equal(motorDesign.battery, 0.3, 'battery sizing includes inverter conversion loss and usable capacity');
 });
 
 test('shared sizing module rejects invalid inputs and aggregate surveys use the same formula', () => {
@@ -265,13 +273,25 @@ test('shared sizing module rejects invalid inputs and aggregate surveys use the 
   assert.equal(result.sizingVersion, sizing.SIZING_VERSION);
   assert.equal(result.raw.energy, 4100);
   assert.equal(result.raw.peak, 500);
-  const browserContext = {};
+  const browserContext = { globalThis: null };
+  browserContext.globalThis = browserContext;
+  vm.runInNewContext(fs.readFileSync(path.join(root, 'shared', 'sizing.js'), 'utf8'), browserContext);
   vm.runInNewContext(fs.readFileSync(path.join(root, 'sizing-core.js'), 'utf8'), browserContext);
   assert.deepEqual(
     JSON.parse(JSON.stringify(browserContext.SunwiseSizing.calculateDesign([{ qty: 1, watts: 100, hours: 4, backupHours: 3 }], 4.5))),
     JSON.parse(JSON.stringify(sizing.calculateDesign([{ qty: 1, watts: 100, hours: 4, backupHours: 3 }], 4.5))),
     'browser and server use the same deterministic module'
   );
+});
+
+test('sizing accounts for simultaneous use and appliance duty cycle', () => {
+  const sizing = require('./sizing-core');
+  const params = { ...sizing.DEFAULT_SIZING_PARAMS, minInverter: 0, minBattery: 0, minPv: 0, inverterStep: 0.1, batteryStep: 0.1, pvStep: 0.1 };
+  const result = sizing.calculateDesign([{ qty: 2, watts: 100, hours: 10, backupHours: 4, useFactor: 0.5, dutyCycle: 0.5 }], 4, params);
+  assert.equal(result.raw.runningW, 100);
+  assert.equal(result.raw.energy, 1000);
+  assert.equal(result.raw.backupEnergy, 400);
+  assert.throws(() => sizing.calculateDesign([{ qty: 1, watts: 100, hours: 4, useFactor: 1.1 }], 4, params), /use factor/i);
 });
 
 test('catalog nameplate specifications validate by equipment category without trusting free text', () => {
@@ -343,6 +363,34 @@ test('structured equipment nameplate specifications persist in the installer inv
   assert.equal(response.response.status, 200);
   response = await api(server, '/api/workspace', { cookie });
   assert.deepEqual(response.data.workspace.catalog[0].technicalSpecs, workspace.catalog[0].technicalSpecs);
+});
+
+test('workspace API serves the shared design engine and replaces client-supplied sizing output', async t => {
+  const server = await startServer();
+  t.after(() => stopServer(server));
+  const registered = await api(server, '/api/register', {
+    method: 'POST', body: { name: 'Sizing Authority', email: 'sizing-authority@example.test', password: 'Sizing-authority-12345' }
+  });
+  assert.equal(registered.response.status, 201);
+  const cookie = registered.response.headers.get('set-cookie').split(';')[0];
+  const sharedScript = await fetch(`${server.base}/shared/sizing.js`);
+  assert.equal(sharedScript.status, 200);
+  assert.match(await sharedScript.text(), /SunwiseEngineeringSizing/);
+
+  let response = await api(server, '/api/workspace', { cookie });
+  const project = {
+    id: 'server-recalculated-project', name: 'Server sizing check', psh: 4.5,
+    appliances: [{ name: 'Light', qty: 1, watts: 100, hours: 4, backupHours: 2 }],
+    design: { energy: 999, inverter: 999, battery: 999, pv: 999 }
+  };
+  const workspace = { ...response.data.workspace, projects: [project] };
+  response = await api(server, '/api/workspace', { method: 'PUT', cookie, body: { baseVersion: response.data.version, workspace } });
+  assert.equal(response.response.status, 200);
+  response = await api(server, '/api/workspace', { cookie });
+  const saved = response.data.workspace.projects[0].design;
+  assert.equal(saved.raw.energy, 400);
+  assert.notEqual(saved.inverter, 999);
+  assert.equal(saved.sizingVersion, '3.0.0');
 });
 
 test('equipment catalog keeps installation add-ons inside the main equipment flow', () => {
@@ -700,7 +748,7 @@ test('dashboard greeting uses the installer name and local time', () => {
   assert.equal((appSource.match(/localStorage\.setItem\(STORE_KEY/g) || []).length, 1, 'only device-only mode stores workspace data locally');
   assert.match(appSource, /window\.addEventListener\('beforeunload'/, 'warn before leaving with unsynced account edits');
   assert.match(appSource, /profile-copy strong'\)\.textContent='This device'/, 'device-only mode must not display a sample installer identity');
-  assert.match(shell, /dashboard-greeting\.js"><\/script>\s*<script src="\/sizing-core\.js[^"]*"><\/script>\s*<script src="\/catalog-specs\.js[^"]*"><\/script>\s*<script src="\/quote-review\.js[^"]*"><\/script>\s*<script src="\/app\.js/);
+  assert.match(shell, /dashboard-greeting\.js"><\/script>\s*<script src="\/shared\/sizing\.js[^"]*"><\/script>\s*<script src="\/sizing-core\.js[^"]*"><\/script>\s*<script src="\/catalog-specs\.js[^"]*"><\/script>\s*<script src="\/quote-review\.js[^"]*"><\/script>\s*<script src="\/app\.js/);
   assert.match(shell, /<a class="brand" href="\/workspace"/);
   assert.match(shell, /<button type="button" class="text-button" data-action="start-guide">Take the quick guide/);
   assert.doesNotMatch(shell, /data-action="learn"|Tunde Adeyemi|class="icon-button notification"/);
@@ -1217,7 +1265,7 @@ test('account settings have a clear responsive verification layout and expose th
   const server = fs.readFileSync(path.join(root, 'server.js'), 'utf8');
   const styles = fs.readFileSync(path.join(root, 'styles.css'), 'utf8');
   assert.match(shell, /account-settings\.js\?v=\d+/);
-  assert.match(shell, /app\.js\?v=108/);
+  assert.match(shell, /app\.js\?v=109/);
   assert.match(account, /class="settings-section"/);
   assert.match(account, /Email codes are unavailable until an email API or SMTP provider is configured/);
   assert.match(account, /SMS codes are unavailable until Messaging\.ng or Twilio is configured/);
