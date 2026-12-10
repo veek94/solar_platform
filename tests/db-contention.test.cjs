@@ -28,9 +28,11 @@ test('relational repository accepts 50 concurrent tenant-scoped writes without l
   try {
     await runMigrations({ pool, schema });
     const installerId = randomUUID();
+    const otherInstallerId = randomUUID();
     const customerId = randomUUID();
     const projectId = randomUUID();
     await pool.query(`INSERT INTO "${schema}".installers (id, email, password_hash, business_name) VALUES ($1, $2, $3, $4)`, [installerId, `${installerId}@example.test`, 'test-hash', 'Test Installer']);
+    await pool.query(`INSERT INTO "${schema}".installers (id, email, password_hash, business_name) VALUES ($1, $2, $3, $4)`, [otherInstallerId, `${otherInstallerId}@example.test`, 'test-hash', 'Other Installer']);
     await pool.query(`INSERT INTO "${schema}".customers (id, installer_id, name) VALUES ($1, $2, $3)`, [customerId, installerId, 'Test Customer']);
     const oldFieldKey = randomBytes(32);
     const activeFieldKey = randomBytes(32);
@@ -112,6 +114,13 @@ test('relational repository accepts 50 concurrent tenant-scoped writes without l
     }, { schema });
     const paymentCountBeforeConfirmation = await pool.query(`SELECT count(*)::integer AS count FROM "${schema}".payments`);
     assert.equal(paymentCountBeforeConfirmation.rows[0].count, 0);
+    await assert.rejects(resolveTransferNotice(pool, otherInstallerId, {
+      noticeId: notice.id,
+      decision: 'accepted',
+      idempotencyKey: randomUUID()
+    }, { schema }), (error) => error.code === 'not_found');
+    const afterForeignNoticeAttempt = await pool.query(`SELECT count(*)::integer AS count FROM "${schema}".payments`);
+    assert.equal(afterForeignNoticeAttempt.rows[0].count, 0);
     const paymentInput = {
       stageId: stage.rows[0].id,
       amountKobo: 60,
@@ -164,6 +173,10 @@ test('relational repository accepts 50 concurrent tenant-scoped writes without l
       amountKobo: 11,
       idempotencyKey: randomUUID()
     }, { schema }), (error) => error.code === 'amount_exceeds_remaining');
+    await assert.rejects(reversePayment(pool, otherInstallerId, {
+      ...reversalInput,
+      idempotencyKey: randomUUID()
+    }, { schema }), (error) => error.code === 'not_found');
     const client = await pool.connect();
     try {
       const sql = await fs.readFile(path.join(__dirname, '..', 'scripts', 'invariants.sql'), 'utf8');
