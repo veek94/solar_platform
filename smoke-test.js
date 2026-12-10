@@ -234,6 +234,68 @@ test('installer sessions stay bounded and the oldest session is revoked first', 
   assert.equal((await api(server, '/api/workspace', { cookie: latestCookie })).response.status, 200);
 });
 
+test('login account lock and IP throttling persist across server restarts', async t => {
+  const sharedRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'sunwise-login-controls-'));
+  const dataDir = path.join(sharedRoot, 'data');
+  const encryptionKey = crypto.randomBytes(32).toString('base64');
+  const env = { DATA_DIR: dataDir, DATA_ENCRYPTION_KEY: encryptionKey, LOGIN_IP_LIMIT: '40' };
+  t.after(() => fs.rmSync(sharedRoot, { recursive: true, force: true }));
+
+  let server = await startServer(env);
+  t.after(() => server && stopServer(server));
+  let result = await api(server, '/api/register', {
+    method: 'POST', body: { name: 'Lock Test', email: 'lock@example.test', password: 'Test-password-123' }
+  });
+  assert.equal(result.response.status, 201);
+  for (let attempt = 0; attempt < 5; attempt++) {
+    result = await api(server, '/api/login', {
+      method: 'POST', body: { email: 'lock@example.test', password: 'Wrong-password-123' }
+    });
+    assert.equal(result.response.status, 401, 'failed credentials return the same generic response');
+  }
+  result = await api(server, '/api/login', {
+    method: 'POST', body: { email: 'lock@example.test', password: 'Wrong-password-123' }
+  });
+  assert.equal(result.response.status, 429, 'five failures lock the account');
+  assert.ok(Number(result.response.headers.get('retry-after')) > 0);
+
+  await stopServer(server);
+  server = await startServer(env);
+  result = await api(server, '/api/login', {
+    method: 'POST', body: { email: 'lock@example.test', password: 'Test-password-123' }
+  });
+  assert.equal(result.response.status, 429, 'account lock survives process restart');
+});
+
+test('login IP limit is configurable, hashed at rest, and persists across restart', async t => {
+  const sharedRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'sunwise-login-ip-limit-'));
+  const dataDir = path.join(sharedRoot, 'data');
+  const env = { DATA_DIR: dataDir, LOGIN_IP_LIMIT: '2' };
+  t.after(() => fs.rmSync(sharedRoot, { recursive: true, force: true }));
+
+  let server = await startServer(env);
+  t.after(() => server && stopServer(server));
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const result = await api(server, '/api/login', {
+      method: 'POST', body: { email: 'unknown@example.test', password: 'Wrong-password-123' }
+    });
+    assert.equal(result.response.status, 401);
+  }
+  let result = await api(server, '/api/login', {
+    method: 'POST', body: { email: 'another@example.test', password: 'Wrong-password-123' }
+  });
+  assert.equal(result.response.status, 429, 'IP limit applies across different account names');
+  const persisted = fs.readFileSync(path.join(dataDir, 'store.json'), 'utf8');
+  assert.doesNotMatch(persisted, /127\.0\.0\.1|unknown@example\.test/, 'rate-limit identifiers are not stored in clear text');
+
+  await stopServer(server);
+  server = await startServer(env);
+  result = await api(server, '/api/login', {
+    method: 'POST', body: { email: 'third@example.test', password: 'Wrong-password-123' }
+  });
+  assert.equal(result.response.status, 429, 'IP counter survives process restart');
+});
+
 test('sizing formula uses each appliance standby duration and adjustable assumptions', () => {
   const { calculateDesign: calculate, DEFAULT_SIZING_PARAMS: defaults, SIZING_VERSION } = require('./sizing-core');
   const appliances = [
@@ -1976,7 +2038,7 @@ test('installer, customer, invoice, security, and production smoke flows', async
   assert.equal(result.response.status, 200);
   assert.equal((await api(dev, '/api/workspace', { cookie })).response.status, 401);
 
-  for (let attempt = 0; attempt < 8; attempt++) {
+  for (let attempt = 0; attempt < 5; attempt++) {
     result = await api(dev, '/api/login', {
       method: 'POST',
       body: { email: 'installer@example.test', password: 'Incorrect-password' }
@@ -1987,7 +2049,7 @@ test('installer, customer, invoice, security, and production smoke flows', async
     method: 'POST',
     body: { email: 'installer@example.test', password: 'Incorrect-password' }
   });
-  assert.equal(result.response.status, 429, 'limit repeated password failures');
+  assert.equal(result.response.status, 429, 'lock repeated password failures after five attempts');
 
   fs.writeFileSync(path.join(dev.temporaryRoot, 'data', 'store.json'), '{corrupt');
   assert.equal((await fetch(`${dev.base}/healthz`)).status, 503, 'report invalid persisted data as unavailable');

@@ -162,6 +162,8 @@ const kycRetentionDays = /^\d{1,5}$/.test(kycRetentionSetting) && Number(kycRete
 const kycReviewerInstallerId = (process.env.KYC_REVIEWER_INSTALLER_ID || '').trim();
 const kycReviewerEmail = (process.env.KYC_REVIEWER_EMAIL || '').trim().toLowerCase();
 const customerLinkDuration = 30 * 24 * 60 * 60 * 1000;
+const loginIpLimit = Math.min(1000, Math.max(1, Number(process.env.LOGIN_IP_LIMIT) || 30));
+const loginIpWindowMs = 15 * 60 * 1000;
 if (!['file', 'postgres'].includes(storageBackend)) throw new Error('STORAGE_BACKEND must be either file or postgres.');
 if (production) {
   let originUrl;
@@ -197,7 +199,6 @@ const postgresStore = storageBackend === 'postgres' ? new PostgresStore({
   caFile: process.env.DATABASE_CA_FILE || '',
   tlsMode: process.env.DATABASE_SSL_MODE || 'verify-full'
 }) : null;
-const loginFailures = new Map();
 const registrationAttempts = new Map();
 const passwordChangeFailures = new Map();
 const passwordResetRequests = new Map();
@@ -231,7 +232,6 @@ function requestIp(req) {
 }
 function pruneRateLimits() {
   const now = Date.now();
-  for (const [key, record] of loginFailures) if (now - record.start > 15 * 60 * 1000) loginFailures.delete(key);
   for (const [key, record] of registrationAttempts) if (now - record.start > 15 * 60 * 1000) registrationAttempts.delete(key);
   for (const [key, record] of passwordChangeFailures) if (now - record.start > 15 * 60 * 1000) passwordChangeFailures.delete(key);
   for (const [key, record] of passwordResetRequests) if (now - record.start > 15 * 60 * 1000) passwordResetRequests.delete(key);
@@ -904,16 +904,43 @@ async function handleApi(req, res) {
     }
     if (method === 'POST' && pathname === '/api/login') {
       const ip = requestIp(req);
-      const record = loginFailures.get(ip) || { count: 0, start: Date.now() };
-      if (Date.now() - record.start > 15 * 60 * 1000) { record.count = 0; record.start = Date.now(); }
-      if (record.count >= 8) return json(res, 429, { error: 'Too many sign-in attempts. Try again in 15 minutes.' });
+      const now = Date.now(), ipKey = sha256(`login:ip:${ip}`);
+      const ipLimit = await updateStore(state => {
+        state.loginRateLimits = Array.isArray(state.loginRateLimits) ? state.loginRateLimits.filter(item => item && item.windowStart >= now - 24 * 60 * 60 * 1000) : [];
+        let counter = state.loginRateLimits.find(item => item.key === ipKey && item.windowStart === Math.floor(now / loginIpWindowMs) * loginIpWindowMs);
+        if (!counter) {
+          counter = { key: ipKey, windowStart: Math.floor(now / loginIpWindowMs) * loginIpWindowMs, count: 0 };
+          state.loginRateLimits.push(counter);
+        }
+        counter.count++;
+        if (state.loginRateLimits.length > 10000) state.loginRateLimits.splice(0, state.loginRateLimits.length - 10000);
+        return counter.count;
+      });
+      if (ipLimit > loginIpLimit) return json(res, 429, { error: 'Too many sign-in attempts. Try again in 15 minutes.' }, { 'Retry-After': String(Math.ceil(loginIpWindowMs / 1000)) });
       const body = await requestJson(req, 12000);
       const email = String(body.email || '').trim().toLowerCase();
       const password = String(body.password || '');
       const data = await readStore();
+      const accountKey = sha256(`login:account:${email}`);
+      const accountAttempt = (data.loginAttempts || []).find(item => item.key === accountKey);
+      if (accountAttempt?.lockedUntil > now) {
+        return json(res, 429, { error: 'Too many sign-in attempts. Try again shortly.' }, { 'Retry-After': String(Math.max(1, Math.ceil((accountAttempt.lockedUntil - now) / 1000))) });
+      }
       const installer = data.installers.find(x => x.email === email);
       const valid = await verifyPasswordCredential(password.slice(0, 256), installer);
-      if (!valid) { record.count++;setBounded(loginFailures, ip, record);return json(res, 401, { error: 'Email or password is incorrect.' }); }
+      if (!valid) {
+        await updateStore(state => {
+          state.loginAttempts = Array.isArray(state.loginAttempts) ? state.loginAttempts.filter(item => item && item.lastFailureAt >= Date.now() - 24 * 60 * 60 * 1000) : [];
+          let attempt = state.loginAttempts.find(item => item.key === accountKey);
+          if (!attempt) { attempt = { key: accountKey, failures: 0, lastFailureAt: 0, lockedUntil: 0 }; state.loginAttempts.push(attempt); }
+          if (Date.now() - attempt.lastFailureAt > 15 * 60 * 1000) attempt.failures = 0;
+          attempt.failures++;
+          attempt.lastFailureAt = Date.now();
+          attempt.lockedUntil = attempt.failures >= 5 ? Date.now() + Math.min(2 ** (attempt.failures - 5), 900) * 1000 : 0;
+          if (state.loginAttempts.length > 10000) state.loginAttempts.splice(0, state.loginAttempts.length - 10000);
+        });
+        return json(res, 401, { error: 'Email or password is incorrect.' });
+      }
       if (!installer.passwordKdf) {
         const upgraded = await createPasswordCredential(password.slice(0, 256));
         await updateStore(state => {
@@ -921,7 +948,7 @@ async function handleApi(req, res) {
           if (target && !target.passwordKdf && target.passwordHash === installer.passwordHash && target.salt === installer.salt) Object.assign(target, upgraded);
         });
       }
-      loginFailures.delete(ip);
+      await updateStore(state => { state.loginAttempts = (state.loginAttempts || []).filter(item => item.key !== accountKey); });
       const pair = tokenPair(installer.id);
       await updateStore(state => { addSession(state, pair.session); });
       return json(res, 200, { installer: { id: installer.id, name: installer.name, email: installer.email, businessProfile: installer.businessProfile || {}, version: installer.version, workspace: installer.workspace } }, { 'Set-Cookie': setSessionCookie(pair.token, production || !!req.socket.encrypted || req.headers['x-forwarded-proto'] === 'https') });
