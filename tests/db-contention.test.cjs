@@ -8,6 +8,8 @@ const { PostgresRepository } = require('../server/db/repository');
 const { recordPayment } = require('../server/commands/record-payment');
 const { acceptLatestQuote, postCustomerMessage, createTransferNotice, hashPortalToken } = require('../server/commands/customer-actions');
 const { parseInvariantQueries, assertDatabaseInvariants } = require('../scripts/check-invariants');
+const { encryptField, decryptField, needsReencrypt } = require('../server/security');
+const { rotateEncryptedContacts } = require('../server/db/rotate-fields');
 const fs = require('node:fs/promises');
 const path = require('node:path');
 
@@ -28,6 +30,29 @@ test('relational repository accepts 50 concurrent tenant-scoped writes without l
     const projectId = randomUUID();
     await pool.query(`INSERT INTO "${schema}".installers (id, email, password_hash, business_name) VALUES ($1, $2, $3, $4)`, [installerId, `${installerId}@example.test`, 'test-hash', 'Test Installer']);
     await pool.query(`INSERT INTO "${schema}".customers (id, installer_id, name) VALUES ($1, $2, $3)`, [customerId, installerId, 'Test Customer']);
+    const oldFieldKey = randomBytes(32);
+    const activeFieldKey = randomBytes(32);
+    const fieldKeys = { 1: oldFieldKey, 2: activeFieldKey };
+    const customerAad = (column) => `customers.${column}:${customerId}`;
+    await pool.query(
+      `UPDATE "${schema}".customers SET phone_enc = $2, email_enc = $3, address_enc = $4 WHERE id = $1`,
+      [customerId,
+        encryptField('+2348012345678', fieldKeys, 1, customerAad('phone_enc')),
+        encryptField('customer@example.test', fieldKeys, 1, customerAad('email_enc')),
+        encryptField('1 Test Street', fieldKeys, 1, customerAad('address_enc'))]
+    );
+    const leadId = randomUUID();
+    await pool.query(
+      `INSERT INTO "${schema}".leads (id, city, state_code, contact_enc, summary, consent_to_share)
+       VALUES ($1, 'Lagos', 'LA', $2, '{}', true)`,
+      [leadId, encryptField('Test lead contact', fieldKeys, 1, `leads.contact_enc:${leadId}`)]
+    );
+    assert.equal(await rotateEncryptedContacts(pool, { schema, keys: fieldKeys, activeKid: 2, batchSize: 1 }), 2);
+    const encryptedCustomer = await pool.query(`SELECT phone_enc, email_enc, address_enc FROM "${schema}".customers WHERE id = $1`, [customerId]);
+    assert.equal(needsReencrypt(encryptedCustomer.rows[0].phone_enc, 2), false);
+    assert.equal(decryptField(encryptedCustomer.rows[0].email_enc, fieldKeys, customerAad('email_enc')), 'customer@example.test');
+    const encryptedLead = await pool.query(`SELECT contact_enc FROM "${schema}".leads WHERE id = $1`, [leadId]);
+    assert.equal(decryptField(encryptedLead.rows[0].contact_enc, fieldKeys, `leads.contact_enc:${leadId}`), 'Test lead contact');
     await pool.query(`INSERT INTO "${schema}".projects (id, installer_id, customer_id, title, status) VALUES ($1, $2, $3, $4, 'quoted')`, [projectId, installerId, customerId, 'Contention test']);
 
     const repository = new PostgresRepository({ pool, schema });

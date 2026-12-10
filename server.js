@@ -184,6 +184,8 @@ const kycReviewerInstallerId = (process.env.KYC_REVIEWER_INSTALLER_ID || '').tri
 const kycReviewerEmail = (process.env.KYC_REVIEWER_EMAIL || '').trim().toLowerCase();
 const customerLinkDuration = 30 * 24 * 60 * 60 * 1000;
 const loginIpLimit = Math.min(1000, Math.max(1, Number(process.env.LOGIN_IP_LIMIT) || 30));
+const loginAccountLockBaseSeconds = 60;
+const loginAccountLockMaxSeconds = 900;
 const loginIpWindowMs = 15 * 60 * 1000;
 const featureIdUpload = String(process.env.FEATURE_ID_UPLOAD || 'true').toLowerCase() !== 'false';
 const smsVerificationLimit = Math.min(100, Math.max(1, Number(process.env.SMS_VERIFICATION_LIMIT) || 3));
@@ -932,7 +934,9 @@ async function handleApi(req, res) {
           if (Date.now() - attempt.lastFailureAt > 15 * 60 * 1000) attempt.failures = 0;
           attempt.failures++;
           attempt.lastFailureAt = Date.now();
-          attempt.lockedUntil = attempt.failures >= 5 ? Date.now() + Math.min(2 ** (attempt.failures - 5), 900) * 1000 : 0;
+          attempt.lockedUntil = attempt.failures >= 5
+            ? Date.now() + Math.min(loginAccountLockBaseSeconds * (2 ** (attempt.failures - 5)), loginAccountLockMaxSeconds) * 1000
+            : 0;
           if (state.loginAttempts.length > 10000) state.loginAttempts.splice(0, state.loginAttempts.length - 10000);
         });
         return json(res, 401, { error: 'Email or password is incorrect.' });

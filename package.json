@@ -5,13 +5,14 @@
   "description": "Solar installer project and customer workspace",
   "scripts": {
     "start": "node server.js",
-    "test": "node --test smoke-test.js tests/sizing.test.cjs tests/sun-hours.test.cjs tests/db-migrate.test.cjs tests/db-repository.test.cjs tests/db-contention.test.cjs tests/db-invariants.test.cjs tests/record-payment.test.cjs tests/customer-actions.test.cjs tests/state-machines.test.cjs",
+    "test": "node --test smoke-test.js tests/sizing.test.cjs tests/sun-hours.test.cjs tests/db-migrate.test.cjs tests/db-repository.test.cjs tests/db-contention.test.cjs tests/db-invariants.test.cjs tests/record-payment.test.cjs tests/customer-actions.test.cjs tests/state-machines.test.cjs tests/field-security.test.cjs",
     "sun-hours": "node scripts/sun-hours.js",
     "encrypt-store": "node encrypt-store.js",
     "restore-store": "node restore-store.js",
     "migrate-to-postgres": "node migrate-to-postgres.js",
     "migrate-schema": "node migrate-schema.js",
     "check-invariants": "node scripts/check-invariants.js",
+    "rotate-field-keys": "node rotate-field-keys.js",
     "rotate-postgres-key": "node rotate-postgres-key.js",
     "test:engineering": "node --test tests/sizing.test.cjs"
   },
