@@ -10,6 +10,7 @@ const { acceptLatestQuote, postCustomerMessage, createTransferNotice, hashPortal
 const { parseInvariantQueries, assertDatabaseInvariants } = require('../scripts/check-invariants');
 const { encryptField, decryptField, needsReencrypt } = require('../server/security');
 const { rotateEncryptedContacts } = require('../server/db/rotate-fields');
+const { createInvoice } = require('../server/commands/create-invoice');
 const fs = require('node:fs/promises');
 const path = require('node:path');
 
@@ -86,16 +87,22 @@ test('relational repository accepts 50 concurrent tenant-scoped writes without l
     const projectAfterCustomerAction = await repository.getProject(installerId, projectId);
     assert.equal(projectAfterCustomerAction.status, 'accepted');
     assert.equal(projectAfterCustomerAction.version, 2);
-    const invoice = await pool.query(
-      `INSERT INTO "${schema}".invoices (project_id, installer_id, quote_version_id, number, status, total_kobo)
-       VALUES ($1, $2, $3, $4, 'issued', 100) RETURNING id`,
-      [projectId, installerId, quoteVersion.rows[0].id, `I-${randomUUID()}`]
-    );
-    const stage = await pool.query(
-      `INSERT INTO "${schema}".invoice_stages (invoice_id, position, label, amount_kobo, due_date, reference_code)
-       VALUES ($1, 1, 'Full payment', 100, current_date, $2) RETURNING id`,
-      [invoice.rows[0].id, `R-${randomUUID()}`]
-    );
+    const invoiceInput = {
+      quoteVersionId: quoteVersion.rows[0].id,
+      stages: [
+        { label: 'Deposit', amountKobo: 60, dueDate: new Date().toISOString().slice(0, 10) },
+        { label: 'Balance', amountKobo: 40, dueDate: new Date().toISOString().slice(0, 10) }
+      ],
+      idempotencyKey: randomUUID()
+    };
+    const [issuedInvoice, repeatedInvoice] = await Promise.all([
+      createInvoice(pool, installerId, invoiceInput, { schema }),
+      createInvoice(pool, installerId, invoiceInput, { schema })
+    ]);
+    assert.deepEqual(repeatedInvoice, issuedInvoice);
+    assert.equal(issuedInvoice.invoice.status, 'issued');
+    assert.equal(issuedInvoice.stages.reduce((sum, row) => sum + Number(row.amount_kobo), 0), 100);
+    const stage = { rows: [issuedInvoice.stages[0]] };
     await createTransferNotice(pool, portalToken, {
       stageId: stage.rows[0].id,
       amountKobo: 60,
