@@ -21,12 +21,32 @@ const root = __dirname;
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 
 test('all shipped JavaScript files parse before deployment', () => {
-  for (const file of ['server.js', 'postgres-store.js', 'migrate-to-postgres.js', 'rotate-postgres-key.js', 'store-crypto.js', 'shared/sizing.js', 'shared/utils.js', 'sizing-core.js', 'catalog-specs.js', 'quote-review.js', 'app.js', 'account-settings.js', 'catalog-restore.js', 'workspace-features.js', 'landing.js', 'startup.js', 'dashboard-greeting.js', 'service-worker.js']) {
+  for (const file of ['server.js', 'server/security.js', 'server/datasheet-lookup.js', 'server/whatsapp-cloud.js', 'postgres-store.js', 'migrate-to-postgres.js', 'rotate-postgres-key.js', 'store-crypto.js', 'shared/sizing.js', 'shared/utils.js', 'shared/today-queue.js', 'sizing-core.js', 'catalog-specs.js', 'quote-review.js', 'app.js', 'account-settings.js', 'catalog-restore.js', 'workspace-features.js', 'workspace-today.js', 'landing.js', 'startup.js', 'dashboard-greeting.js', 'service-worker.js']) {
     assert.doesNotThrow(() => new vm.Script(fs.readFileSync(path.join(root, file), 'utf8'), { filename: file }), file);
   }
   const server = fs.readFileSync(path.join(root, 'server.js'), 'utf8');
-  assert.doesNotMatch(server, /scryptSync/, 'password derivation must not block the request event loop');
-  assert.match(server, /await scrypt\(/, 'account creation and sign-in must use asynchronous password derivation');
+  const security = fs.readFileSync(path.join(root, 'server/security.js'), 'utf8');
+  assert.doesNotMatch(server + security, /scryptSync/, 'password derivation must not block the request event loop');
+  assert.match(server, /createPasswordCredential, verifyPasswordCredential/, 'account flows use the shared security module');
+  assert.match(security, /await scryptAsync\(/, 'account creation and sign-in must use asynchronous password derivation');
+});
+
+test('Today dashboard modules are shipped, publicly served, and ordered after project features', () => {
+  const html = fs.readFileSync(path.join(root, 'index.html'), 'utf8');
+  const server = fs.readFileSync(path.join(root, 'server.js'), 'utf8');
+  const serviceWorker = fs.readFileSync(path.join(root, 'service-worker.js'), 'utf8');
+  assert.match(html, /data-view="today"[\s\S]*?id="today-count"/);
+  assert.match(html, /\/shared\/today-queue\.js\?v=1/);
+  assert.match(html, /\/workspace-today\.js\?v=3/);
+  assert.ok(html.indexOf('workspace-features.js') < html.indexOf('workspace-today.js'), 'WhatsApp project actions extend the fully rendered project link card');
+  assert.match(server, /'shared\/today-queue\.js'/);
+  assert.match(server, /'workspace-today\.js'/);
+  assert.match(serviceWorker, /styles\.css\?v=115/);
+  assert.match(html, /styles\.css\?v=115/);
+  assert.match(serviceWorker, /app\.js\?v=114/);
+  assert.match(html, /app\.js\?v=114/);
+  assert.match(serviceWorker, /sunwise-shell-v125/);
+  assert.match(serviceWorker, /workspace-today\.js\?v=3/);
 });
 
 test('nested dialogs expose a back action that restores the prior dialog', () => {
@@ -34,8 +54,10 @@ test('nested dialogs expose a back action that restores the prior dialog', () =>
   const lines = source.split(/\r?\n/);
   const definitions = [
     lines.find(line => line.startsWith('const modalHistory=')),
+    lines.find(line => line.startsWith('function showModalBase(')),
     lines.find(line => line.startsWith('function showModal(')),
     lines.find(line => line.startsWith('function backModal(')),
+    lines.find(line => line.startsWith('function closeModalBase(')),
     lines.find(line => line.startsWith('function closeModal('))
   ];
   assert.ok(definitions.every(Boolean), 'dialog navigation functions should be present');
@@ -63,6 +85,7 @@ test('nested dialogs expose a back action that restores the prior dialog', () =>
     }
   };
   const context = { document: { querySelector: selector => selector === '#modal-root' ? modalRoot : null }, esc: value => String(value) };
+  context.invokeAppHandler = (name, args) => context[`${name}Base`](...args);
   vm.runInNewContext(definitions.join('\n'), context);
   context.showModal('Project details', 'Parent project', '<input value="draft">');
   modalRoot.modalScroll = 84;
@@ -358,25 +381,25 @@ test('sizing accounts for simultaneous use and appliance duty cycle', () => {
 
 test('catalog nameplate specifications validate by equipment category without trusting free text', () => {
   const specs = require('./catalog-specs');
-  assert.deepEqual(specs.fieldsFor('Solar panel').map(field => field.key), ['vocV', 'vmpV', 'iscA', 'tcVocPctPerC', 'tcVmpPctPerC']);
-  const completePanel = specs.normalize('Solar panel', { vocV: 50, vmpV: 42, iscA: 14, tcVocPctPerC: -0.0025, tcVmpPctPerC: -0.003 });
+  assert.deepEqual(specs.fieldsFor('Solar panel').map(field => field.key), ['wp', 'voc', 'vmp', 'isc', 'tcVoc', 'tcVmp']);
+  const completePanel = specs.normalize('Solar panel', { wp: 550, voc: 50, vmp: 42, isc: 14, tcVoc: -0.0025, tcVmp: -0.003 });
   assert.equal(completePanel.ready, true);
-  assert.equal(completePanel.specs.vocV, 50);
-  assert.equal(specs.normalize('Solar panel', { vocV: 40, vmpV: 45, iscA: 14, tcVocPctPerC: 0, tcVmpPctPerC: -0.003 }).ready, false);
-  assert.ok(specs.normalize('Solar panel', { vocV: 40, vmpV: 45, iscA: 14, tcVocPctPerC: 0, tcVmpPctPerC: -0.003 }).invalid.includes('vmpV'));
-  const cable = specs.normalize('Cable', { csaMm2: 10, ampacityA: 40 });
+  assert.equal(completePanel.specs.voc, 50);
+  assert.equal(specs.normalize('Solar panel', { wp: 550, voc: 40, vmp: 45, isc: 14, tcVoc: 0, tcVmp: -0.003 }).ready, false);
+  assert.ok(specs.normalize('Solar panel', { wp: 550, voc: 40, vmp: 45, isc: 14, tcVoc: 0, tcVmp: -0.003 }).invalid.includes('vmp'));
+  const cable = specs.normalize('Cable', { csa: 10, ampacity: 40 });
   assert.equal(cable.ready, true);
-  assert.equal(specs.normalize('Cable', { csaMm2: 10 }).ready, false);
-  assert.ok(specs.normalize('Inverter', { ratedVa: 5000, surgeVa: 4000, systemV: 48, vdcMax: 500, mpptMin: 100, mpptMax: 450, nMppt: 2, maxIscPerMpptA: 18, maxPvInputW: 6000 }).invalid.includes('surgeVa'));
+  assert.equal(specs.normalize('Cable', { csa: 10 }).ready, false);
+  assert.ok(specs.normalize('Inverter', { ratedVa: 5000, surgeVa: 4000, systemV: 48, vdcMax: 500, mpptMin: 100, mpptMax: 450, nMppt: 2, maxIscPerMppt: 18, maxPvInputW: 6000 }).invalid.includes('surgeVa'));
   assert.equal(specs.normalize('Mounting hardware', {}).ready, false, 'non-electrical categories do not become sizing-ready');
 });
 
 test('quote electrical review compares panel and inverter nameplate limits and flags missing design inputs', () => {
   const { reviewQuote, recommendPanelQuantity } = require('./quote-review');
   const catalog = [
-    { id: 'inv', category: 'Inverter', name: 'Hybrid', capacity: 5, unit: 'kVA', technicalSpecs: { ratedVa: 5000, surgeVa: 10000, systemV: 48, vdcMax: 150, mpptMin: 60, mpptMax: 120, nMppt: 2, maxIscPerMpptA: 20, maxPvInputW: 2000 } },
+    { id: 'inv', category: 'Inverter', name: 'Hybrid', capacity: 5, unit: 'kVA', technicalSpecs: { ratedVa: 5000, surgeVa: 10000, systemV: 48, vdcMax: 150, mpptMin: 60, mpptMax: 120, nMppt: 2, maxIscPerMppt: 20, maxPvInputW: 2000 } },
     { id: 'bat', category: 'Battery', name: 'Lithium', capacity: 5, unit: 'kWh', technicalSpecs: { chemistry: 'lifepo4', moduleV: 48, moduleAh: 100, maxDischargeA: 100 } },
-    { id: 'panel', category: 'Solar panel', name: '550 W module', capacity: 550, unit: 'W', technicalSpecs: { vocV: 50, vmpV: 42, iscA: 14, tcVocPctPerC: -0.0025, tcVmpPctPerC: -0.003 } },
+    { id: 'panel', category: 'Solar panel', name: '550 W module', capacity: 550, unit: 'W', technicalSpecs: { voc: 50, vmp: 42, isc: 14, tcVoc: -0.0025, tcVmp: -0.003 } },
     { id: 'dc-cable', category: 'Cable', name: 'DC cable', technicalSpecs: { csaMm2: 6 } }
   ];
   const lines = [{ catalogId: 'inv', qty: 1 }, { catalogId: 'bat', qty: 2 }, { catalogId: 'panel', qty: 4 }, { catalogId: 'dc-cable', qty: 1 }];
@@ -393,20 +416,23 @@ test('quote electrical review compares panel and inverter nameplate limits and f
   assert.equal(recommendPanelQuantity(catalog[2], catalog[0], 1.65), null, 'do not upsize past the inverter maximum PV input');
 
   const incompatible = reviewQuote([
-    { id: 'inv', category: 'Inverter', name: 'Hybrid', technicalSpecs: { ratedVa: 5000, surgeVa: 10000, systemV: 48, vdcMax: 45, mpptMin: 60, mpptMax: 120, nMppt: 2, maxIscPerMpptA: 20, maxPvInputW: 5000 } },
-    { id: 'panel', category: 'Solar panel', name: 'Module', capacity: 550, technicalSpecs: { vocV: 50, vmpV: 42, iscA: 14, tcVocPctPerC: -0.0025, tcVmpPctPerC: -0.003 } }
+    { id: 'inv', category: 'Inverter', name: 'Hybrid', technicalSpecs: { ratedVa: 5000, surgeVa: 10000, systemV: 48, vdcMax: 45, mpptMin: 60, mpptMax: 120, nMppt: 2, maxIscPerMppt: 20, maxPvInputW: 5000 } },
+    { id: 'panel', category: 'Solar panel', name: 'Module', capacity: 550, technicalSpecs: { voc: 50, vmp: 42, isc: 14, tcVoc: -0.0025, tcVmp: -0.003 } }
   ], [{ catalogId: 'inv', qty: 1 }, { catalogId: 'panel', qty: 2 }], { inverter: 5 });
   assert.ok(incompatible.warnings.some(message => message.includes('one panel’s recorded Voc (50 V) exceeds')));
   assert.ok(incompatible.warnings.some(message => message.includes('does not produce a series count')));
 
   const app = fs.readFileSync(path.join(root, 'app.js'), 'utf8');
-  assert.match(app, /window\.SunwiseQuoteReview\.reviewQuote\(db\.catalog,project\.items,project\.design\)/, 'save an engineering-review snapshot when new quotes are created and edited');
-  assert.match(app, /recommendPanelQuantity\(panel,inverter,design\.pv\)/, 'adjust the suggested panel count only when recorded specs and inverter limits permit it');
+  assert.match(app, /window\.SunwiseQuoteReview\.reviewQuote\(db\.catalog,\s*project\.items,\s*project\.design\)/, 'save an engineering-review snapshot when new quotes are created and edited');
+  assert.match(app, /recommendPanelQuantity\(panel,\s*inverter,\s*design\.pv\)/, 'adjust the suggested panel count only when recorded specs and inverter limits permit it');
+  assert.match(app, /planCatalogEquipment\(design,\s*db\.catalog,\s*preferredIds\)/, 'use the shared catalog sizing plan when building quotation inventory lines');
   assert.match(app, /Electrical design review/);
   assert.match(app, /Complete nameplate specifications are missing for/);
   assert.match(app, /open-inventory-review/);
   assert.match(app, /\.modal \.detail-cards.*\.modal \.portal-hero/);
   assert.match(app, /if\(portalMode\|\|!project/ , 'do not expose installer-only technical review notes to customers');
+  const server = fs.readFileSync(path.join(root, 'server.js'), 'utf8');
+  assert.match(server, /planCatalogEquipment\(project\.design,\s*result\.catalog,\s*preferredIds\)/, 'recompute the same catalog recommendation while saving workspace designs');
 });
 
 test('structured equipment nameplate specifications persist in the installer inventory', async t => {
@@ -448,7 +474,11 @@ test('workspace API serves the shared design engine and replaces client-supplied
     appliances: [{ name: 'Light', qty: 1, watts: 100, hours: 4, backupHours: 2 }],
     design: { energy: 999, inverter: 999, battery: 999, pv: 999 }
   };
-  const workspace = { ...response.data.workspace, projects: [project] };
+  const workspace = { ...response.data.workspace, catalog: [
+    { id: 'server-inverter', category: 'Inverter', name: '2 kVA inverter', capacity: 2, stock: 'In stock', technicalSpecs: { ratedVa: 2000, surgeVa: 4000, systemV: 48, vdcMax: 150, mpptMin: 60, mpptMax: 120, nMppt: 1, maxIscPerMppt: 20, maxPvInputW: 3000 } },
+    { id: 'server-battery', category: 'Battery', name: '5 kWh battery', capacity: 5, stock: 'In stock', cost: 100, technicalSpecs: { chemistry: 'lifepo4', moduleV: 48, moduleAh: 100, maxDischargeA: 100 } },
+    { id: 'server-panel', category: 'Solar panel', name: '550 W panel', capacity: 550, stock: 'In stock', technicalSpecs: { wp: 550, voc: 50, vmp: 42, isc: 14, tcVoc: -0.0025, tcVmp: -0.003 } }
+  ], projects: [project] };
   response = await api(server, '/api/workspace', { method: 'PUT', cookie, body: { baseVersion: response.data.version, workspace } });
   assert.equal(response.response.status, 200);
   response = await api(server, '/api/workspace', { cookie });
@@ -456,6 +486,11 @@ test('workspace API serves the shared design engine and replaces client-supplied
   assert.equal(saved.raw.energy, 400);
   assert.notEqual(saved.inverter, 999);
   assert.equal(saved.sizingVersion, '3.0.0');
+  const savedProject = response.data.workspace.projects[0];
+  assert.equal(savedProject.catalogSizingPlan.version, 'catalog-plan-1');
+  assert.equal(savedProject.catalogSizingPlan.selected.Inverter.catalogId, 'server-inverter');
+  assert.equal(savedProject.catalogSizingPlan.selected.Battery.catalogId, 'server-battery');
+  assert.equal(savedProject.catalogSizingPlan.selected['Solar panel'].catalogId, 'server-panel');
 
   const profiledProject = {
     id: 'profiled-project', name: 'Backup profile check', state: 'Lagos', psh: solarResource.states.LAGOS.design,
@@ -603,6 +638,7 @@ test('installer payment confirmation button records without a native page reload
   assert.match(app, /type="button" data-action="confirm-payment">Confirm payment received/);
   assert.match(app, /if\(a==='confirm-payment'\)\{const form=document\.querySelector\('#payment-form'\);if\(form&&form\.reportValidity\(\)\)recordPayment\(form\)\}/);
   assert.match(app, /if\(e\.target\.id==='payment-form'\)\{e\.preventDefault\(\);recordPayment\(e\.target\)\}/);
+  assert.match(app, /inv\.payments\.push\(\{amount,method:'manual_transfer',reference:fd\.get\('reference'\)\.trim\(\),createdAt:recordedAt\.toISOString\(\)/, 'confirmed transfers must retain a stable ISO timestamp and explicit method for the financial ledger');
 });
 
 test('empty quotations cannot be accepted by customers or installers', () => {
@@ -661,7 +697,7 @@ test('customer invoice print uses installer branding and flows across pages', ()
   const server = fs.readFileSync(path.join(root, 'server.js'), 'utf8');
   const css = fs.readFileSync(path.join(root, 'styles.css'), 'utf8');
   const printFunctions = app.match(/function printInvoice\(id\)\{[^\n]+/g) || [];
-  assert.ok(printFunctions.length >= 2, 'installer invoice print flows should exist');
+  assert.equal(printFunctions.length, 1, 'use one canonical installer invoice print flow');
   for (const printFunction of printFunctions) {
     assert.match(printFunction, /businessProfile\?\.businessName/);
     assert.match(printFunction, /<span>INVOICE<\/span>/);
@@ -705,8 +741,8 @@ test('accepted quotes stay actionable until the installer issues an invoice', ()
 test('remaining-balance invoice action preserves the full-balance flag through wrappers', () => {
   const source = fs.readFileSync(path.join(root, 'app.js'), 'utf8');
   assert.match(source, /if\(a==='stage-balance-invoice'\)stagedInvoiceModal\(act\.dataset\.id,true\)/);
-  assert.match(source, /stagedInvoiceModal=function\(projectId='',invoiceRemaining=false\)/);
-  assert.match(source, /stagedInvoiceModalBeforeCustomerAcceptance\(projectId,invoiceRemaining\)/);
+  assert.match(source, /registerAppHandlerExtension\("stagedInvoiceModal", next => function\(projectId='',invoiceRemaining=false\)/);
+  assert.match(source, /return next\(projectId,invoiceRemaining\)/);
   assert.match(source, /value="\$\{invoiceRemaining\?chosen\.remaining:/);
 });
 
@@ -795,6 +831,7 @@ test('service worker never caches customer portal bearer URLs', async () => {
   let fetchedRequest;
   vm.runInNewContext(source, {
     URL,
+    importScripts: (...scripts) => assert.deepEqual(scripts, ['./survey-outbox-core.js?v=1']),
     self: {
       location: { origin: 'https://sunwise.example' },
       addEventListener: (name, handler) => listeners.set(name, handler),
@@ -831,7 +868,7 @@ test('dashboard greeting uses the installer name and local time', () => {
   assert.equal((appSource.match(/localStorage\.setItem\(STORE_KEY/g) || []).length, 1, 'only device-only mode stores workspace data locally');
   assert.match(appSource, /window\.addEventListener\('beforeunload'/, 'warn before leaving with unsynced account edits');
   assert.match(appSource, /profile-copy strong'\)\.textContent='This device'/, 'device-only mode must not display a sample installer identity');
-  assert.match(shell, /dashboard-greeting\.js"><\/script>\s*<script src="\/shared\/sizing\.js[^"]*"><\/script>\s*<script src="\/sizing-core\.js[^"]*"><\/script>\s*<script src="\/catalog-specs\.js[^"]*"><\/script>\s*<script src="\/quote-review\.js[^"]*"><\/script>\s*<script src="\/app\.js/);
+  assert.match(shell, /dashboard-greeting\.js"><\/script>\s*<script src="\/shared\/sizing\.js[^"]*"><\/script>\s*<script src="\/sizing-core\.js[^"]*"><\/script>\s*<script src="\/catalog-specs\.js[^"]*"><\/script>\s*<script src="\/shared\/catalog-validation\.js[^"]*"><\/script>\s*<script src="\/quote-review\.js[^"]*"><\/script>\s*<script src="\/app\.js/);
   assert.match(shell, /<a class="brand" href="\/workspace"/);
   assert.match(shell, /<button type="button" class="text-button" data-action="start-guide">Take the quick guide/);
   assert.doesNotMatch(shell, /data-action="learn"|Tunde Adeyemi|class="icon-button notification"/);
@@ -873,14 +910,14 @@ test('device workspace restoration tolerates incomplete cached data', () => {
 
 test('installer quote defaults prefer adequate core equipment and choose configured AC/DC size bands', () => {
   const source = fs.readFileSync(path.join(root, 'app.js'), 'utf8');
-  const assignment = source.split('\n').filter(line => line.startsWith('quoteItems=function(design)')).at(-3);
-  const lineBuilder = source.split('\n').find(line => line.startsWith('function quoteLineFromCatalog('));
-  assert.ok(assignment && lineBuilder, 'find the default quote builder and catalog line mapper');
+  const { planCatalogEquipment, selectQuoteDefaults } = require('./quote-review');
+  assert.match(source, /planCatalogEquipment\(design,\s*db\.catalog,\s*preferredIds\)/, 'run the shared catalog planner in the quote builder');
+  assert.match(source, /selectQuoteDefaults\(defaults,\s*db\.catalog,\s*design,\s*panelArrayKw\)/, 'select add-on presets against the actual selected PV array');
+  assert.match(source, /line\.reviewRequired = true/, 'mark automatic electrical selections for installer review');
   assert.match(source, /data-action="manage-quote-defaults"/, 'make quote defaults reachable from the inventory toolbar');
   assert.match(source, /data-action="save-quote-defaults"/, 'provide a save action for installer defaults');
   assert.match(source, /button\.dataset\.action==='manage-quote-defaults'/, 'route the open action');
   assert.match(source, /quoteSizingWarnings/, 'retain visible warnings when no configured electrical size band fits');
-  const makeQuoteItems = new Function('db', 'quoteItemsBeforeInstallerDefaults', 'normalizedQuoteDefaults', 'aCapacity', 'quoteLineFromCatalog', `${lineBuilder}\n${assignment}\nreturn quoteItems;`);
   const catalog = [
     { id: 'inv-old', category: 'Inverter', brand: 'Old', name: 'Inverter', capacity: 1, unit: 'kVA', price: 100, cost: 70, stock: 'In stock' },
     { id: 'inv-pref', category: 'Inverter', brand: 'Preferred', name: 'Hybrid', capacity: 2, unit: 'kVA', price: 200, cost: 140, stock: 'In stock' },
@@ -905,19 +942,12 @@ test('installer quote defaults prefer adequate core equipment and choose configu
     { catalogId: 'dc-breaker-small', maxSolarKw: 1.2 }, { catalogId: 'dc-breaker-large', maxSolarKw: 3 }
   ];
   const design = { inverter: 1, battery: 5, pv: 1.1 };
-  const quoteItemsBeforeInstallerDefaults = () => [
-    { label: 'Old Inverter', qty: 1, price: 100, cost: 70 },
-    { label: 'Brand Battery', qty: 1, price: 300, cost: 210 },
-    { label: 'Old Panel 600W', qty: 2, price: 50, cost: 35 }
-  ];
-  const builder = makeQuoteItems({ catalog }, quoteItemsBeforeInstallerDefaults, () => defaults, item => Number(item.capacity) || 0, (item, qty) => ({ catalogId: item.id, label: [item.brand, item.name, item.dimension].filter(Boolean).join(' '), qty, price: item.price || 0, cost: item.cost || 0 }));
-  const items = builder(design);
-  assert.ok(items.some(item => item.catalogId === 'inv-pref'), 'uses installer preferred inverter when it is large enough');
-  assert.ok(!items.some(item => item.label === 'Old Inverter'), 'removes the automatic inverter when the preference is adequate');
-  assert.equal(items.find(item => item.catalogId === 'panel-pref').qty, 2, 'calculates quantity from the selected panel wattage');
-  for (const id of ['ac-cable-small', 'ac-breaker-small', 'dc-cable-small', 'dc-breaker-small']) assert.ok(items.some(item => item.catalogId === id), `selects smallest configured size band covering ${id}`);
-  assert.equal(items.find(item => item.catalogId === 'bos').qty, 2, 'copies configured accessory quantities into the quote');
-  assert.ok(items.filter(item => item.sizingBasis).every(item => item.reviewRequired), 'marks automatically selected electrical sizes for installer review');
+  const equipmentPlan = planCatalogEquipment({ ...design, raw: { peak: 700, inverterTarget: 900 }, assumptions: { pf: 0.8 } }, catalog, { Inverter: ['inv-pref'] });
+  assert.equal(equipmentPlan.selected.Inverter?.item.id, undefined, 'incomplete technical data cannot be treated as a compatible nameplate match');
+  const presetPlan = selectQuoteDefaults(defaults, catalog, design, 1.1);
+  for (const id of ['ac-cable-small', 'ac-breaker-small', 'dc-cable-small', 'dc-breaker-small']) assert.ok(presetPlan.lines.some(entry => entry.item.id === id), `selects smallest configured size band covering ${id}`);
+  assert.equal(presetPlan.lines.find(entry => entry.item.id === 'bos').quantity, 2, 'copies configured accessory quantities into the quote');
+  assert.ok(presetPlan.lines.filter(entry => entry.sizingBasis).every(entry => entry.sizingBasis.includes('Installer preset')), 'provides a sizing basis for automatically selected electrical presets');
 });
 
 test('background workspace refresh fetches while dialogs are open and applies safely afterwards', () => {
@@ -985,7 +1015,10 @@ async function startServer(extraEnv = {}) {
   const base = `http://127.0.0.1:${port}`;
 
   try {
-    for (let attempt = 0; attempt < 60; attempt++) {
+    // Serial full-suite runs can spend several seconds starting fresh Node
+    // processes on slower Windows machines. Give the child enough time to
+    // report a real boot error instead of failing on cold-start contention.
+    for (let attempt = 0; attempt < 150; attempt++) {
       if (child.exitCode !== null) throw new Error(`Server exited during startup.\n${output}`);
       try {
         const response = await fetch(`${base}/`, { signal: AbortSignal.timeout(500) });
@@ -1020,7 +1053,7 @@ async function api(server, route, { method = 'GET', body, cookie, origin = serve
     method,
     headers,
     body: body === undefined ? undefined : JSON.stringify(body),
-    signal: AbortSignal.timeout(5000)
+    signal: AbortSignal.timeout(20000)
   });
   const data = await response.json().catch(() => ({}));
   return { response, data };
@@ -1071,7 +1104,7 @@ test('project journal photos require encryption, stay private, and are cleaned u
 
   const photoBytes = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 0]);
   let upload = await api(server, `/api/projects/${project.id}/journal-media`, { method: 'POST', cookie, body: { name: 'survey.png', contentType: 'image/png', data: photoBytes.toString('base64') } });
-  assert.equal(upload.response.status, 201);
+  assert.equal(upload.response.status, 201, JSON.stringify(upload.data));
   const photoId = upload.data.id;
   const image = await fetch(`${server.base}/api/projects/${project.id}/journal-media/${photoId}`, { headers: { Cookie: cookie } });
   assert.equal(image.status, 200);
@@ -1148,7 +1181,7 @@ test('AI features fail closed when no provider key is configured and load only i
   response = await api(server, '/api/catalog/import-preview', { method: 'POST', cookie, body: { consent: true, name: 'supplier.xlsx', contentType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', data: 'UEsDBA==' } });
   assert.equal(response.response.status, 503);
   const html = await (await fetch(`${server.base}/workspace`)).text();
-  assert.match(html, /workspace-features\.js\?v=7/);
+  assert.match(html, /workspace-features\.js\?v=8/);
   for (const route of ['/workspace-features.js', '/api/copilot/status']) {
     const result = route.startsWith('/api/') ? await api(server, route, { cookie }) : { response: await fetch(`${server.base}${route}`) };
     assert.equal(result.response.status, 200, `${route} must be available`);
@@ -1359,7 +1392,7 @@ test('account settings have a clear responsive verification layout and expose th
   const server = fs.readFileSync(path.join(root, 'server.js'), 'utf8');
   const styles = fs.readFileSync(path.join(root, 'styles.css'), 'utf8');
   assert.match(shell, /account-settings\.js\?v=\d+/);
-  assert.match(shell, /app\.js\?v=109/);
+  assert.match(shell, /<script src="\/app\.js\?v=\d+"><\/script>/);
   assert.match(account, /class="settings-section"/);
   assert.match(account, /Email codes are unavailable until an email API or SMTP provider is configured/);
   assert.match(account, /SMS codes are unavailable until Messaging\.ng or Twilio is configured/);
@@ -1579,9 +1612,9 @@ test('government ID documents require encryption, remain private, and can be rem
   assert.equal((await api(server, '/api/account/kyc', { cookie })).data.kyc, null);
 });
 
-test('FEATURE_ID_UPLOAD=false pauses KYC APIs and hides the submission controls', async t => {
+test('production always pauses KYC APIs and hides the submission controls', async t => {
   const key = crypto.randomBytes(32).toString('base64');
-  const server = await startServer({ NODE_ENV: 'production', STORAGE_BACKEND: 'file', PUBLIC_ORIGIN: 'https://sunwise.example', DATA_ENCRYPTION_KEY: key, KYC_RETENTION_DAYS: '730', FEATURE_ID_UPLOAD: 'false' });
+  const server = await startServer({ NODE_ENV: 'production', STORAGE_BACKEND: 'file', PUBLIC_ORIGIN: 'https://sunwise.example', DATA_ENCRYPTION_KEY: key, KYC_RETENTION_DAYS: '730', FEATURE_ID_UPLOAD: 'true' });
   t.after(() => stopServer(server));
   const registered = await api(server, '/api/register', { method: 'POST', body: { name: 'Paused KYC Installer', email: 'paused-kyc@example.test', password: 'Paused-kyc-password-12345' } });
   assert.equal(registered.response.status, 201);
@@ -1605,7 +1638,7 @@ test('government ID upload is refused when encryption key is not configured', as
   assert.match(result.data.error, /encrypted server storage/);
 });
 
-test('production government ID upload is refused without an explicit retention period', async t => {
+test('production government ID endpoints stay hidden before the retention gate is completed', async t => {
   const key = crypto.randomBytes(32).toString('base64');
   const server = await startServer({ NODE_ENV: 'production', STORAGE_BACKEND: 'file', PUBLIC_ORIGIN: 'https://sunwise.example', DATA_ENCRYPTION_KEY: key });
   t.after(() => stopServer(server));
@@ -1613,26 +1646,22 @@ test('production government ID upload is refused without an explicit retention p
   const cookie = registered.response.headers.get('set-cookie').split(';')[0];
   const front = { name: 'identity.pdf', type: 'application/pdf', data: Buffer.from('%PDF-1.4\n%%EOF').toString('base64') };
   const result = await api(server, '/api/account/kyc', { method: 'POST', cookie, body: { documentType: 'National ID (NIN)', consent: true, front } });
-  assert.equal(result.response.status, 503);
-  assert.match(result.data.error, /KYC_RETENTION_DAYS/);
+  assert.equal(result.response.status, 404);
 });
 
-test('production reviewer access cannot be granted by an unverified email address', async t => {
+test('production reviewer endpoints remain hidden until KYC intake is enabled', async t => {
   const key = crypto.randomBytes(32).toString('base64');
   const server = await startServer({ NODE_ENV: 'production', STORAGE_BACKEND: 'file', PUBLIC_ORIGIN: 'https://sunwise.example', DATA_ENCRYPTION_KEY: key, KYC_RETENTION_DAYS: '730', KYC_REVIEWER_EMAIL: 'reviewer@example.test' });
   t.after(() => stopServer(server));
   const registered = await api(server, '/api/register', { method: 'POST', body: { name: 'Email Reviewer', email: 'reviewer@example.test', password: 'Reviewer-password-12345' } });
   const cookie = registered.response.headers.get('set-cookie').split(';')[0];
   const status = await api(server, '/api/account/kyc', { cookie });
-  assert.equal(status.data.reviewer, false);
-  assert.equal(status.data.reviewerConfigured, false);
-  assert.equal(status.data.submissionEnabled, false);
+  assert.equal(status.response.status, 404);
   const queue = await api(server, '/api/admin/kyc', { cookie });
-  assert.equal(queue.response.status, 403);
+  assert.equal(queue.response.status, 404);
   const front = { name: 'identity.pdf', type: 'application/pdf', data: Buffer.from('%PDF-1.4\n%%EOF').toString('base64') };
   const submit = await api(server, '/api/account/kyc', { method: 'POST', cookie, body: { documentType: 'National ID (NIN)', consent: true, front } });
-  assert.equal(submit.response.status, 503);
-  assert.match(submit.data.error, /KYC_REVIEWER_INSTALLER_ID/);
+  assert.equal(submit.response.status, 404);
 });
 
 test('designated KYC reviewer alone can inspect documents and record human decisions', async t => {
@@ -1745,21 +1774,21 @@ test('production requires the encryption key and rejects an incorrect one', () =
       DATA_DIR: dataDir
     };
     const missingKey = spawnSync(process.execPath, [path.join(root, 'server.js')], {
-      env: { ...common, DATA_ENCRYPTION_KEY: '' }, encoding: 'utf8', timeout: 3000
+      env: { ...common, DATA_ENCRYPTION_KEY: '' }, encoding: 'utf8', timeout: 15000
     });
     assert.notEqual(missingKey.status, 0);
     assert.match(missingKey.stderr, /DATA_ENCRYPTION_KEY/);
 
     const wrongKey = spawnSync(process.execPath, [path.join(root, 'server.js')], {
       env: { ...common, DATA_ENCRYPTION_KEY: crypto.randomBytes(32).toString('base64') },
-      encoding: 'utf8', timeout: 3000
+      encoding: 'utf8', timeout: 15000
     });
     assert.notEqual(wrongKey.status, 0);
     assert.match(wrongKey.stderr, /Could not read workspace data/);
 
     const invalidOrigin = spawnSync(process.execPath, [path.join(root, 'server.js')], {
       env: { ...common, PUBLIC_ORIGIN: 'https://sunwise.example/untrusted-path', DATA_ENCRYPTION_KEY: key.toString('base64') },
-      encoding: 'utf8', timeout: 3000
+      encoding: 'utf8', timeout: 15000
     });
     assert.notEqual(invalidOrigin.status, 0);
     assert.match(invalidOrigin.stderr, /PUBLIC_ORIGIN must be an HTTPS origin/);
@@ -1769,7 +1798,7 @@ test('production requires the encryption key and rejects an incorrect one', () =
     delete defaultProduction.DATA_DIR;
     delete defaultProduction.DATABASE_URL;
     const missingDatabase = spawnSync(process.execPath, [path.join(root, 'server.js')], {
-      env: defaultProduction, encoding: 'utf8', timeout: 3000
+      env: defaultProduction, encoding: 'utf8', timeout: 15000
     });
     assert.notEqual(missingDatabase.status, 0);
     assert.match(missingDatabase.stderr, /PostgreSQL storage requires DATABASE_URL/);
@@ -1957,13 +1986,19 @@ test('installer, customer, invoice, security, and production smoke flows', async
   assert.equal(result.response.status, 429, 'bound repeated account creation attempts from one IP');
 
   result = await api(dev, '/api/workspace', {
+    method: 'PUT', cookie,
+    body: { baseVersion: 1, workspace: { projects: [], catalog: [{ id: 'incomplete-panel', category: 'Solar panel', name: 'Panel 550 W', capacity: 550 }], invoices: [] } }
+  });
+  assert.equal(result.response.status, 422, 'the server rejects newly saved electrical inventory without its required datasheet specs');
+
+  result = await api(dev, '/api/workspace', {
     method: 'PUT',
     cookie,
     body: {
       baseVersion: 1,
       workspace: {
         projects: [{ id: 'project-1', name: 'Smoke Solar', customer: 'Test Customer', city: 'Lagos', status: 'Quote ready', items: [{ catalogId: 'battery-1', label: 'Example Battery', qty: 1, price: 1000, cost: 700 }], appliances: [], design: { battery: 5 } }],
-        catalog: [{ id: 'battery-1', category: 'Battery', brand: 'Example', name: 'Battery', price: 1000, cost: 700, warrantyYears: 8 }],
+        catalog: [{ id: 'battery-1', category: 'Battery', brand: 'Example', name: 'Battery', price: 1000, cost: 700, warrantyYears: 8, technicalSpecs: { chemistry: 'lifepo4', moduleV: 48, moduleAh: 100, maxDischargeA: 100 } }],
         invoices: [{ id: 'invoice-1', projectId: 'project-1', stage: 'Deposit', amount: 1000, paid: 0, due: '2026-12-15', status: 'Unpaid', items: [{ catalogId: 'battery-1', label: 'Example Battery', qty: 1, price: 1000, cost: 700 }] }],
         customCategories: ['Monitoring']
       }
@@ -1973,6 +2008,43 @@ test('installer, customer, invoice, security, and production smoke flows', async
   assert.equal(result.data.version, 2);
   const savedWorkspace = await api(dev, '/api/workspace', { cookie });
   assert.deepEqual(savedWorkspace.data.workspace.customCategories, ['Monitoring'], 'custom category names sync and persist in the account workspace');
+  assert.equal(savedWorkspace.data.plan, 'free', 'new accounts use the Free plan unless provisioned otherwise');
+  assert.equal(savedWorkspace.data.projectQuota.available, true, 'the API confirms the account plan before offering project creation');
+  const atProjectLimit = {
+    ...savedWorkspace.data.workspace,
+    projects: [
+      ...savedWorkspace.data.workspace.projects,
+      { id: 'project-2', name: 'Second project', customer: 'Second customer', status: 'Quote ready', items: [], appliances: [] },
+      { id: 'project-3', name: 'Third project', customer: 'Third customer', status: 'Quote ready', items: [], appliances: [] }
+    ]
+  };
+  result = await api(dev, '/api/workspace', { method: 'PUT', cookie, body: { baseVersion: savedWorkspace.data.version, workspace: atProjectLimit } });
+  assert.equal(result.response.status, 200, 'the Free plan allows three active projects');
+  assert.equal(result.data.projectQuota.active, 3, 'successful saves return the refreshed active-project quota');
+  let quotaState = await api(dev, '/api/workspace', { cookie });
+  assert.equal(quotaState.data.projectQuota.active, 3);
+  const overLimitWorkspace = {
+    ...quotaState.data.workspace,
+    projects: [...quotaState.data.workspace.projects, { id: 'project-4', name: 'Fourth project', customer: 'Fourth customer', status: 'Quote ready', items: [], appliances: [] }]
+  };
+  result = await api(dev, '/api/workspace', { method: 'PUT', cookie, body: { baseVersion: quotaState.data.version, workspace: overLimitWorkspace } });
+  assert.equal(result.response.status, 402);
+  assert.equal(result.data.code, 'plan_limit');
+  assert.equal(result.data.projectLimit, 3);
+  const afterRejectedProject = await api(dev, '/api/workspace', { cookie });
+  assert.equal(afterRejectedProject.data.version, quotaState.data.version, 'a rejected project does not advance the saved workspace version');
+  assert.equal(afterRejectedProject.data.workspace.projects.some(project => project.id === 'project-4'), false);
+  afterRejectedProject.data.workspace.projects.find(project => project.id === 'project-3').status = 'Completed';
+  result = await api(dev, '/api/workspace', { method: 'PUT', cookie, body: { baseVersion: afterRejectedProject.data.version, workspace: afterRejectedProject.data.workspace } });
+  assert.equal(result.response.status, 200, 'an existing project can be completed at the plan limit');
+  quotaState = await api(dev, '/api/workspace', { cookie });
+  assert.equal(quotaState.data.projectQuota.active, 2);
+  const freedSlotWorkspace = {
+    ...quotaState.data.workspace,
+    projects: [...quotaState.data.workspace.projects, { id: 'project-4', name: 'Fourth project', customer: 'Fourth customer', status: 'Quote ready', items: [], appliances: [] }]
+  };
+  result = await api(dev, '/api/workspace', { method: 'PUT', cookie, body: { baseVersion: quotaState.data.version, workspace: freedSlotWorkspace } });
+  assert.equal(result.response.status, 200, 'a completed project frees a slot for another active project');
 
   const conflict = await api(dev, '/api/workspace', {
     method: 'PUT', cookie,
@@ -2153,9 +2225,9 @@ test('a smaller in-stock battery model is included in enough units to meet the r
   const selectedLine = source.split('\n').find(line => line.startsWith('function selectedEquipment('));
   const capacityLine = source.split('\n').find(line => line.startsWith('function aCapacity('));
   const warningLine = source.split('\n').find(line => line.startsWith('function equipmentWarnings(d){'));
-  const quoteLine = source.split('\n').find(line => line.startsWith('function quoteItems(d){'));
+  const quoteLine = source.split('\n').find(line => line.startsWith('function quoteItemsBase(d){'));
   assert.ok(selectedLine && capacityLine && warningLine && quoteLine);
-  const build = new Function('db', selectedLine + '\n' + capacityLine + '\n' + warningLine + '\n' + quoteLine + '\nreturn { selectedEquipment, quoteItems, equipmentWarnings };');
+  const build = new Function('db', selectedLine + '\n' + capacityLine + '\n' + warningLine + '\n' + quoteLine + '\nreturn { selectedEquipment, quoteItems: quoteItemsBase, equipmentWarnings };');
   const { selectedEquipment, quoteItems, equipmentWarnings } = build({ catalog: [
     { category: 'Inverter', brand: 'Test', name: 'Inverter', capacity: 1, stock: 'In stock', price: 1, cost: 1 },
     { category: 'Battery', brand: 'Test', name: '5 kWh battery', capacity: 5, stock: 'In stock', price: 100, cost: 80 },

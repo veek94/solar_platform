@@ -1,0 +1,113 @@
+'use strict';
+
+const { createHmac, timingSafeEqual } = require('node:crypto');
+
+function constantTimeTextMatch(expected, supplied) {
+  if (typeof expected !== 'string' || typeof supplied !== 'string' || !expected || !supplied) return false;
+  const left = Buffer.from(expected, 'utf8'), right = Buffer.from(supplied, 'utf8');
+  return left.length === right.length && timingSafeEqual(left, right);
+}
+
+function webhookChallenge({ mode, verifyToken, challenge, expectedToken }) {
+  if (mode !== 'subscribe' || !constantTimeTextMatch(expectedToken, verifyToken)
+    || typeof challenge !== 'string' || !challenge.length || challenge.length > 256
+    || /[\u0000-\u001f\u007f]/.test(challenge)) return null;
+  return challenge;
+}
+
+function validWebhookSignature(rawBody, signature, appSecret) {
+  if (!Buffer.isBuffer(rawBody) || !rawBody.length || typeof appSecret !== 'string' || !appSecret
+    || typeof signature !== 'string' || !/^sha256=[0-9a-f]{64}$/i.test(signature)) return false;
+  const expected = `sha256=${createHmac('sha256', appSecret).update(rawBody).digest('hex')}`;
+  return constantTimeTextMatch(expected.toLowerCase(), signature.toLowerCase());
+}
+
+function normalizeWhatsAppPhone(value) {
+  if (typeof value !== 'string' || !/^\+?[0-9\s().-]+$/.test(value.trim())) return '';
+  const digits = value.replace(/\D/g, '');
+  return digits.length >= 8 && digits.length <= 15 && digits[0] !== '0' ? `+${digits}` : '';
+}
+
+function whatsappAiOptOutCommand(text) {
+  if (typeof text !== 'string') return false;
+  return /^(?:STOP|UNSUBSCRIBE|QUIT|CANCEL|END)[.!\s]*$/i.test(text.trim());
+}
+
+function findVerifiedInstallerByWhatsAppPhone(installers, phone) {
+  const normalized = normalizeWhatsAppPhone(phone);
+  if (!normalized || !Array.isArray(installers)) return null;
+  const matches = installers.filter(installer => {
+    const profilePhone = normalizeWhatsAppPhone(installer?.businessProfile?.phone);
+    const verified = installer?.contactVerification?.phone;
+    return profilePhone === normalized && normalizeWhatsAppPhone(verified?.number) === normalized
+      && typeof verified?.verifiedAt === 'string' && Number.isFinite(Date.parse(verified.verifiedAt));
+  });
+  return matches.length === 1 ? matches[0] : null;
+}
+
+function parseIncomingTextMessages(payload) {
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload) || payload.object !== 'whatsapp_business_account' || !Array.isArray(payload.entry)) return [];
+  const messages = [];
+  for (const entry of payload.entry) {
+    if (!entry || !Array.isArray(entry.changes)) continue;
+    for (const change of entry.changes) {
+      const value = change?.value;
+      if (change?.field !== 'messages' || !value || !Array.isArray(value.messages)) continue;
+      const phoneNumberId = typeof value.metadata?.phone_number_id === 'string' ? value.metadata.phone_number_id : '';
+      if (!/^\d{5,30}$/.test(phoneNumberId)) continue;
+      for (const message of value.messages) {
+        if (!message || message.type !== 'text' || typeof message.id !== 'string' || !/^[A-Za-z0-9._-]{8,200}$/.test(message.id)) continue;
+        const from = normalizeWhatsAppPhone(message.from);
+        const body = typeof message.text?.body === 'string' ? message.text.body.trim() : '';
+        const timestamp = typeof message.timestamp === 'string' && /^\d{1,12}$/.test(message.timestamp)
+          ? Number(message.timestamp) : NaN;
+        if (!from || !body || body.length > 2000 || /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/.test(body)
+          || !Number.isSafeInteger(timestamp) || timestamp <= 0) continue;
+        messages.push({ messageId: message.id, from, phoneNumberId, text: body, timestamp });
+      }
+    }
+  }
+  return messages;
+}
+
+function textMessagePayload(to, text) {
+  const recipient = normalizeWhatsAppPhone(to);
+  if (!recipient) throw new Error('WhatsApp recipient number is invalid.');
+  if (typeof text !== 'string' || !text.trim() || text.length > 4096) throw new Error('WhatsApp message text must be 1–4096 characters.');
+  return { messaging_product: 'whatsapp', recipient_type: 'individual', to: recipient.slice(1), type: 'text', text: { body: text.trim() } };
+}
+
+async function sendTextMessage({ phoneNumberId, accessToken, graphApiVersion, to, text, fetchImpl = fetch }) {
+  if (typeof phoneNumberId !== 'string' || !/^\d{5,30}$/.test(phoneNumberId)) throw new Error('WhatsApp phone number ID is not configured.');
+  if (typeof accessToken !== 'string' || !accessToken.trim()) throw new Error('WhatsApp access token is not configured.');
+  if (typeof graphApiVersion !== 'string' || !/^v\d{1,3}\.\d{1,2}$/.test(graphApiVersion)) throw new Error('WhatsApp Graph API version is invalid.');
+  if (typeof fetchImpl !== 'function') throw new Error('WhatsApp delivery is unavailable.');
+  let response;
+  try {
+    response = await fetchImpl(`https://graph.facebook.com/${graphApiVersion}/${phoneNumberId}/messages`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${accessToken}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify(textMessagePayload(to, text)),
+      signal: AbortSignal.timeout(10000)
+    });
+  } catch {
+    throw new Error('WhatsApp could not be reached. Try again shortly.');
+  }
+  if (!response.ok) throw new Error('WhatsApp rejected the message. Check the connected business number, token, and messaging permissions.');
+  let result;
+  try { result = await response.json(); } catch { throw new Error('WhatsApp returned an invalid delivery response.'); }
+  const id = result?.messages?.[0]?.id;
+  if (typeof id !== 'string' || !id || id.length > 200) throw new Error('WhatsApp did not confirm message delivery.');
+  return { messageId: id };
+}
+
+module.exports = {
+  webhookChallenge,
+  validWebhookSignature,
+  normalizeWhatsAppPhone,
+  whatsappAiOptOutCommand,
+  findVerifiedInstallerByWhatsAppPhone,
+  parseIncomingTextMessages,
+  textMessagePayload,
+  sendTextMessage
+};

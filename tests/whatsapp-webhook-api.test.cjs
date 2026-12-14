@@ -1,0 +1,200 @@
+'use strict';
+
+const assert = require('node:assert/strict');
+const { createHmac, createHash, randomBytes } = require('node:crypto');
+const { spawn } = require('node:child_process');
+const fs = require('node:fs');
+const http = require('node:http');
+const net = require('node:net');
+const os = require('node:os');
+const path = require('node:path');
+const test = require('node:test');
+const { encodeStore } = require('../store-crypto');
+
+const serverPath = path.join(__dirname, '..', 'server.js');
+
+async function freePort() {
+  const server = net.createServer();
+  await new Promise((resolve, reject) => server.listen(0, '127.0.0.1', error => error ? reject(error) : resolve()));
+  const port = server.address().port;
+  await new Promise((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
+  return port;
+}
+
+async function listen(server) {
+  await new Promise((resolve, reject) => server.listen(0, '127.0.0.1', error => error ? reject(error) : resolve()));
+  return server.address().port;
+}
+
+async function waitForServer(url, child) {
+  const deadline = Date.now() + 10000;
+  while (Date.now() < deadline) {
+    if (child.exitCode !== null) throw new Error(`Server exited during startup: ${child.__output}`);
+    try { if ((await fetch(`${url}/healthz`)).ok) return; } catch {}
+    await new Promise(resolve => setTimeout(resolve, 100));
+  }
+  throw new Error(`Server did not start: ${child.__output}`);
+}
+
+test('WhatsApp webhook verifies Meta callbacks, saves only verified senders once, and exposes review state to owner', async () => {
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sunwise-whatsapp-api-'));
+  const port = await freePort();
+  let providerRequest;
+  const generatedDraft = {
+    customerName: 'Amina Yusuf', customerPhone: null, projectName: null, address: null,
+    city: 'Lagos', state: 'Lagos',
+    appliances: [{ name: 'Freezer', qty: 2, watts: null, hoursPerDay: null, backupHours: null }]
+  };
+  const aiMock = http.createServer((req, res) => {
+    let body = '';
+    req.setEncoding('utf8');
+    req.on('data', chunk => { body += chunk; });
+    req.on('end', () => {
+      providerRequest = { headers: req.headers, body: JSON.parse(body) };
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ status: 'completed', output_text: JSON.stringify(generatedDraft) }));
+    });
+  });
+  const aiPort = await listen(aiMock);
+  const url = `http://127.0.0.1:${port}`;
+  const encryptionKey = randomBytes(32);
+  const sessionToken = randomBytes(32).toString('base64url');
+  const installerId = 'e2d9f88f-1035-4d57-bfa1-0264997d2be1';
+  const appSecret = 'test-meta-app-secret';
+  const verifiedPhone = '+2348031234567';
+  fs.writeFileSync(path.join(dataDir, 'store.json'), encodeStore({
+    installers: [{
+      id: installerId, name: 'Test Installer', email: 'installer@example.test',
+      businessProfile: { businessName: 'Test Solar', phone: verifiedPhone },
+      contactVerification: { phone: { number: verifiedPhone, verifiedAt: '2026-12-01T00:00:00.000Z' } },
+      workspace: { projects: [], catalog: [], invoices: [] }
+    }],
+    sessions: [{ hash: createHash('sha256').update(sessionToken).digest('hex'), installerId, expires: Date.now() + 60_000 }]
+  }, encryptionKey), { mode: 0o600 });
+  const child = spawn(process.execPath, [serverPath], {
+    cwd: path.join(__dirname, '..'),
+    env: {
+      ...process.env, NODE_ENV: 'test', HOST: '127.0.0.1', PORT: String(port),
+      STORAGE_BACKEND: 'file', DATA_DIR: dataDir, DATABASE_URL: '', TEST_POSTGRES_URL: '',
+      DATA_ENCRYPTION_KEY: encryptionKey.toString('base64'), PUBLIC_ORIGIN: '',
+      OPENAI_API_KEY: 'test-openai-key', OPENAI_TEST_ENDPOINT: `http://127.0.0.1:${aiPort}/v1/responses`,
+      WHATSAPP_VERIFY_TOKEN: 'test-verify-token', WHATSAPP_APP_SECRET: appSecret,
+      WHATSAPP_PHONE_NUMBER_ID: '1234567890', WHATSAPP_ACCESS_TOKEN: '', WHATSAPP_GRAPH_API_VERSION: ''
+    },
+    stdio: ['ignore', 'pipe', 'pipe']
+  });
+  child.__output = '';
+  child.stdout.setEncoding('utf8').on('data', chunk => { child.__output += chunk; });
+  child.stderr.setEncoding('utf8').on('data', chunk => { child.__output += chunk; });
+
+  try {
+    await waitForServer(url, child);
+    const challengeUrl = new URL('/api/webhooks/whatsapp', url);
+    challengeUrl.searchParams.set('hub.mode', 'subscribe');
+    challengeUrl.searchParams.set('hub.verify_token', 'test-verify-token');
+    challengeUrl.searchParams.set('hub.challenge', 'challenge-random');
+    const challengeResponse = await fetch(challengeUrl);
+    assert.equal(challengeResponse.status, 200);
+    assert.equal(await challengeResponse.text(), 'challenge-random');
+
+    const invalidChallengeUrl = new URL(challengeUrl);
+    invalidChallengeUrl.searchParams.set('hub.verify_token', 'wrong');
+    assert.equal((await fetch(invalidChallengeUrl)).status, 403);
+
+    const makePayload = (messageId, from = '2348031234567', phoneNumberId = '1234567890', body = 'Two freezers, one TV and three lamps') => Buffer.from(JSON.stringify({
+      object: 'whatsapp_business_account',
+      entry: [{ changes: [{ field: 'messages', value: {
+        metadata: { phone_number_id: phoneNumberId },
+        messages: [{ id: messageId, from, timestamp: String(Math.floor(Date.now() / 1000)), type: 'text', text: { body } }]
+      } }] }]
+    }));
+    const postWebhook = (raw, signature = createHmac('sha256', appSecret).update(raw).digest('hex')) => fetch(`${url}/api/webhooks/whatsapp`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Hub-Signature-256': `sha256=${signature}` }, body: raw
+    });
+
+    const raw = makePayload('wamid.first-message-001');
+    assert.equal((await postWebhook(raw, '00'.repeat(32))).status, 401);
+    const valid = await postWebhook(raw);
+    assert.equal(valid.status, 200);
+    assert.deepEqual(await valid.json(), { received: true });
+    assert.equal((await postWebhook(raw)).status, 200);
+
+    const cookie = { Cookie: `sunwise_session=${sessionToken}` };
+    let inboxResponse = await fetch(`${url}/api/whatsapp/inbox`, { headers: cookie });
+    assert.equal(inboxResponse.status, 200);
+    let inbox = await inboxResponse.json();
+    assert.equal(inbox.receiveConfigured, true);
+    assert.equal(inbox.replyConfigured, false);
+    assert.equal(inbox.messages.length, 1);
+    assert.equal(inbox.messages[0].message, 'Two freezers, one TV and three lamps');
+    assert.equal(inbox.messages[0].status, 'new');
+    assert.equal(Object.hasOwn(inbox.messages[0], 'from'), false);
+
+    const requestHeaders = { ...cookie, Origin: url, 'Content-Type': 'application/json' };
+    const preparePath = `${url}/api/whatsapp/inbox/wamid.first-message-001/prepare-survey`;
+    const deniedBeforeConsent = await fetch(preparePath, { method: 'POST', headers: requestHeaders, body: '{}' });
+    assert.equal(deniedBeforeConsent.status, 403);
+    assert.equal(providerRequest, undefined);
+    const consentResponse = await fetch(`${url}/api/whatsapp/ai-consent`, {
+      method: 'POST', headers: requestHeaders, body: JSON.stringify({ accepted: true })
+    });
+    assert.equal(consentResponse.status, 200);
+    assert.deepEqual(await consentResponse.json(), { ok: true, aiConsentAccepted: true, aiConsentVersion: '2026-12-v1' });
+    const preparedResponse = await fetch(preparePath, { method: 'POST', headers: requestHeaders, body: '{}' });
+    assert.equal(preparedResponse.status, 200);
+    const prepared = await preparedResponse.json();
+    assert.equal(prepared.surveyDraft.draft.appliances[0].watts, null);
+    assert.ok(prepared.surveyDraft.missing.includes('Freezer wattage'));
+    assert.equal(providerRequest.headers.authorization, 'Bearer test-openai-key');
+    assert.equal(providerRequest.body.store, false);
+    assert.match(JSON.stringify(providerRequest.body.input), /Two freezers, one TV and three lamps/);
+    inboxResponse = await fetch(`${url}/api/whatsapp/inbox`, { headers: cookie });
+    inbox = await inboxResponse.json();
+    assert.equal(inbox.aiConsentAccepted, true);
+    assert.equal(inbox.messages[0].surveyDraft.draft.customerName, 'Amina Yusuf');
+
+    const stopMessage = await postWebhook(makePayload('wamid.optout-stop-001', verifiedPhone.slice(1), '1234567890', 'STOP'));
+    assert.equal(stopMessage.status, 200);
+    inboxResponse = await fetch(`${url}/api/whatsapp/inbox`, { headers: cookie });
+    inbox = await inboxResponse.json();
+    assert.equal(inbox.aiConsentAccepted, false, 'STOP revokes WhatsApp AI processing consent');
+    assert.equal(inbox.messages.length, 1, 'the opt-out command is not kept as a survey message');
+    assert.equal(inbox.messages[0].surveyDraft, null, 'STOP removes any previously saved AI draft');
+
+    const renewConsentResponse = await fetch(`${url}/api/whatsapp/ai-consent`, {
+      method: 'POST', headers: requestHeaders, body: JSON.stringify({ accepted: true })
+    });
+    assert.equal(renewConsentResponse.status, 200);
+    const reprepareResponse = await fetch(preparePath, { method: 'POST', headers: requestHeaders, body: '{}' });
+    assert.equal(reprepareResponse.status, 200);
+    const revokeResponse = await fetch(`${url}/api/whatsapp/ai-consent`, {
+      method: 'POST', headers: requestHeaders, body: JSON.stringify({ accepted: false })
+    });
+    assert.equal(revokeResponse.status, 200);
+    inboxResponse = await fetch(`${url}/api/whatsapp/inbox`, { headers: cookie });
+    inbox = await inboxResponse.json();
+    assert.equal(inbox.aiConsentAccepted, false);
+    assert.equal(inbox.messages[0].surveyDraft, null);
+
+    const unverified = await postWebhook(makePayload('wamid.unverified-001', '2348010000000'));
+    assert.equal(unverified.status, 200);
+    const wrongPhoneId = await postWebhook(makePayload('wamid.wrong-phone-id', verifiedPhone.slice(1), '8888888888'));
+    assert.equal(wrongPhoneId.status, 200);
+    inboxResponse = await fetch(`${url}/api/whatsapp/inbox`, { headers: cookie });
+    inbox = await inboxResponse.json();
+    assert.equal(inbox.messages.length, 1);
+
+    const reviewResponse = await fetch(`${url}/api/whatsapp/inbox/wamid.first-message-001/review`, {
+      method: 'POST', headers: { ...cookie, Origin: url, 'Content-Type': 'application/json' }, body: '{}'
+    });
+    assert.equal(reviewResponse.status, 200);
+    inboxResponse = await fetch(`${url}/api/whatsapp/inbox`, { headers: cookie });
+    inbox = await inboxResponse.json();
+    assert.equal(inbox.messages[0].status, 'reviewed');
+    assert.equal((await fetch(`${url}/api/whatsapp/inbox`, { headers: { Cookie: 'sunwise_session=wrong' } })).status, 401);
+  } finally {
+    child.kill();
+    fs.rmSync(dataDir, { recursive: true, force: true });
+    await new Promise(resolve => aiMock.close(resolve));
+  }
+});

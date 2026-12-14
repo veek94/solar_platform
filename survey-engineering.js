@@ -59,6 +59,45 @@
     const value = Number.isFinite(manual) && manual > 0 ? manual : FALLBACK_PSH;
     return { value, source: `Unverified installer estimate · ${value} peak sun hours`, verified: false };
   }
+  function sizingBasisMarkup(snapshot = {}) {
+    const params = snapshot.designParams || snapshot.params || {};
+    const labels = [
+      ['inverterPowerFactorPct', 'Power factor', '%'], ['inverterMarginPct', 'Inverter headroom', '%'],
+      ['inverterEfficiencyPct', 'Inverter efficiency', '%'], ['batteryUsablePct', 'Usable battery capacity', '%'],
+      ['pvPerformancePct', 'Solar performance after losses', '%'], ['minInverter', 'Minimum inverter', ' kVA'],
+      ['minBattery', 'Minimum battery', ' kWh'], ['minPv', 'Minimum solar array', ' kW'],
+      ['inverterStep', 'Inverter rounding step', ' kVA'], ['batteryStep', 'Battery rounding step', ' kWh'],
+      ['pvStep', 'Solar rounding step', ' kW']
+    ];
+    const assumptions = labels.filter(([key]) => Number.isFinite(Number(params[key]))).map(([key, label, unit]) => `<span><strong>${esc(label)}</strong> ${esc(params[key])}${unit}</span>`).join('');
+    const windowChoice = snapshot.backupWindow || {}, profile = snapshot.loadProfile || {};
+    const time = value => `${String(Math.max(0, Math.min(24, Number(value) || 0)).toString().padStart(2, '0'))}:00`;
+    const hasWindow = Number.isFinite(Number(windowChoice.start)) && Number.isFinite(Number(windowChoice.end));
+    const profileMarkup = ['night', 'day', 'evening'].filter(key => Number.isFinite(Number(profile[key]))).map(key => `<span><strong>${key[0].toUpperCase()}${key.slice(1)}</strong> ${Math.round(Number(profile[key]) * 100)}%</span>`).join('');
+    const psh = Number(snapshot.peakSunHours);
+    const version = snapshot.sizingVersion || window.SunwiseSizing?.DESIGN_SIZING_VERSION || window.SunwiseSizing?.SIZING_VERSION || 'version unavailable';
+    return `<section class="notice sizing-basis" aria-label="Sizing assumptions and verification"><details class="calculation-details" open><summary>Sizing assumptions &amp; verification</summary><div class="calculation-params-readonly"><span><strong>Sizing version</strong> ${esc(version)}</span><span><strong>Peak sun hours</strong> ${Number.isFinite(psh) ? `${esc(psh)} h/day` : 'not recorded'} · ${esc(snapshot.pshSource || 'Unverified installer estimate')}</span>${hasWindow ? `<span><strong>Backup window</strong> ${esc(time(windowChoice.start))}–${esc(time(windowChoice.end))}</span>` : ''}${profileMarkup}${assumptions}</div></details><p class="calculation-footnote">Draft for installer review. Verify surge, compatibility, string layout, cable and breaker on site.</p></section>`;
+  }
+  function appendSizingBasis(host, snapshot) {
+    if (!host) return;
+    host.querySelector('.sizing-basis')?.remove();
+    host.insertAdjacentHTML('beforeend', sizingBasisMarkup(snapshot));
+  }
+  function appendLiveSizingBasis(form) {
+    const preview = form?.querySelector('#sizing-preview');
+    if (!preview) return;
+    const selected = refreshSurveyGuidance(form);
+    if (selected.profile.error) return;
+    const params = sizingParamsFromForm(form), resource = selected.selected;
+    appendSizingBasis(preview, {
+      sizingVersion: window.SunwiseSizing.DESIGN_SIZING_VERSION,
+      designParams: params,
+      peakSunHours: number(form, 'psh', resource.value) || resource.value,
+      pshSource: resource.source,
+      backupWindow: selectedWindow(form),
+      loadProfile: selected.profile.value
+    });
+  }
   function profileFields(project = {}, form) {
     const aggregate = form?.elements.surveyMode?.value === 'aggregate';
     const window = project.backupWindow || (aggregate ? { start: 18, end: 2 } : { start: 0, end: 24 });
@@ -95,8 +134,7 @@
     if (note) note.textContent = `${selected.source}${selected.verified ? ' · NASA horizontal-plane data; confirm tilt and site conditions.' : ' · State-specific climate data has not been generated yet.'}`;
     return { profile, selected };
   }
-  const originalCalculate = calculateDesign;
-  calculateDesign = function (appliances, psh, params) {
+  function calculateDesignForSurvey(appliances, psh, params) {
     const form = currentForm(), metadata = resourceFor(form), chosenPsh = Number(form?.elements.psh?.value) || Number(psh) || metadata.value;
     const { profile } = refreshSurveyGuidance(form || document.createElement('form'));
     if (profile.error) throw new RangeError(profile.error);
@@ -106,16 +144,18 @@
         name: appliance.name || `Appliance ${index + 1}` };
     }), chosenPsh, params || currentSizingDefaults(), contextFor(form));
   };
-  const originalAggregate = calculateAggregateLoadDesign;
-  calculateAggregateLoadDesign = function (load, psh, params) {
+  function calculateAggregateDesignForSurvey(load, psh, params) {
     const form = currentForm(), metadata = resourceFor(form), chosenPsh = Number(form?.elements.psh?.value) || Number(psh) || metadata.value;
     const { profile } = refreshSurveyGuidance(form || document.createElement('form'));
     if (profile.error) throw new RangeError(profile.error);
     return window.SunwiseSizing.calculateAggregateLoadDesign(load, chosenPsh, params || currentSizingDefaults(), contextFor(form));
-  };
-  void originalCalculate; void originalAggregate;
+  }
+  window.SunwiseSurveyEngineering = Object.freeze({
+    calculateDesign: calculateDesignForSurvey,
+    calculateAggregateLoadDesign: calculateAggregateDesignForSurvey
+  });
 
-  aggregateLoadBreakdownMarkup = function (design, psh, params, load) {
+  window.SunwiseAppHandlers.extend("aggregateLoadBreakdownMarkup", () => function (design, psh, params, load) {
     const form = currentForm(), windowChoice = load.backupWindow || selectedWindow(form), profile = load.profile || selectedProfile(form).value || { night: 0.25, day: 0.5, evening: 0.25 };
     const windowLength = window.SunwiseEngineeringSizing.windowHours(windowChoice.start, windowChoice.end).length;
     const rows = [
@@ -127,11 +167,11 @@
       ['Solar panel array', `Account for ${Math.round((profile.night + profile.evening) * 100)}% of daily energy assigned to night and evening battery use, then apply peak sun hours and solar performance after losses.`, `${load.dailyEnergyKwh} kWh ÷ (${psh} sun hours × ${params.pvPerformancePct}% performance) with battery cycling losses → ${design.pv} kW`]
     ];
     return rows.map(([title, plain, result]) => `<div class="calculation-row"><strong>${title}</strong><span class="calculation-explanation">${plain}</span><span class="calculation-result"><b>For this survey</b>${result}</span></div>`).join('');
-  };
+  });
 
-  const originalNewProjectModal = newProjectModal;
-  newProjectModal = function (...args) {
-    originalNewProjectModal(...args);
+
+  window.SunwiseAppHandlers.extend("newProjectModal", next => function (...args) {
+    next(...args);
     const form = document.querySelector('#new-project-form');
     attachSurveyFields(form);
     const state = form?.elements.state;
@@ -142,32 +182,32 @@
         form.dataset.statePshValue = String(entry.design);
       }
     }
-  };
-  const originalEditSurvey = editProjectSurveyModal;
-  editProjectSurveyModal = function (id) {
-    originalEditSurvey(id);
-    attachSurveyFields(document.querySelector('#edit-project-survey-form'), findProject(id) || {});
-  };
+  });
 
-  const originalUpdateSizing = updateSizing;
-  updateSizing = function (...args) {
+  window.SunwiseAppHandlers.extend("editProjectSurveyModal", next => function (id) {
+    next(id);
+    attachSurveyFields(document.querySelector('#edit-project-survey-form'), findProject(id) || {});
+  });
+
+
+  window.SunwiseAppHandlers.extend("updateSizing", next => function (...args) {
     const form = currentForm();
     if (form) refreshSurveyGuidance(form);
-    try { return originalUpdateSizing(...args); }
+    try { const result = next(...args); appendLiveSizingBasis(form); return result; }
     catch (error) {
       const preview = form?.querySelector('#sizing-preview');
       if (preview) preview.innerHTML = `<div class="notice">${esc(error.message)} Adjust appliance standby hours or expand the backup window.</div>`;
     }
-  };
-  const originalAggregatePreview = updateAggregatePreview;
-  updateAggregatePreview = function (form) {
+  });
+
+  window.SunwiseAppHandlers.extend("updateAggregatePreview", next => function (form) {
     refreshSurveyGuidance(form);
-    try { return originalAggregatePreview(form); }
+    try { const result = next(form); appendLiveSizingBasis(form); return result; }
     catch (error) {
       const preview = form?.querySelector('#sizing-preview');
       if (preview) preview.innerHTML = `<div class="notice">${esc(error.message)}</div>`;
     }
-  };
+  });
 
   function saveAssumptions(project, form) {
     const selected = refreshSurveyGuidance(form), windowChoice = selectedWindow(form), hours = window.SunwiseEngineeringSizing.windowHours(windowChoice.start, windowChoice.end).length;
@@ -176,7 +216,7 @@
     project.backup = hours;
     project.pshSource = selected.selected.source;
     project.pshVerified = selected.selected.verified;
-    project.designAssumptions = { ...(project.designParams || {}), peakSunHours: Number(form.elements.psh?.value) || selected.selected.value,
+    project.designAssumptions = { ...(project.designParams || {}), designParams: { ...(project.designParams || {}) }, peakSunHours: Number(form.elements.psh?.value) || selected.selected.value,
       pshSource: project.pshSource, pshVerified: project.pshVerified, backupWindow: windowChoice, loadProfile: project.loadProfile,
       sizingVersion: project.design?.sizingVersion || window.SunwiseSizing.SIZING_VERSION };
     if (project.aggregateLoad) {
@@ -186,23 +226,23 @@
     }
     project.design.assumptionsSnapshot = structuredClone(project.designAssumptions);
   }
-  const originalCreateProject = createProject;
-  createProject = function (form) {
+
+  window.SunwiseAppHandlers.extend("createProject", next => function (form) {
     const profileState = refreshSurveyGuidance(form);
     if (profileState.profile.error) { toast(profileState.profile.error, true); return; }
     const before = new Set(db.projects.map(project => project.id));
-    try { originalCreateProject(form); } catch (error) { toast(error.message || 'Check the backup profile and survey values.', true); return; }
+    try { next(form); } catch (error) { toast(error.message || 'Check the backup profile and survey values.', true); return; }
     const project = db.projects.find(candidate => !before.has(candidate.id));
     if (!project) return;
     saveAssumptions(project, form);
     saveState();
-  };
-  const originalSaveSurvey = saveProjectSurvey;
-  saveProjectSurvey = function (form) {
+  });
+
+  window.SunwiseAppHandlers.extend("saveProjectSurvey", next => function (form) {
     const profileState = refreshSurveyGuidance(form);
     if (profileState.profile.error) { toast(profileState.profile.error, true); return; }
     const project = findProject(form.elements.projectId?.value), previous = project ? structuredClone(project) : null;
-    try { originalSaveSurvey(form); } catch (error) {
+    try { next(form); } catch (error) {
       if (project && previous) Object.assign(project, previous);
       toast(error.message || 'Check the backup profile and survey values.', true);
       return;
@@ -216,34 +256,47 @@
       detailTab = 'survey';
       renderProjectModal(project);
     }
-  };
+  });
 
-  const oldAggregate = aggregateLoadValues;
-  aggregateLoadValues = function (form) {
+
+  window.SunwiseAppHandlers.extend("aggregateLoadValues", next => function (form) {
     const state = refreshSurveyGuidance(form);
     if (state.profile.error) return { error: state.profile.error };
-    const result = oldAggregate(form);
+    const result = next(form);
     if (!result.error) result.value.backupHours = window.SunwiseEngineeringSizing.windowHours(...Object.values(selectedWindow(form))).length;
     return result;
-  };
+  });
 
-  const priorProjectRenderer = renderProjectModal;
-  renderProjectModal = function (project) {
-    const result = priorProjectRenderer(project);
-    if (project && detailTab === 'quote' && project.pshSource) {
-      document.querySelector('.modal .quote-sun-hours-source')?.remove();
-      document.querySelector('.modal .modal-body')?.insertAdjacentHTML('beforeend', `<p class="quote-sun-hours-source">Solar resource assumption: ${esc(project.pshSource)}. Estimated values should be verified for the site and panel tilt.</p>`);
+
+  window.SunwiseAppHandlers.extend("renderProjectModal", next => function (project) {
+    const result = next(project);
+    if (project && project.design) {
+      const snapshot = project.design?.assumptionsSnapshot || project.designAssumptions || {};
+      const basis = { ...snapshot, sizingVersion: snapshot.sizingVersion || project.design.sizingVersion,
+        designParams: snapshot.designParams || project.designParams || snapshot,
+        peakSunHours: snapshot.peakSunHours ?? project.psh,
+        pshSource: snapshot.pshSource || project.pshSource,
+        backupWindow: snapshot.backupWindow || project.backupWindow,
+        loadProfile: snapshot.loadProfile || project.loadProfile };
+      if (detailTab === 'quote') appendSizingBasis(document.querySelector('.modal .portal-preview'), basis);
+      else if (detailTab === 'survey') appendSizingBasis(document.querySelector('.modal .modal-body'), basis);
     }
     return result;
-  };
-  const priorCustomerRenderer = renderCustomerPortal;
-  renderCustomerPortal = function (data, error = '') {
-    const result = priorCustomerRenderer(data, error);
-    const source = data?.project?.pshSource;
+  });
+
+  window.SunwiseAppHandlers.extend("renderCustomerPortal", next => function (data, error = '') {
+    const result = next(data, error);
     const hero = document.querySelector('.customer-page .portal-hero');
-    if (source && hero && !error) hero.insertAdjacentHTML('beforeend', `<small class="quote-sun-hours-source">Solar resource assumption: ${esc(source)}. Verify against the installation site and panel tilt.</small>`);
+    const project = data?.project, stored = project?.design?.assumptionsSnapshot || {};
+    if (project?.design && hero && !error) appendSizingBasis(hero, { ...stored,
+      sizingVersion: stored.sizingVersion || project.design.sizingVersion,
+      designParams: stored.designParams || project.designParams || stored,
+      peakSunHours: stored.peakSunHours ?? project.psh,
+      pshSource: stored.pshSource || project.pshSource,
+      backupWindow: stored.backupWindow || project.backupWindow,
+      loadProfile: stored.loadProfile || project.loadProfile });
     return result;
-  };
+  });
 
   document.addEventListener('input', event => {
     if (event.target.name === 'psh' && event.target.form) event.target.form.dataset.pshOverride = 'true';

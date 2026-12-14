@@ -7,6 +7,18 @@ const Core = require('../sizing-core.js');
 
 const close = (a, b, eps = 0.5) => assert.ok(Math.abs(a - b) <= eps, `${a} !~ ${b}`);
 
+test('browser compatibility facade delegates to the single shared design implementation', () => {
+  assert.equal(Core.calculateDesign, S.calculateDesign);
+  assert.equal(Core.calculateAggregateLoadDesign, S.calculateAggregateLoadDesign);
+});
+
+test('workspace sizing defaults migrate legacy PF once and preserve versioned user choices', () => {
+  assert.equal(S.normalizeSizingDefaults().inverterPowerFactorPct, 80);
+  assert.equal(S.normalizeSizingDefaults({ inverterPowerFactorPct: 100 }).inverterPowerFactorPct, 80);
+  assert.equal(S.normalizeSizingDefaults({ inverterPowerFactorPct: 100 }, S.DESIGN_SIZING_VERSION).inverterPowerFactorPct, 100);
+  assert.equal(S.normalizeSizingDefaults({ inverterPowerFactorPct: 0 }).inverterPowerFactorPct, 80);
+});
+
 const HOUSE = [
   { name: 'fridge', qty: 1, watts: 150, isMotor: true, surgeMult: 5, hoursPerDay: 24, hoursInWindow: 6 },
   { name: 'fan', qty: 3, watts: 60, hoursPerDay: 12, hoursInWindow: 6 },

@@ -1,0 +1,132 @@
+'use strict';
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const { backfillLegacyInstaller, sourceHash } = require('../server/db/legacy-backfill');
+
+const installer = {
+  id: '2a8db0b4-d301-41d8-a42e-cc86095c24ce',
+  name: 'Demo installer', email: 'installer@example.test',
+  salt: 'a'.repeat(32), passwordHash: 'b'.repeat(128),
+  businessProfile: { businessName: 'Demo Solar', phone: '+2348012345678', address: 'One Example Road', serviceArea: 'Lagos' },
+  workspace: {
+    projects: [{
+      id: 'project-1', name: 'Home system', customer: 'Customer', phone: '+2348098765432', email: 'customer@example.test',
+      status: 'Quote ready', created: '2026-12-01', appliances: [],
+      design: { inverter: 1, battery: 5 }, items: [{ label: 'Battery', catalogId: 'catalog-1', qty: 1, price: 1000, cost: 700 }]
+    }],
+    catalog: [{ id: 'catalog-1', category: 'Battery', name: 'Battery', capacity: 5, unit: 'kWh', price: 1000, cost: 700 }],
+    invoices: [{
+      id: 'invoice-1', projectId: 'project-1', status: 'Paid', amount: 1000, paid: 1000,
+      due: '2026-12-15', items: [{ label: 'Battery', catalogId: 'catalog-1', qty: 1, price: 1000, cost: 700 }],
+      payments: [{ amount: 1000, method: 'manual_transfer', reference: 'TX-1', date: '2026-12-04' }]
+    }]
+  }
+};
+
+class FakeClient {
+  constructor({ priorHash = null, failOn = '', countMismatchFor = '', financialInvariantFailure = '' } = {}) {
+    this.queries = [];
+    this.priorHash = priorHash;
+    this.failOn = failOn;
+    this.markerInserted = false;
+    this.released = false;
+    this.insertedCounts = Object.create(null);
+    this.countMismatchFor = countMismatchFor;
+    this.financialInvariantFailure = financialInvariantFailure;
+  }
+  async query(sql, values = []) {
+    this.queries.push({ sql, values });
+    if (this.failOn && sql.includes(this.failOn)) throw new Error('simulated database failure');
+    if (sql.includes('SELECT source_sha256')) return { rows: this.priorHash ? [{ source_sha256: this.priorHash }] : [], rowCount: this.priorHash ? 1 : 0 };
+    if (sql.startsWith('SELECT (SELECT COUNT(*)::int')) {
+      const rows = Object.fromEntries([...sql.matchAll(/AS "([a-z_]+)"/g)].map(([, table]) => [table, this.insertedCounts[table] || 0]));
+      if (this.countMismatchFor) rows[this.countMismatchFor] = (rows[this.countMismatchFor] || 0) + 1;
+      return { rows: [rows], rowCount: 1 };
+    }
+    const financialInvariant = sql.match(/^\/\* ([a-z-]+) \*\//)?.[1];
+    if (financialInvariant && financialInvariant === this.financialInvariantFailure) return { rows: [{ id: 'synthetic-invariant-row' }], rowCount: 1 };
+    if (sql.includes('SELECT EXISTS')) return { rows: [{ present: false }], rowCount: 1 };
+    if (sql.includes('SELECT * FROM') && sql.includes('"installers"')) return { rows: [], rowCount: 0 };
+    const insertedTable = sql.match(/INSERT INTO "[^"]+"\."([a-z_]+)"/)?.[1];
+    if (insertedTable) this.insertedCounts[insertedTable] = (this.insertedCounts[insertedTable] || 0) + 1;
+    if (sql.includes('INSERT INTO') && sql.includes('"legacy_entity_ids"')) return { rows: [{ canonical_id: values[3] }], rowCount: 1 };
+    if (sql.includes('INSERT INTO') && sql.includes('"legacy_backfills"')) this.markerInserted = true;
+    if (sql.includes('RETURNING id')) return { rows: [{ id: values[0] || 'generated-id' }], rowCount: 1 };
+    return { rows: [], rowCount: 1 };
+  }
+  release() { this.released = true; }
+}
+
+function fakePool(options) {
+  const client = new FakeClient(options);
+  return { client, pool: { async connect() { return client; } } };
+}
+
+const encryption = { fieldKeys: { 1: Buffer.alloc(32, 7) }, activeKid: 1 };
+
+test('transactional backfill writes dependencies in order and records a retry receipt', async () => {
+  const { client, pool } = fakePool();
+  const result = await backfillLegacyInstaller({ pool, installer: structuredClone(installer), ...encryption, schema: 'sunwise_test' });
+  assert.equal(result.alreadyBackfilled, false);
+  assert.equal(client.markerInserted, true);
+  assert.equal(client.released, true);
+  assert.equal(client.queries.at(-1).sql, 'COMMIT');
+  assert.equal(client.queries.filter(query => /^\/\* (quote-version-totals|invoice-stage-totals|paid-invoice-balances) \*\//.test(query.sql)).length, 3);
+  const writes = client.queries.filter(query => query.sql.includes('INSERT INTO "sunwise_test".') && !query.sql.includes('legacy_entity_ids') && !query.sql.includes('legacy_backfills'));
+  const tableOrder = writes.map(query => query.sql.match(/INSERT INTO "sunwise_test"\."([a-z_]+)"/)?.[1]).filter(Boolean);
+  assert.deepEqual(tableOrder, [
+    'installers', 'customers', 'catalog_items', 'projects', 'designs', 'quotes', 'quotes',
+    'quote_versions', 'quote_versions', 'quote_lines', 'quote_lines', 'invoices', 'invoice_stages', 'payments', 'installer_preferences'
+  ]);
+  const payloads = JSON.stringify(client.queries.map(query => query.values));
+  assert.doesNotMatch(payloads, /One Example Road|\+2348012345678|\+2348098765432|customer@example\.test/);
+});
+
+test('identical prior backfill is skipped while changed source snapshots are refused', async () => {
+  const snapshot = structuredClone(installer);
+  const { pool: replayPool, client: replayClient } = fakePool({ priorHash: sourceHash(snapshot) });
+  const replay = await backfillLegacyInstaller({ pool: replayPool, installer: snapshot, ...encryption });
+  assert.equal(replay.alreadyBackfilled, true);
+  assert.equal(replayClient.markerInserted, false);
+  assert.equal(replayClient.queries.filter(query => query.sql.includes('INSERT INTO')).length, 0);
+
+  const { pool: changedPool, client: changedClient } = fakePool({ priorHash: sourceHash({ changed: true }) });
+  await assert.rejects(backfillLegacyInstaller({ pool: changedPool, installer: snapshot, ...encryption }), /different snapshot/);
+  assert.ok(changedClient.queries.some(query => query.sql === 'ROLLBACK'));
+  assert.equal(changedClient.released, true);
+});
+
+test('backfill rolls back on an unexpected row collision or query failure', async () => {
+  const { pool, client } = fakePool({ failOn: '"quote_versions"' });
+  await assert.rejects(backfillLegacyInstaller({ pool, installer: structuredClone(installer), ...encryption }), /simulated database failure/);
+  assert.ok(client.queries.some(query => query.sql === 'ROLLBACK'));
+  assert.equal(client.markerInserted, false);
+  assert.equal(client.released, true);
+});
+
+test('backfill rolls back when relational row counts do not match the source mapping', async () => {
+  const { pool, client } = fakePool({ countMismatchFor: 'projects' });
+  await assert.rejects(
+    backfillLegacyInstaller({ pool, installer: structuredClone(installer), ...encryption }),
+    /row-count reconciliation failed for: projects/
+  );
+  assert.ok(client.queries.some(query => query.sql === 'ROLLBACK'));
+  assert.equal(client.markerInserted, false);
+  assert.equal(client.released, true);
+});
+
+test('backfill rolls back when persisted quote or invoice totals violate financial invariants', async () => {
+  const { pool, client } = fakePool({ financialInvariantFailure: 'invoice-stage-totals' });
+  await assert.rejects(
+    backfillLegacyInstaller({ pool, installer: structuredClone(installer), ...encryption }),
+    /financial invariant: invoice-stage-totals/
+  );
+  assert.ok(client.queries.some(query => query.sql === 'ROLLBACK'));
+  assert.equal(client.markerInserted, false);
+  assert.equal(client.released, true);
+});
+
+test('source snapshot hash ignores object key insertion order', () => {
+  assert.deepEqual(sourceHash({ b: 2, a: { y: 1, x: 0 } }), sourceHash({ a: { x: 0, y: 1 }, b: 2 }));
+});

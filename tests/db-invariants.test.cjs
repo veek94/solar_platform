@@ -13,6 +13,9 @@ test('invariant SQL includes all required zero-row financial and quote checks', 
     'reversal_does_not_exceed_receipt',
     'accepted_quote_has_accepted_project'
   ]);
+  const reversalCheck = queries.find((query) => query.name === 'reversal_does_not_exceed_receipt').sql;
+  assert.match(reversalCheck, /sum\(reversal\.amount_kobo\)/i);
+  assert.match(reversalCheck, /group by receipt\.id, receipt\.amount_kobo/i);
 });
 
 test('database invariant runner succeeds only when every query returns zero rows', async () => {

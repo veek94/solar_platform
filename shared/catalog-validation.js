@@ -1,0 +1,31 @@
+(function (root, factory) {
+  const api = factory(typeof module === 'object' && module.exports ? require('../catalog-specs') : root.SunwiseCatalogSpecs);
+  if (typeof module === 'object' && module.exports) module.exports = api;
+  if (root) root.SunwiseCatalogValidation = api;
+})(typeof globalThis === 'object' ? globalThis : this, function (catalogSpecs) {
+  'use strict';
+
+  function sizingCategory(category = '') {
+    const value = String(category).trim().toLowerCase().replace(/[^a-z]/g, '');
+    if (value.includes('panel') || value.includes('photovoltaic')) return 'Solar panel';
+    if (value.includes('inverter')) return 'Inverter';
+    if (value.includes('battery')) return 'Battery';
+    if (value.includes('cable')) return 'Cable';
+    if (value.includes('breaker')) return 'Breaker';
+    return '';
+  }
+
+  function validateCatalogItem(item = {}) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) {
+      return { valid: false, category: 'inventory item', missing: [], invalid: ['item'] };
+    }
+    const category = sizingCategory(item.category);
+    if (!category) return { valid: true, category: '', missing: [], invalid: [], specs: {} };
+    const supplied = { ...(item.technicalSpecs || {}) };
+    if (category === 'Solar panel' && supplied.wp == null && Number(item.capacity) > 0) supplied.wp = item.capacity;
+    const result = catalogSpecs.normalize(category, supplied);
+    return { ...result, category, valid: result.ready };
+  }
+
+  return { sizingCategory, validateCatalogItem };
+});

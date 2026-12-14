@@ -1,0 +1,367 @@
+'use strict';
+
+const { createHash } = require('node:crypto');
+const { buildLegacyInstallerRow } = require('./legacy-installer-row');
+const { buildLegacyCoreRows } = require('./legacy-core-rows');
+const { buildLegacyFinancialRows, revisionChains } = require('./legacy-financial-rows');
+const { buildLegacyWorkspaceRows } = require('./legacy-workspace-rows');
+const { derivedLegacyKey, resolveLegacyEntityId } = require('./legacy-ids');
+const { analyzeLegacyBackfill } = require('./legacy-backfill-preflight');
+const { decryptField } = require('../security');
+const { validatePhotoPayload } = require('./legacy-media');
+const { loadEncryptionKey } = require('../../store-crypto');
+
+function quoteIdentifier(value) {
+  if (typeof value !== 'string' || !/^[A-Za-z_][A-Za-z0-9_]{0,62}$/.test(value)) throw new Error('DATABASE_SCHEMA must be a valid PostgreSQL schema name.');
+  return `"${value}"`;
+}
+
+function stableJson(value) {
+  if (Array.isArray(value)) return `[${value.map(stableJson).join(',')}]`;
+  if (value && typeof value === 'object') {
+    return `{${Object.keys(value).sort().map(key => `${JSON.stringify(key)}:${stableJson(value[key])}`).join(',')}}`;
+  }
+  return JSON.stringify(value);
+}
+
+function sourceHash(installer, mediaRecords = []) {
+  const mediaDigests = [...mediaRecords].map(record => ({
+    photoId: record.photoId,
+    projectId: record.projectId,
+    payloadSha256: createHash('sha256').update(record.payload).digest('hex')
+  })).sort((a, b) => `${a.projectId}\0${a.photoId}`.localeCompare(`${b.projectId}\0${b.photoId}`));
+  return createHash('sha256').update(stableJson({ installer, mediaDigests })).digest();
+}
+
+function comparableTimestamp(value) {
+  if (value == null) return null;
+  const time = value instanceof Date ? value.getTime() : Date.parse(value);
+  return Number.isFinite(time) ? time : null;
+}
+
+function decrypted(value, keys, aad) {
+  if (value == null) return null;
+  return decryptField(Buffer.isBuffer(value) ? value : Buffer.from(value), keys, aad);
+}
+
+function assertInstallerMatches(existing, installer, expected, fieldKeys) {
+  let phone, address;
+  try {
+    phone = decrypted(existing.business_phone_enc, fieldKeys, `installers.business_phone_enc:${installer.id}`);
+    address = decrypted(existing.business_address_enc, fieldKeys, `installers.business_address_enc:${installer.id}`);
+  } catch {
+    throw new Error('Existing installer encryption cannot be verified with the configured FIELD_KEYS.');
+  }
+  const matches = existing.email === expected.email
+    && existing.password_hash === expected.password_hash
+    && existing.installer_name === expected.installer_name
+    && existing.business_name === expected.business_name
+    && phone === (String(installer.businessProfile?.phone || '').trim() || null)
+    && address === (String(installer.businessProfile?.address || '').trim() || null)
+    && existing.service_area === (String(installer.businessProfile?.serviceArea || '').trim() || null)
+    && existing.plan === expected.plan
+    && comparableTimestamp(existing.email_verified_at) === comparableTimestamp(expected.email_verified_at)
+    && comparableTimestamp(existing.phone_verified_at) === comparableTimestamp(expected.phone_verified_at)
+    && existing.data_use_consent === expected.data_use_consent
+    && existing.whatsapp_e164 === expected.whatsapp_e164;
+  if (!matches) throw new Error('Existing normalized installer details differ from the legacy snapshot; reconcile them before backfill.');
+}
+
+async function insertRows(client, table, rows) {
+  for (const row of rows) {
+    const entries = Object.entries(row).filter(([, value]) => value !== undefined);
+    if (!entries.length) continue;
+    const columns = entries.map(([column]) => {
+      if (!/^[a-z_]+$/.test(column)) throw new Error('Legacy row contains an unsupported database column.');
+      return `"${column}"`;
+    });
+    const values = entries.map(([, value]) => value);
+    const placeholders = values.map((_, index) => `$${index + 1}`);
+    const conflictTarget = row.id ? '(id)' : row.installer_id ? '(installer_id)' : row.quote_version_id ? '(quote_version_id, position)' : '(project_id, position)';
+    const result = await client.query(
+      `INSERT INTO ${table} (${columns.join(', ')}) VALUES (${placeholders.join(', ')}) ON CONFLICT ${conflictTarget} DO NOTHING RETURNING id`,
+      values
+    );
+    if (result.rowCount === 0 || result.rows?.length === 0) {
+      throw new Error(`Legacy backfill found a pre-existing ${table} row without a matching completion receipt; reconcile before retrying.`);
+    }
+  }
+}
+
+async function rowExistsForInstaller(client, schema, table, installerId) {
+  const result = await client.query(
+    `SELECT EXISTS (SELECT 1 FROM ${schema}."${table}" WHERE installer_id = $1) AS present`,
+    [installerId]
+  );
+  return result.rows[0]?.present === true;
+}
+
+async function ensureEmptyInstallerDataset(client, schema, installerId) {
+  for (const table of ['customers', 'catalog_items', 'projects', 'quotes', 'invoices']) {
+    if (await rowExistsForInstaller(client, schema, table, installerId)) {
+      throw new Error(`Normalized ${table} already exist for this installer without a backfill receipt; reconcile before running backfill.`);
+    }
+  }
+}
+
+function reconciliationQuery(schema) {
+  const counts = {
+    installers: `SELECT COUNT(*)::int FROM ${schema}."installers" WHERE id = $1`,
+    customers: `SELECT COUNT(*)::int FROM ${schema}."customers" WHERE installer_id = $1`,
+    catalog_items: `SELECT COUNT(*)::int FROM ${schema}."catalog_items" WHERE installer_id = $1`,
+    projects: `SELECT COUNT(*)::int FROM ${schema}."projects" WHERE installer_id = $1`,
+    project_appliances: `SELECT COUNT(*)::int FROM ${schema}."project_appliances" a JOIN ${schema}."projects" p ON p.id = a.project_id WHERE p.installer_id = $1`,
+    designs: `SELECT COUNT(*)::int FROM ${schema}."designs" d JOIN ${schema}."projects" p ON p.id = d.project_id WHERE p.installer_id = $1`,
+    quotes: `SELECT COUNT(*)::int FROM ${schema}."quotes" WHERE installer_id = $1`,
+    quote_versions: `SELECT COUNT(*)::int FROM ${schema}."quote_versions" v JOIN ${schema}."quotes" q ON q.id = v.quote_id WHERE q.installer_id = $1`,
+    quote_lines: `SELECT COUNT(*)::int FROM ${schema}."quote_lines" l JOIN ${schema}."quote_versions" v ON v.id = l.quote_version_id JOIN ${schema}."quotes" q ON q.id = v.quote_id WHERE q.installer_id = $1`,
+    invoices: `SELECT COUNT(*)::int FROM ${schema}."invoices" WHERE installer_id = $1`,
+    invoice_stages: `SELECT COUNT(*)::int FROM ${schema}."invoice_stages" s JOIN ${schema}."invoices" i ON i.id = s.invoice_id WHERE i.installer_id = $1`,
+    payments: `SELECT COUNT(*)::int FROM ${schema}."payments" pay JOIN ${schema}."invoice_stages" s ON s.id = pay.stage_id JOIN ${schema}."invoices" i ON i.id = s.invoice_id WHERE i.installer_id = $1`,
+    customer_links: `SELECT COUNT(*)::int FROM ${schema}."customer_links" cl JOIN ${schema}."projects" p ON p.id = cl.project_id WHERE p.installer_id = $1`,
+    messages: `SELECT COUNT(*)::int FROM ${schema}."messages" m JOIN ${schema}."projects" p ON p.id = m.project_id WHERE p.installer_id = $1`,
+    notices: `SELECT COUNT(*)::int FROM ${schema}."notices" n JOIN ${schema}."projects" p ON p.id = n.project_id WHERE p.installer_id = $1`,
+    project_journal_entries: `SELECT COUNT(*)::int FROM ${schema}."project_journal_entries" j JOIN ${schema}."projects" p ON p.id = j.project_id WHERE p.installer_id = $1`,
+    project_photos: `SELECT COUNT(*)::int FROM ${schema}."project_photos" ph JOIN ${schema}."projects" p ON p.id = ph.project_id WHERE p.installer_id = $1`,
+    sunwise_project_media: `SELECT COUNT(*)::int FROM ${schema}."sunwise_project_media" WHERE installer_id = $1`,
+    installer_preferences: `SELECT COUNT(*)::int FROM ${schema}."installer_preferences" WHERE installer_id = $1`,
+    copilot_state: `SELECT COUNT(*)::int FROM ${schema}."copilot_state" WHERE installer_id = $1`,
+    legacy_entity_ids: `SELECT COUNT(*)::int FROM ${schema}."legacy_entity_ids" WHERE installer_id = $1`
+  };
+  return `SELECT ${Object.entries(counts).map(([name, sql]) => `(${sql}) AS "${name}"`).join(',\n')}`;
+}
+
+async function verifyBackfillCounts(client, schema, installerId, expected) {
+  const result = await client.query(reconciliationQuery(schema), [installerId]);
+  const actual = result.rows[0] || {};
+  const mismatches = Object.entries(expected)
+    .filter(([table, count]) => Number(actual[table]) !== count)
+    .map(([table]) => table);
+  if (mismatches.length) {
+    throw new Error(`Relational backfill row-count reconciliation failed for: ${mismatches.join(', ')}.`);
+  }
+}
+
+async function verifyBackfillFinancialInvariants(client, schema, installerId) {
+  const invariants = [
+    {
+      name: 'quote-version-totals',
+      sql: `/* quote-version-totals */ SELECT v.id FROM ${schema}."quote_versions" v
+        JOIN ${schema}."quotes" q ON q.id = v.quote_id
+        LEFT JOIN ${schema}."quote_lines" l ON l.quote_version_id = v.id
+        WHERE q.installer_id = $1
+        GROUP BY v.id, v.subtotal_kobo, v.total_kobo, v.cost_total_kobo
+        HAVING v.subtotal_kobo <> COALESCE(SUM(l.line_total_kobo), 0)
+          OR v.total_kobo <> COALESCE(SUM(l.line_total_kobo), 0)
+          OR v.cost_total_kobo <> COALESCE(SUM(ROUND(l.qty * l.unit_cost_kobo)::bigint), 0)`
+    },
+    {
+      name: 'invoice-stage-totals',
+      sql: `/* invoice-stage-totals */ SELECT i.id FROM ${schema}."invoices" i
+        LEFT JOIN ${schema}."invoice_stages" s ON s.invoice_id = i.id
+        WHERE i.installer_id = $1
+        GROUP BY i.id, i.total_kobo
+        HAVING i.total_kobo <> COALESCE(SUM(s.amount_kobo), 0)`
+    },
+    {
+      name: 'paid-invoice-balances',
+      sql: `/* paid-invoice-balances */ SELECT i.id FROM ${schema}."invoices" i
+        JOIN ${schema}."invoice_stages" s ON s.invoice_id = i.id
+        LEFT JOIN ${schema}."payments" p ON p.stage_id = s.id
+        WHERE i.installer_id = $1 AND i.status IN ('paid', 'partial')
+        GROUP BY i.id, i.status, i.total_kobo
+        HAVING (i.status = 'paid' AND COALESCE(SUM(CASE p.kind WHEN 'receipt' THEN p.amount_kobo WHEN 'reversal' THEN -p.amount_kobo ELSE 0 END), 0) <> i.total_kobo)
+          OR (i.status = 'partial' AND COALESCE(SUM(CASE p.kind WHEN 'receipt' THEN p.amount_kobo WHEN 'reversal' THEN -p.amount_kobo ELSE 0 END), 0) NOT BETWEEN 1 AND i.total_kobo - 1)`
+    }
+  ];
+  for (const invariant of invariants) {
+    const result = await client.query(invariant.sql, [installerId]);
+    if (result.rows.length) throw new Error(`Relational backfill failed financial invariant: ${invariant.name}.`);
+  }
+}
+
+async function mapLegacyIds(client, installer, workspace, schema) {
+  const map = new Map();
+  const add = async (entity, legacyId) => {
+    const key = `${entity}\0${legacyId}`;
+    if (!map.has(key)) map.set(key, await resolveLegacyEntityId(client, installer.id, entity, legacyId, { schema }));
+  };
+  for (const item of workspace.catalog) await add('catalog_item', item.id);
+  for (const project of workspace.projects) {
+    await add('customer', String(project.customerId || '').trim() || project.id);
+    await add('project', project.id);
+    await add('quote', derivedLegacyKey('project-quote', project.id));
+    const quoteVersionCount = Array.isArray(project.revisions) ? project.revisions.length + 1 : 1;
+    for (let revision = 1; revision <= quoteVersionCount; revision += 1) {
+      await add('quote_version', derivedLegacyKey('project-quote-version', project.id, revision));
+    }
+    if (project.design && typeof project.design === 'object') await add('design', project.id);
+    if (project.customerAccess) await add('customer_link', project.id);
+    for (let index = 0; index < (project.customerMessages || []).length; index += 1) {
+      await add('message', derivedLegacyKey('customer-message', project.id, index + 1));
+    }
+    for (let index = 0; index < (project.journal || []).length; index += 1) {
+      const entry = project.journal[index];
+      const entryKey = typeof entry?.id === 'string' && entry.id.trim() ? entry.id : derivedLegacyKey('journal-entry', project.id, index + 1);
+      await add('journal_entry', entryKey);
+      for (const photo of entry?.photos || []) await add('project_photo', String(photo?.id || ''));
+    }
+  }
+  for (const chain of revisionChains(workspace.invoices)) {
+    await add('quote', derivedLegacyKey('invoice-quote', chain[0].id));
+    for (const invoice of chain) {
+      await add('quote_version', derivedLegacyKey('invoice-quote-version', invoice.id));
+      await add('invoice', invoice.id);
+      await add('invoice_stage', derivedLegacyKey('invoice-stage', invoice.id, 1));
+    }
+    const leaf = chain.at(-1);
+    for (let index = 0; index < (leaf.payments || []).length; index += 1) {
+      await add('payment', derivedLegacyKey('payment', leaf.id, index + 1));
+    }
+    for (let index = 0; index < (leaf.paymentNotices || []).length; index += 1) {
+      await add('notice', derivedLegacyKey('payment-notice', leaf.id, index + 1));
+    }
+  }
+  if (installer.copilot) {
+    // Copilot state is keyed by installer_id; no additional legacy entity ID is needed.
+  }
+  return map;
+}
+
+async function insertInstaller(client, schema, installer, row, fieldKeys) {
+  const existing = await client.query(`SELECT * FROM ${schema}."installers" WHERE id = $1 FOR UPDATE`, [installer.id]);
+  if (existing.rows[0]) {
+    assertInstallerMatches(existing.rows[0], installer, row, fieldKeys);
+    return;
+  }
+  const entries = Object.entries(row).filter(([, value]) => value !== undefined);
+  const columns = entries.map(([column]) => `"${column}"`);
+  const values = entries.map(([, value]) => value);
+  const placeholders = values.map((_, index) => `$${index + 1}`);
+  await client.query(
+    `INSERT INTO ${schema}."installers" (${columns.join(', ')}) VALUES (${placeholders.join(', ')})`,
+    values
+  );
+}
+
+async function backfillLegacyInstaller({ pool, installer, fieldKeys, activeKid, schema = 'public', mediaRecords = [], mediaInPostgres = false, dataEncryptionKey = '' }) {
+  if (!pool || typeof pool.connect !== 'function') throw new Error('A PostgreSQL pool is required.');
+  const schemaIdentifier = quoteIdentifier(schema);
+  const photoIds = new Set(mediaRecords.map(record => record.photoId));
+  const report = analyzeLegacyBackfill({ installers: [installer] }, mediaInPostgres && !mediaRecords.length
+    ? { mediaInPostgres: true, trustMediaInPostgres: true }
+    : { availableMediaIds: photoIds });
+  if (!report.readyForMapping) {
+    const codes = [...new Set(report.blockers.map(item => item.code))].join(', ');
+    throw new Error(`Legacy installer data is not safe to map (${codes}). Run the read-only preflight for row details.`);
+  }
+
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    await client.query('SELECT pg_advisory_xact_lock(hashtext($1))', [`sunwise-legacy-backfill:${schema}:${installer.id}`]);
+    const photoReferences = installer.workspace.projects.flatMap(project => (project.journal || []).flatMap(entry => (entry.photos || []).map(photo => ({ projectId: project.id, photoId: photo.id }))));
+    let sourceMedia = mediaRecords;
+    if (!sourceMedia.length && photoReferences.length) {
+      const result = await client.query(
+        `SELECT id::text AS id, project_id, payload FROM ${schemaIdentifier}."sunwise_project_media" WHERE installer_id = $1 AND id = ANY($2::uuid[]) AND project_id = ANY($3::text[])`,
+        [installer.id, [...new Set(photoReferences.map(photo => photo.photoId))], [...new Set(photoReferences.map(photo => photo.projectId))]]
+      );
+      sourceMedia = result.rows.map(row => ({ photoId: row.id, projectId: row.project_id, payload: row.payload }));
+    }
+    if (photoReferences.length) {
+      const mediaKey = loadEncryptionKey(dataEncryptionKey);
+      for (const media of sourceMedia) validatePhotoPayload(media.payload, mediaKey);
+    }
+    const sourceMediaKeys = new Set(sourceMedia.map(record => `${record.projectId}\0${record.photoId}`));
+    for (const reference of photoReferences) {
+      if (!sourceMediaKeys.has(`${reference.projectId}\0${reference.photoId}`)) throw new Error('A project journal photo is missing from the source media store; no relational data was committed.');
+    }
+    const digest = sourceHash(installer, sourceMedia);
+    const prior = await client.query(
+      `SELECT source_sha256 FROM ${schemaIdentifier}."legacy_backfills" WHERE installer_id = $1 FOR UPDATE`,
+      [installer.id]
+    );
+    if (prior.rows[0]) {
+      if (!Buffer.from(prior.rows[0].source_sha256).equals(digest)) {
+        throw new Error('A different snapshot was already backfilled for this installer; reconciliation is required.');
+      }
+      await client.query('COMMIT');
+      return { installerId: installer.id, entityCounts: report.counts, alreadyBackfilled: true };
+    }
+
+    await ensureEmptyInstallerDataset(client, schemaIdentifier, installer.id);
+    const installerRow = buildLegacyInstallerRow(installer, { fieldKeys, activeKid });
+    await insertInstaller(client, schemaIdentifier, installer, installerRow, fieldKeys);
+    const idMap = await mapLegacyIds(client, installer, installer.workspace, schema);
+    const core = buildLegacyCoreRows(installer, { fieldKeys, activeKid, idMap });
+    const catalogIds = new Map(installer.workspace.catalog.map((item, index) => [item.id, core.catalogItems[index].id]));
+    const financial = buildLegacyFinancialRows(installer.id, installer.workspace, { catalogIds, idMap });
+    const workspaceRows = buildLegacyWorkspaceRows(installer, { catalogIds, idMap, fieldKeys, activeKid });
+
+    await insertRows(client, `${schemaIdentifier}."customers"`, core.customers);
+    await insertRows(client, `${schemaIdentifier}."catalog_items"`, core.catalogItems);
+    await insertRows(client, `${schemaIdentifier}."projects"`, core.projects);
+    await insertRows(client, `${schemaIdentifier}."project_appliances"`, core.appliances);
+    await insertRows(client, `${schemaIdentifier}."designs"`, core.designs);
+    await insertRows(client, `${schemaIdentifier}."quotes"`, financial.quotes);
+    await insertRows(client, `${schemaIdentifier}."quote_versions"`, financial.quoteVersions);
+    await insertRows(client, `${schemaIdentifier}."quote_lines"`, financial.quoteLines);
+    await insertRows(client, `${schemaIdentifier}."invoices"`, financial.invoices);
+    await insertRows(client, `${schemaIdentifier}."invoice_stages"`, financial.invoiceStages);
+    await insertRows(client, `${schemaIdentifier}."payments"`, financial.payments);
+    await insertRows(client, `${schemaIdentifier}."customer_links"`, workspaceRows.customerLinks);
+    await insertRows(client, `${schemaIdentifier}."messages"`, workspaceRows.messages);
+    await insertRows(client, `${schemaIdentifier}."notices"`, workspaceRows.notices);
+    await insertRows(client, `${schemaIdentifier}."project_journal_entries"`, workspaceRows.journalEntries);
+    await insertRows(client, `${schemaIdentifier}."project_photos"`, workspaceRows.photos.map(({ legacy_photo_id, source_project_id, photo_index, ...row }) => row));
+    const photoRowBySource = new Map(workspaceRows.photos.map(row => [`${row.source_project_id}\0${row.legacy_photo_id}`, row]));
+    const mediaRows = sourceMedia.map(record => {
+      const photo = photoRowBySource.get(`${record.projectId}\0${record.photoId}`);
+      if (!photo || typeof record.payload !== 'string' || !record.payload) throw new Error('Legacy journal media payload cannot be mapped.');
+      return { id: photo.id, installer_id: installer.id, project_id: photo.project_id, payload: record.payload };
+    });
+    await insertRows(client, `${schemaIdentifier}."sunwise_project_media"`, mediaRows);
+    await insertRows(client, `${schemaIdentifier}."installer_preferences"`, [workspaceRows.preferences]);
+    await insertRows(client, `${schemaIdentifier}."copilot_state"`, workspaceRows.copilotState ? [workspaceRows.copilotState] : []);
+
+    await verifyBackfillCounts(client, schemaIdentifier, installer.id, {
+      installers: 1,
+      customers: core.customers.length,
+      catalog_items: core.catalogItems.length,
+      projects: core.projects.length,
+      project_appliances: core.appliances.length,
+      designs: core.designs.length,
+      quotes: financial.quotes.length,
+      quote_versions: financial.quoteVersions.length,
+      quote_lines: financial.quoteLines.length,
+      invoices: financial.invoices.length,
+      invoice_stages: financial.invoiceStages.length,
+      payments: financial.payments.length,
+      customer_links: workspaceRows.customerLinks.length,
+      messages: workspaceRows.messages.length,
+      notices: workspaceRows.notices.length,
+      project_journal_entries: workspaceRows.journalEntries.length,
+      project_photos: workspaceRows.photos.length,
+      sunwise_project_media: mediaRows.length,
+      installer_preferences: 1,
+      copilot_state: workspaceRows.copilotState ? 1 : 0,
+      legacy_entity_ids: idMap.size
+    });
+    await verifyBackfillFinancialInvariants(client, schemaIdentifier, installer.id);
+
+    await client.query(
+      `INSERT INTO ${schemaIdentifier}."legacy_backfills" (installer_id, source_sha256, entity_counts) VALUES ($1, $2, $3)`,
+      [installer.id, digest, report.counts]
+    );
+    await client.query('COMMIT');
+    return { installerId: installer.id, entityCounts: report.counts, alreadyBackfilled: false };
+  } catch (error) {
+    try { await client.query('ROLLBACK'); } catch {}
+    throw error;
+  } finally {
+    client.release();
+  }
+}
+
+module.exports = { backfillLegacyInstaller, sourceHash, stableJson, insertRows, ensureEmptyInstallerDataset };

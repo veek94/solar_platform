@@ -30,7 +30,7 @@ async function main() {
   });
   try {
     await backend.seed(store);
-    console.log(`Workspace data from ${source} was encrypted and copied to PostgreSQL. The source file was left unchanged.`);
+    console.log(`Encrypted workspace snapshot copied from ${source}; the source file was left unchanged. This command does not backfill normalized relational tables or cut over application reads and writes.`);
   } finally {
     await backend.close();
   }

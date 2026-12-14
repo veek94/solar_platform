@@ -1,0 +1,40 @@
+{
+  "format": "sunwise-engineering-golden-cases-v1",
+  "cases": [
+    {
+      "caseId": "G01",
+      "input": {
+        "mode": "detailed",
+        "peakSunHours": null,
+        "offGrid": null,
+        "window": { "start": null, "end": null },
+        "profile": { "night": null, "day": null, "evening": null },
+        "appliances": [
+          {
+            "name": "",
+            "qty": null,
+            "watts": null,
+            "hours": null,
+            "backupHours": null,
+            "isMotor": null,
+            "surgeMult": null,
+            "useFactor": null,
+            "dutyCycle": null
+          }
+        ]
+      },
+      "engineerApproved": {
+        "inverterKva": null,
+        "batteryKwh": null,
+        "pvKwp": null
+      },
+      "review": {
+        "reviewer": "",
+        "role": "",
+        "reviewedAt": "",
+        "verdict": "unknown",
+        "sourceReference": ""
+      }
+    }
+  ]
+}

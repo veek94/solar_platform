@@ -10,6 +10,7 @@ test('manual payment command rejects invalid input before opening a transaction'
   await assert.rejects(recordPayment(pool, 'installer', { ...base, method: 'payment_link' }), (error) => error.status === 422 && error.code === 'invalid_method');
   await assert.rejects(recordPayment(pool, 'installer', { ...base, idempotencyKey: 'not-a-uuid' }), (error) => error.status === 400 && error.code === 'invalid_idempotency_key');
   await assert.rejects(recordPayment(pool, 'installer', { ...base, reference: '  ' }), (error) => error.status === 422 && error.code === 'invalid_reference');
+  await assert.rejects(recordPayment(pool, 'installer', { ...base, confirmedBy: 'another-installer' }), (error) => error.status === 422 && error.code === 'unsupported_fields');
   assert.equal(connections, 0);
 });
 
@@ -26,5 +27,6 @@ test('reversal command validates amount, receipt, note, and idempotency before o
   await assert.rejects(reversePayment(pool, 'installer', { ...base, paymentId: '' }), (error) => error.status === 422 && error.code === 'invalid_payment');
   await assert.rejects(reversePayment(pool, 'installer', { ...base, note: 'x'.repeat(501) }), (error) => error.status === 422 && error.code === 'invalid_note');
   await assert.rejects(reversePayment(pool, 'installer', { ...base, idempotencyKey: 'bad' }), (error) => error.status === 400 && error.code === 'invalid_idempotency_key');
+  await assert.rejects(reversePayment(pool, 'installer', { ...base, confirmedBy: 'another-installer' }), (error) => error.status === 422 && error.code === 'unsupported_fields');
   assert.equal(connections, 0);
 });

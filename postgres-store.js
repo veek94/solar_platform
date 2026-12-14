@@ -2,6 +2,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { Pool } = require('pg');
 const { encodeStore, decodeStore } = require('./store-crypto');
+const { DEFAULT_PRICING } = require('./server/plan-billing');
 
 const tableName = 'sunwise_workspace_state';
 
@@ -75,6 +76,8 @@ class PostgresStore {
     this.schema = schema;
     this.table = `"${schema}"."${tableName}"`;
     this.mediaTable = `"${schema}"."sunwise_project_media"`;
+    this.configTable = `"${schema}"."config"`;
+    this.configCache = new Map();
     this.pool = new Pool(databaseConfig(databaseUrl, { production, schema, caFile, tlsMode }));
     this.pool.on('error', () => console.error('Unexpected idle PostgreSQL connection error.'));
   }
@@ -98,6 +101,68 @@ class PostgresStore {
       )
     `);
     await this.pool.query(`CREATE INDEX IF NOT EXISTS sunwise_project_media_owner_idx ON ${this.mediaTable} (installer_id, project_id)`);
+    await this.pool.query(`
+      CREATE TABLE IF NOT EXISTS ${this.configTable} (
+        key text PRIMARY KEY,
+        value jsonb NOT NULL,
+        updated_at timestamptz NOT NULL DEFAULT NOW()
+      )
+    `);
+    await this.pool.query(
+      `INSERT INTO ${this.configTable} (key, value) VALUES ('pricing', $1::jsonb) ON CONFLICT (key) DO NOTHING`,
+      [JSON.stringify(DEFAULT_PRICING)]
+    );
+  }
+
+  async getConfig(key) {
+    await this.ensureTable();
+    const cached = this.configCache.get(key);
+    if (cached && cached.expiresAt > Date.now()) return structuredClone(cached.value);
+    const result = await this.pool.query(`SELECT value FROM ${this.configTable} WHERE key = $1`, [key]);
+    if (!result.rows.length) return null;
+    const value = typeof result.rows[0].value === 'string' ? JSON.parse(result.rows[0].value) : result.rows[0].value;
+    this.configCache.set(key, { value, expiresAt: Date.now() + 60_000 });
+    return structuredClone(value);
+  }
+
+  async setConfig(key, value) {
+    await this.ensureTable();
+    await this.pool.query(
+      `INSERT INTO ${this.configTable} (key, value) VALUES ($1, $2::jsonb)
+       ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = NOW()`,
+      [key, JSON.stringify(value)]
+    );
+    this.configCache.set(key, { value: structuredClone(value), expiresAt: Date.now() + 60_000 });
+  }
+
+  async setConfigWithAudit(key, value, auditRecord) {
+    await this.ensureTable();
+    const client = await this.pool.connect();
+    try {
+      await client.query('BEGIN');
+      const current = await client.query(`SELECT payload FROM ${this.table} WHERE id = 1 FOR UPDATE`);
+      if (!current.rows.length) throw new Error('PostgreSQL workspace state is missing.');
+      const data = validateStore(decodeStore(current.rows[0].payload, this.key, { requireEncryption: true }));
+      data.platformAdminAudit = Array.isArray(data.platformAdminAudit) ? data.platformAdminAudit : [];
+      data.platformAdminAudit.push(auditRecord);
+      if (data.platformAdminAudit.length > 10000) data.platformAdminAudit.splice(0, data.platformAdminAudit.length - 10000);
+      await client.query(
+        `UPDATE ${this.table} SET payload = $1, updated_at = NOW() WHERE id = 1`,
+        [encodeStore(data, this.key).toString('utf8')]
+      );
+      await client.query(
+        `INSERT INTO ${this.configTable} (key, value) VALUES ($1, $2::jsonb)
+         ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = NOW()`,
+        [key, JSON.stringify(value)]
+      );
+      await client.query('COMMIT');
+      this.configCache.set(key, { value: structuredClone(value), expiresAt: Date.now() + 60_000 });
+    } catch (error) {
+      try { await client.query('ROLLBACK'); } catch {}
+      throw error;
+    } finally {
+      client.release();
+    }
   }
 
   async saveProjectMedia({ id, installerId, projectId, payload }) {

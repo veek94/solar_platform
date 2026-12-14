@@ -1,0 +1,83 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const { planCatalogEquipment, selectQuoteDefaults } = require('../quote-review');
+
+const design = {
+  inverter: 1.5,
+  battery: 5.5,
+  pv: 1.5,
+  peak: 0.9,
+  raw: { inverterTarget: 1.3, peak: 900, runningW: 900, surgeExtraW: 0, energy: 3000, backupEnergy: 5500 },
+  assumptions: { pf: 0.8, inverterEfficiency: 0.9, tempColdC: 10, tempCellHotC: 70, psh: 4, batteryShare: 0.5 }
+};
+
+const catalog = [
+  { id: 'inv-small', category: 'Inverter', brand: 'Example', name: 'Small', capacity: 1, stock: 'In stock', cost: 100000, technicalSpecs: {
+    ratedVa: 1000, surgeVa: 1500, systemV: 48, vdcMax: 500, mpptMin: 120, mpptMax: 450, nMppt: 2, maxIscPerMppt: 30, maxPvInputW: 4000
+  } },
+  { id: 'inv-fit', category: 'Inverter', brand: 'Example', name: 'Fit', capacity: 2, stock: 'In stock', cost: 180000, technicalSpecs: {
+    ratedVa: 2000, surgeVa: 2500, systemV: 48, vdcMax: 500, mpptMin: 120, mpptMax: 450, nMppt: 2, maxIscPerMppt: 30, maxPvInputW: 4000
+  } },
+  { id: 'battery-5', category: 'Battery', brand: 'Example', name: '5 kWh', capacity: 5, stock: 'In stock', cost: 600000, technicalSpecs: {
+    chemistry: 'lifepo4', moduleV: 48, moduleAh: 105, maxDischargeA: 100
+  } },
+  { id: 'panel-550', category: 'Solar panel', brand: 'Example', name: '550 W', capacity: 550, unit: 'W', stock: 'In stock', cost: 100000, technicalSpecs: {
+    wp: 550, voc: 49.5, vmp: 41.5, isc: 14, tcVoc: -0.0025, tcVmp: -0.0029
+  } }
+];
+
+test('catalog plan matches inverter nameplate and panel string limits, and sizes battery quantity', () => {
+  const plan = planCatalogEquipment(design, catalog, { Inverter: ['inv-small'] });
+  assert.equal(plan.selected.Inverter.item.id, 'inv-fit');
+  assert.equal(plan.selected.Inverter.quantity, 1);
+  assert.equal(plan.selected.Battery.item.id, 'battery-5');
+  assert.equal(plan.selected.Battery.quantity, 2);
+  assert.equal(plan.selected['Solar panel'].item.id, 'panel-550');
+  assert.equal(plan.selected['Solar panel'].quantity, 4);
+  assert.ok(plan.selected['Solar panel'].sizingBasis.includes('parallel string'));
+  assert.ok(plan.warnings.some(warning => warning.includes('saved inverter default was not used')));
+});
+
+test('compatible saved inverter and battery defaults take priority over automatic lowest-cost choices', () => {
+  const cheaperBattery = {
+    ...catalog.find(item => item.id === 'battery-5'),
+    id: 'battery-cheaper',
+    name: 'Lower cost 5 kWh',
+    cost: 1
+  };
+  const plan = planCatalogEquipment(design, [...catalog, cheaperBattery], { Inverter: ['inv-fit'], Battery: ['battery-5'] });
+  assert.equal(plan.selected.Inverter.item.id, 'inv-fit');
+  assert.equal(plan.selected.Battery.item.id, 'battery-5');
+  assert.equal(plan.selected.Battery.quantity, 2);
+  assert.ok(!plan.warnings.some(warning => warning.includes('saved battery default was not used')));
+});
+
+test('catalog plan does not invent electrical matches from incomplete specs', () => {
+  const incomplete = catalog.map(item => ({ ...item, technicalSpecs: {} }));
+  const plan = planCatalogEquipment(design, incomplete);
+  assert.deepEqual(plan.selected, {});
+  assert.ok(plan.warnings.some(warning => warning.includes('complete datasheet specifications')));
+});
+
+test('catalog plan excludes out-of-stock/on-order inventory from automatic selection', () => {
+  const unavailable = catalog.map(item => ({ ...item, stock: 'On order' }));
+  const plan = planCatalogEquipment(design, unavailable);
+  assert.deepEqual(plan.selected, {});
+  assert.ok(plan.warnings.length >= 1);
+});
+
+test('quote defaults choose the smallest configured AC and PV size bands using selected array kW', () => {
+  const presets = [
+    { id: 'ac-small', category: 'Breaker', name: 'AC breaker 16 A', stock: 'In stock' },
+    { id: 'ac-large', category: 'Breaker', name: 'AC breaker 32 A', stock: 'In stock' },
+    { id: 'dc-small', category: 'Breaker', name: 'DC breaker 16 A', stock: 'In stock' },
+    { id: 'dc-large', category: 'Breaker', name: 'DC breaker 32 A', stock: 'In stock' }
+  ];
+  const defaults = [
+    { catalogId: 'ac-small', qty: 1, maxInverterKva: 1.5 }, { catalogId: 'ac-large', qty: 1, maxInverterKva: 3 },
+    { catalogId: 'dc-small', qty: 1, maxSolarKw: 1.2 }, { catalogId: 'dc-large', qty: 1, maxSolarKw: 3 }
+  ];
+  const plan = selectQuoteDefaults(defaults, presets, { inverter: 2, pv: 1.5 }, 1.65);
+  assert.deepEqual(plan.lines.map(line => line.item.id).sort(), ['ac-large', 'dc-large']);
+  assert.equal(plan.warnings.length, 0);
+});

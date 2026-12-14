@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en-NG">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex,nofollow">
+  <title>Platform metrics · Sunwise</title>
+  <link rel="stylesheet" href="/platform-metrics.css">
+  <script src="/platform-metrics.js" defer></script>
+</head>
+<body>
+  <main class="metrics-shell">
+    <header class="metrics-header">
+      <div><a class="brand" href="/workspace">☼ sunwise<span>.</span></a><p class="eyebrow">Platform operations</p><h1>Product metrics</h1><p class="intro">Privacy-safe, aggregate product signals for the selected period.</p></div>
+      <a class="back-link" href="/workspace">← Workspace</a>
+    </header>
+    <section class="filters" aria-label="Metric date range">
+      <label>From<input id="from-date" type="date"></label>
+      <label>Through<input id="through-date" type="date"></label>
+      <button id="refresh-metrics" type="button">Refresh metrics</button>
+    </section>
+    <p id="metrics-status" class="status" role="status" aria-live="polite">Loading metrics…</p>
+    <section id="metrics-grid" class="metrics-grid" aria-label="Seven product metrics"></section>
+    <section class="method-note"><h2>How to read this</h2><p>The targets are hypotheses from the roadmap, not proven benchmarks. Quote metrics are based on a customer's first open of a priced project link; this workspace does not receive a WhatsApp delivery receipt. Payment-method share includes only explicitly identified payment-link or virtual-account events.</p><p>Dates use the start date inclusively and the “Through” date inclusively. Values are aggregate and do not show installer, customer, project or invoice identities.</p></section>
+  </main>
+</body>
+</html>

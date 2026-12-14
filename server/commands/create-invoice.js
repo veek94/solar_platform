@@ -22,13 +22,20 @@ function validDate(date) {
   return Number.isFinite(parsed.getTime()) && parsed.toISOString().slice(0, 10) === date;
 }
 
-async function createInvoice(pool, installerId, { quoteVersionId, stages, idempotencyKey } = {}, { schema = 'public' } = {}) {
+async function createInvoice(pool, installerId, input = {}, { schema = 'public' } = {}) {
   const db = database(schema);
+  if (!input || typeof input !== 'object' || Array.isArray(input)) throw commandError(422, 'invalid_body', 'Invoice details are required.');
+  const unsupported = Object.keys(input).find((key) => !['quoteVersionId', 'stages', 'idempotencyKey'].includes(key));
+  if (unsupported) throw commandError(422, 'unsupported_fields', `Unsupported invoice field: ${unsupported}.`);
+  const { quoteVersionId, stages, idempotencyKey } = input;
   if (!quoteVersionId) throw commandError(422, 'invalid_quote', 'An accepted quotation version is required.');
   if (!Array.isArray(stages) || stages.length < 1 || stages.length > 20) throw commandError(422, 'invalid_stages', 'An invoice needs between 1 and 20 payment stages.');
   if (!validIdempotencyKey(idempotencyKey)) throw commandError(400, 'invalid_idempotency_key', 'A UUID Idempotency-Key is required.');
   let stageTotal = 0n;
   const cleanStages = stages.map((stage, index) => {
+    if (!stage || typeof stage !== 'object' || Array.isArray(stage)) throw commandError(422, 'invalid_stage', `Stage ${index + 1} must be an object.`);
+    const unsupportedStageField = Object.keys(stage).find((key) => !['label', 'amountKobo', 'dueDate'].includes(key));
+    if (unsupportedStageField) throw commandError(422, 'unsupported_fields', `Unsupported invoice stage field: ${unsupportedStageField}.`);
     const label = typeof stage?.label === 'string' ? stage.label.trim() : '';
     if (!label || label.length > 80) throw commandError(422, 'invalid_stage_label', `Stage ${index + 1} needs a label of 1–80 characters.`);
     if (!Number.isSafeInteger(stage.amountKobo) || stage.amountKobo <= 0) throw commandError(422, 'invalid_stage_amount', `Stage ${index + 1} must have a positive integer amount in kobo.`);

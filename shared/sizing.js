@@ -9,6 +9,7 @@
 // Units: watts (W), volt-amps (VA), watt-hours (Wh), volts (V), amps (A), mm², kobo (integer money).
 
 const SIZING_VERSION = '1.0.0';
+const DESIGN_SIZING_VERSION = '3.0.0';
 
 // Every default is an editable starting value. Show them under "Advanced" and
 // store the values actually used on every quote version (assumptions snapshot).
@@ -232,21 +233,174 @@ function installationCost(rates, { arrayKwp, inverterKva, batteryKwh }) {
 
 const margin = (priceKobo, costKobo) => (priceKobo > 0 ? (priceKobo - costKobo) / priceKobo : 0);
 
-// ---------- Orchestrator ----------
+// ---------- Quote-design adapter ----------
+
+// This is the one shared calculation path used by browser previews and server
+// recomputation. Keep these settings free of DOM, storage, and clock access.
+const DEFAULT_SIZING_PARAMS = Object.freeze({
+  inverterPowerFactorPct: 80,
+  inverterMarginPct: 25,
+  inverterEfficiencyPct: 90,
+  batteryUsablePct: 80,
+  pvPerformancePct: 75,
+  minInverter: 0.8,
+  minBattery: 2,
+  minPv: 0.55,
+  inverterStep: 0.5,
+  batteryStep: 0.5,
+  pvStep: 0.5
+});
+
+function isSizingParamsValid(params) {
+  if (!params || typeof params !== 'object') return false;
+  if (!Object.keys(DEFAULT_SIZING_PARAMS).every(key => Number.isFinite(Number(params[key])))) return false;
+  return params.inverterPowerFactorPct > 0 && params.inverterPowerFactorPct <= 100
+    && params.inverterMarginPct >= 0 && params.inverterMarginPct <= 200
+    && params.inverterEfficiencyPct >= 50 && params.inverterEfficiencyPct <= 100
+    && params.pvPerformancePct > 0 && params.pvPerformancePct <= 100
+    && params.batteryUsablePct > 0 && params.batteryUsablePct <= 100
+    && params.minInverter >= 0 && params.minBattery >= 0 && params.minPv >= 0
+    && params.inverterStep > 0 && params.batteryStep > 0 && params.pvStep > 0;
+}
+
+function normalizeSizingDefaults(saved = {}, version = null) {
+  const legacy = saved && typeof saved === 'object' && !Array.isArray(saved) ? saved : {};
+  const values = { ...DEFAULT_SIZING_PARAMS, ...legacy };
+  if (!version) {
+    if (Number(legacy.inverterPowerFactorPct) === 100) values.inverterPowerFactorPct = DEFAULT_SIZING_PARAMS.inverterPowerFactorPct;
+    if (!Number.isFinite(Number(legacy.inverterEfficiencyPct))) values.inverterEfficiencyPct = DEFAULT_SIZING_PARAMS.inverterEfficiencyPct;
+  }
+  if (!isSizingParamsValid(values)) return { ...DEFAULT_SIZING_PARAMS };
+  if (Number(legacy.minInverter) === 0 && Number(legacy.minBattery) === 0 && Number(legacy.minPv) === 0) {
+    values.minInverter = DEFAULT_SIZING_PARAMS.minInverter;
+    values.minBattery = DEFAULT_SIZING_PARAMS.minBattery;
+    values.minPv = DEFAULT_SIZING_PARAMS.minPv;
+  }
+  return values;
+}
+
+function designAssumptions(params) {
+  return {
+    pf: Number(params.inverterPowerFactorPct) / 100,
+    headroom: 1 + Number(params.inverterMarginPct) / 100,
+    inverterEfficiency: Number(params.inverterEfficiencyPct) / 100,
+    performanceRatio: Number(params.pvPerformancePct) / 100,
+    dod: Number(params.batteryUsablePct) / 100
+  };
+}
+
+function designFromLoads(loads, peakSunHours, params, batteryShare = 0) {
+  const a = designAssumptions(params);
+  const inv = requiredInverter(loads, a);
+  const bat = requiredBattery(loads, 'lifepo4', a);
+  const pv = requiredPvWp(loads, { psh: Number(peakSunHours), batteryShare }, a);
+  const ceilTo = (value, step) => Math.ceil((value - 1e-9) / step) * step;
+  const round = value => +value.toFixed(2);
+  const energy = loads.dailyWh / 1000;
+  const backupEnergy = loads.backupWh / 1000;
+  const peak = loads.peakW / 1000;
+  const inverterTarget = inv.requiredVA / 1000;
+  const batteryTarget = bat.eNominalWh / 1000;
+  const pvTarget = pv / 1000;
+  return {
+    sizingVersion: DESIGN_SIZING_VERSION,
+    energy: +energy.toFixed(1), backupEnergy: +backupEnergy.toFixed(1), peak: +peak.toFixed(1),
+    inverter: round(Math.max(Number(params.minInverter), ceilTo(inverterTarget, Number(params.inverterStep)))),
+    battery: round(Math.max(Number(params.minBattery), ceilTo(batteryTarget, Number(params.batteryStep)))),
+    pv: round(Math.max(Number(params.minPv), ceilTo(pvTarget, Number(params.pvStep)))),
+    raw: { energy: loads.dailyWh, backupEnergy: loads.backupWh, runningW: loads.runningW, surgeExtraW: loads.surgeExtraW, peak: loads.peakW, inverterTarget, batteryTarget, pvTarget },
+    assumptions: { ...DEFAULTS, ...a, psh: Number(peakSunHours), batteryShare }
+  };
+}
+
+function normalizedDesignContext(context = {}) {
+  const window = context.window || { start: 0, end: 24 };
+  const source = context.profile || FLAT_PROFILE;
+  const profile = {};
+  for (const key of ['night', 'day', 'evening']) {
+    const value = Number(source[key]);
+    if (!Number.isFinite(value) || value < 0 || value > 1) throw new RangeError('Load profile shares must be between 0 and 1.');
+    profile[key] = value;
+  }
+  if (Math.abs(profile.night + profile.day + profile.evening - 1) > 1e-6) throw new RangeError('Load profile shares must sum to 1.');
+  return { window, profile };
+}
+
+function calculateDesign(appliances, peakSunHours, params = DEFAULT_SIZING_PARAMS, context = {}) {
+  if (!Array.isArray(appliances) || appliances.length === 0) throw new TypeError('At least one appliance is required.');
+  if (!Number.isFinite(Number(peakSunHours)) || Number(peakSunHours) <= 0) throw new RangeError('Peak sun hours must be greater than zero.');
+  if (!isSizingParamsValid(params)) throw new RangeError('Sizing assumptions are invalid.');
+  for (const appliance of appliances) {
+    const values = ['qty', 'watts', 'hours'];
+    if (!appliance || values.some(key => !Number.isFinite(Number(appliance[key])) || Number(appliance[key]) < 0)
+      || !Number.isFinite(Number(appliance.backupHours ?? 0)) || Number(appliance.backupHours ?? 0) < 0) {
+      throw new RangeError('Appliance quantity, wattage, and hours must be non-negative numbers.');
+    }
+    if (!Number.isFinite(Number(appliance.useFactor ?? 1)) || Number(appliance.useFactor ?? 1) < 0 || Number(appliance.useFactor ?? 1) > 1
+      || !Number.isFinite(Number(appliance.dutyCycle ?? 1)) || Number(appliance.dutyCycle ?? 1) < 0 || Number(appliance.dutyCycle ?? 1) > 1) {
+      throw new RangeError('Appliance use factor and duty cycle must be between 0 and 1.');
+    }
+  }
+  const normalized = appliances.map((item, i) => ({
+    name: item.name || `Appliance ${i + 1}`, qty: Number(item.qty), watts: Number(item.watts),
+    useFactor: Number(item.useFactor ?? 1), dutyCycle: Number(item.dutyCycle ?? 1),
+    isMotor: !!item.isMotor, surgeMult: item.isMotor ? Number(item.surgeMult || 1) : 1,
+    hoursPerDay: Number(item.hours), hoursInWindow: Number(item.backupHours ?? 0)
+  }));
+  const normalizedContext = normalizedDesignContext(context);
+  const loads = computeLoads({ appliances: normalized, window: normalizedContext.window });
+  const batteryShare = context.offGrid ? batteryShareFromProfile(normalizedContext.profile) : 0;
+  return designFromLoads(loads, peakSunHours, params, batteryShare);
+}
+
+function calculateAggregateLoadDesign(load, peakSunHours, params = DEFAULT_SIZING_PARAMS, context = {}) {
+  const dailyEnergyKwh = Number(load?.dailyEnergyKwh);
+  const peakLoadKw = Number(load?.peakLoadKw);
+  const backupHours = Number(load?.backupHours);
+  if (![dailyEnergyKwh, peakLoadKw, backupHours].every(Number.isFinite)
+    || dailyEnergyKwh <= 0 || peakLoadKw <= 0 || backupHours < 1 || backupHours > 24
+    || dailyEnergyKwh > peakLoadKw * 24) {
+    throw new RangeError('Enter valid daily energy, peak load, and backup duration values.');
+  }
+  if (!Number.isFinite(Number(peakSunHours)) || Number(peakSunHours) <= 0) throw new RangeError('Peak sun hours must be greater than zero.');
+  if (!isSizingParamsValid(params)) throw new RangeError('Sizing assumptions are invalid.');
+  const normalizedContext = normalizedDesignContext(context);
+  const loads = computeLoadsAggregate({
+    dailyWh: dailyEnergyKwh * 1000,
+    runningW: peakLoadKw * 1000,
+    window: normalizedContext.window,
+    profile: normalizedContext.profile
+  });
+  const batteryShare = context.offGrid ? batteryShareFromProfile(normalizedContext.profile) : 0;
+  return designFromLoads(loads, peakSunHours, params, batteryShare);
+}
+
+// ---------- Catalog-backed full-system orchestrator ----------
 
 // input   = { mode:'detailed'|'aggregate', appliances?, aggregate?, window:{start,end}, chemistry, profile?, psh, offGrid?, cableLengthM }
 // catalog = { inverters, batteries, panels, cableTable, rates }
 function sizeSystem(input, catalog, assumptions = {}) {
   const warnings = [];
-  const loads = input.mode === 'aggregate'
-    ? computeLoadsAggregate({ ...input.aggregate, profile: input.profile, window: input.window })
-    : computeLoads({ appliances: input.appliances, window: input.window });
+  let loads;
+  if (input.loads && typeof input.loads === 'object') {
+    const values = ['runningW', 'surgeExtraW', 'dailyWh', 'backupWh'].map(key => Number(input.loads[key]));
+    if (values.some(value => !Number.isFinite(value) || value < 0)) throw new ValidationError('precomputed loads must contain finite, non-negative runningW, surgeExtraW, dailyWh, and backupWh values', 'loads');
+    const [runningW, surgeExtraW, dailyWh, backupWh] = values;
+    loads = { runningW, surgeExtraW, peakW: runningW + surgeExtraW, dailyWh, backupWh };
+  } else {
+    loads = input.mode === 'aggregate'
+      ? computeLoadsAggregate({ ...input.aggregate, profile: input.profile, window: input.window })
+      : computeLoads({ appliances: input.appliances, window: input.window });
+  }
 
   const reqInv = requiredInverter(loads, assumptions);
+  if (input.minimumInverterVA != null) reqInv.requiredVA = Math.max(reqInv.requiredVA, num(Number(input.minimumInverterVA), 'minimumInverterVA', { min: 0 }));
+  if (input.minimumSurgeVA != null) reqInv.requiredSurgeVA = Math.max(reqInv.requiredSurgeVA, num(Number(input.minimumSurgeVA), 'minimumSurgeVA', { min: 0 }));
   const inv = selectInverter(catalog.inverters, reqInv);
   if (!inv.item) return { ok: false, error: inv.reason, loads, reqInv, sizingVersion: SIZING_VERSION };
 
   const reqBat = requiredBattery(loads, input.chemistry, assumptions);
+  if (input.minimumBatteryWh != null) reqBat.eNominalWh = Math.max(reqBat.eNominalWh, num(Number(input.minimumBatteryWh), 'minimumBatteryWh', { min: 0 }));
   const invDcCurrentA = (inv.item.ratedVa * (assumptions.pf ?? DEFAULTS.pf)) / (reqBat.eff * inv.item.systemV);
   let bank = null;
   for (const b of catalog.batteries.filter((x) => x.chemistry === input.chemistry)) {
@@ -255,17 +409,25 @@ function sizeSystem(input, catalog, assumptions = {}) {
   }
   if (!bank) warnings.push('no catalog battery fits this inverter voltage and chemistry');
 
-  const batteryShare = input.offGrid ? batteryShareFromProfile(input.profile ?? FLAT_PROFILE) : 0;
-  const targetWp = requiredPvWp(loads, { psh: input.psh, batteryShare }, assumptions);
+  const batteryShare = Number.isFinite(Number(input.batteryShare))
+    ? num(Number(input.batteryShare), 'batteryShare', { min: 0, max: 1 })
+    : input.offGrid ? batteryShareFromProfile(input.profile ?? FLAT_PROFILE) : 0;
+  const calculatedTargetWp = requiredPvWp(loads, { psh: input.psh, batteryShare }, assumptions);
+  const targetWp = input.minimumPvWp == null ? calculatedTargetWp : Math.max(calculatedTargetWp, num(Number(input.minimumPvWp), 'minimumPvWp', { min: 0 }));
   const arr = designArray(targetWp, catalog.panels, inv.item, assumptions);
   if (!arr.array) warnings.push('no valid PV array layout for this inverter');
   else warnings.push(...arr.array.warnings);
 
-  const breakerDcA = invDcCurrentA;
-  const breaker = breakerFor(breakerDcA, assumptions);
-  const cable = cableFor({ currentA: breakerDcA, lengthOneWayM: input.cableLengthM, systemV: inv.item.systemV,
-                           breakerA: breaker.standardA, cableTable: catalog.cableTable }, assumptions);
-  warnings.push('Verify breaker, cable and string layout on site against local rules (IEC 60364-7-712).');
+  let breaker = null, cable = null;
+  if (Number.isFinite(Number(input.cableLengthM)) && Number(input.cableLengthM) >= 0 && Array.isArray(catalog.cableTable) && catalog.cableTable.length) {
+    const breakerDcA = invDcCurrentA;
+    breaker = breakerFor(breakerDcA, assumptions);
+    cable = cableFor({ currentA: breakerDcA, lengthOneWayM: Number(input.cableLengthM), systemV: inv.item.systemV,
+                       breakerA: breaker.standardA, cableTable: catalog.cableTable }, assumptions);
+    warnings.push('Verify battery-side breaker, cable, PV string protection and layout against local rules and the actual installation.');
+  } else {
+    warnings.push('Cable run length and an engineer-approved ampacity table are not available; cable and breaker sizing are omitted from this estimate.');
+  }
 
   const install = catalog.rates && arr.array && bank
     ? installationCost(catalog.rates, { arrayKwp: arr.array.arrayWp / 1000, inverterKva: inv.item.ratedVa / 1000, batteryKwh: bank.actualWh / 1000 })
@@ -279,5 +441,5 @@ function sizeSystem(input, catalog, assumptions = {}) {
   };
 }
 
-  return { SIZING_VERSION, DEFAULTS, SURGE_DEFAULTS, BREAKER_SIZES_A, CABLE_CSA_MM2, BUCKETS, FLAT_PROFILE, ValidationError, num, roundUpToStandard, windowHours, hourlyFromProfile, batteryShareFromProfile, computeLoads, computeLoadsAggregate, requiredInverter, selectInverter, requiredBattery, buildBatteryBank, requiredPvWp, tempAdjust, designArray, breakerFor, cableFor, installationCost, margin, sizeSystem };
+  return { SIZING_VERSION, DESIGN_SIZING_VERSION, DEFAULTS, DEFAULT_SIZING_PARAMS, SURGE_DEFAULTS, BREAKER_SIZES_A, CABLE_CSA_MM2, BUCKETS, FLAT_PROFILE, ValidationError, num, roundUpToStandard, windowHours, hourlyFromProfile, batteryShareFromProfile, computeLoads, computeLoadsAggregate, requiredInverter, selectInverter, requiredBattery, buildBatteryBank, requiredPvWp, tempAdjust, designArray, breakerFor, cableFor, installationCost, margin, calculateDesign, calculateAggregateLoadDesign, isSizingParamsValid, normalizeSizingDefaults, sizeSystem };
 });

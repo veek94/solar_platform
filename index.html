@@ -20,7 +20,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Manrope:wght@400;500;600;700;800&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="/styles.css?v=110" />
+  <link rel="stylesheet" href="/styles.css?v=115" />
   <script type="application/ld+json">{"@context":"https://schema.org","@type":"WebApplication","name":"Sunwise","applicationCategory":"BusinessApplication","operatingSystem":"Web","description":"A workspace for Nigerian solar installers to manage site surveys, solar estimates, inventory-based quotations, invoices, payments, and customer project updates."}</script>
 </head>
 <body class="auth-pending">
@@ -31,9 +31,11 @@
       <div class="workspace-label">WORKSPACE</div>
       <nav class="main-nav" aria-label="Main navigation">
         <button class="nav-item active" data-view="home"><span class="nav-icon">◫</span>Overview</button>
+        <button class="nav-item" data-view="today"><span class="nav-icon">◷</span>Today <span class="nav-count" id="today-count"></span></button>
         <button class="nav-item" data-view="projects"><span class="nav-icon">▤</span>Projects <span class="nav-count" id="project-count">0</span></button>
         <button class="nav-item" data-view="catalog"><span class="nav-icon">⌘</span>My inventory</button>
         <button class="nav-item" data-view="billing"><span class="nav-icon">₦</span>Invoices</button>
+        <a class="nav-item platform-metrics-link" href="/platform-metrics.html" hidden><span class="nav-icon">▥</span>Platform metrics</a>
       </nav>
       <div class="sidebar-bottom">
         <div class="help-card"><div class="help-sun">✳</div><strong>Build with confidence</strong><p>Your customer portal keeps every quote and update in one place.</p><button type="button" class="text-button" data-action="start-guide">Take the quick guide →</button></div>
@@ -49,14 +51,20 @@
   <div id="toast-root" class="toast-root" aria-live="polite"></div>
   <script src="/startup.js"></script>
   <script src="/dashboard-greeting.js"></script>
-  <script src="/shared/sizing.js?v=1"></script>
-  <script src="/sizing-core.js?v=3"></script>
-  <script src="/catalog-specs.js?v=1"></script>
-  <script src="/quote-review.js?v=1"></script>
-  <script src="/app.js?v=109"></script>
+  <script src="/shared/sizing.js?v=2"></script>
+  <script src="/sizing-core.js?v=4"></script>
+  <script src="/catalog-specs.js?v=2"></script>
+  <script src="/shared/catalog-validation.js?v=1"></script>
+  <script src="/quote-review.js?v=3"></script>
+  <script src="/app.js?v=114"></script>
+  <script src="/shared/utils.js?v=1"></script>
+  <script src="/shared/today-queue.js?v=1"></script>
   <script src="/account-settings.js?v=8"></script>
   <script src="/catalog-restore.js"></script>
-  <script src="/workspace-features.js?v=7"></script>
-  <script src="/survey-engineering.js?v=1"></script>
+  <script src="/workspace-features.js?v=8"></script>
+  <script src="/workspace-today.js?v=3"></script>
+  <script src="/survey-engineering.js?v=2"></script>
+  <script src="/survey-outbox-core.js?v=1"></script>
+  <script src="/survey-outbox.js?v=1"></script>
 </body>
 </html>

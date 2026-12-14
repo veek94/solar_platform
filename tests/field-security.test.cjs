@@ -1,11 +1,42 @@
 const assert = require('node:assert/strict');
-const { randomBytes, createHmac } = require('node:crypto');
+const { randomBytes, createHmac, scrypt } = require('node:crypto');
+const { promisify } = require('node:util');
 const test = require('node:test');
-const { loadFieldKeys, encryptField, decryptField, needsReencrypt, newToken, verifyHmacSha512 } = require('../server/security');
+const scryptAsync = promisify(scrypt);
+const { loadFieldKeys, encryptField, decryptField, needsReencrypt, newToken, verifyHmacSha512,
+  PASSWORD_KDF_CURRENT, createPasswordCredential, verifyPasswordCredential, storedPasswordKdf,
+  serializePasswordCredential, parseSerializedPasswordCredential, verifySerializedPasswordCredential } = require('../server/security');
 
 function keySpec(id, key = randomBytes(32)) {
   return [`${id}:${key.toString('base64')}`, key];
 }
+
+test('password credentials use the configured OWASP scrypt cost and verify safely', async () => {
+  const credential = await createPasswordCredential('a long test-only password');
+  assert.deepEqual(credential.passwordKdf, PASSWORD_KDF_CURRENT);
+  assert.equal(PASSWORD_KDF_CURRENT.cost, 131072);
+  assert.equal(await verifyPasswordCredential('a long test-only password', credential), true);
+  assert.equal(await verifyPasswordCredential('wrong password', credential), false);
+  assert.equal(await verifyPasswordCredential('anything', null), false);
+  assert.equal(storedPasswordKdf(credential), PASSWORD_KDF_CURRENT);
+  const serialized = serializePasswordCredential(credential);
+  assert.equal(parseSerializedPasswordCredential(serialized).salt, credential.salt);
+  assert.equal(await verifySerializedPasswordCredential('a long test-only password', serialized), true);
+  assert.throws(() => parseSerializedPasswordCredential(serialized.replace('131072', '999999')), /unsupported KDF/);
+});
+
+test('legacy scrypt credentials verify so login can upgrade them', async () => {
+  const password = 'legacy test-only password';
+  const salt = randomBytes(16).toString('hex');
+  const oldKdf = { algorithm: 'scrypt', cost: 16384, blockSize: 8, parallelization: 1, keyLength: 64 };
+  const passwordHash = (await scryptAsync(password, salt, oldKdf.keyLength, {
+    N: oldKdf.cost, r: oldKdf.blockSize, p: oldKdf.parallelization, maxmem: 256 * 1024 * 1024
+  })).toString('hex');
+  const credential = { salt, passwordHash, passwordKdf: oldKdf };
+  assert.equal(await verifyPasswordCredential(password, credential), true);
+  assert.equal(storedPasswordKdf(credential).cost, oldKdf.cost);
+  assert.notEqual(storedPasswordKdf(credential), PASSWORD_KDF_CURRENT);
+});
 
 test('field key config validates unique one-byte key IDs and 32-byte canonical keys', () => {
   const [entry, key] = keySpec(1);

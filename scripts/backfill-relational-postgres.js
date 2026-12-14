@@ -1,0 +1,70 @@
+'use strict';
+
+const { Pool } = require('pg');
+const { databaseConfig } = require('../postgres-store');
+const { loadFieldKeys } = require('../server/security');
+const { runMigrations } = require('../server/db/migrate');
+const { backfillLegacyInstaller } = require('../server/db/legacy-backfill');
+const { analyzeLegacyBackfill } = require('../server/db/legacy-backfill-preflight');
+const { readSource } = require('./preflight-relational-backfill');
+const { readLegacyMediaFiles } = require('../server/db/legacy-media');
+
+async function main(argv = process.argv.slice(2), env = process.env) {
+  if (argv.length !== 1) throw new Error('Usage: npm run backfill:relational -- <store.json>');
+  if (!env.DATABASE_URL) throw new Error('DATABASE_URL is required for relational backfill.');
+  const schema = env.DATABASE_SCHEMA || 'public';
+  if (!/^[A-Za-z_][A-Za-z0-9_]{0,62}$/.test(schema)) throw new Error('DATABASE_SCHEMA must be a valid PostgreSQL schema name.');
+
+  const store = readSource(argv[0], env.DATA_ENCRYPTION_KEY);
+  const mediaByInstaller = new Map(store.installers.map(installer => [installer.id, readLegacyMediaFiles(installer, {
+    dataDir: env.DATA_DIR,
+    dataEncryptionKey: env.DATA_ENCRYPTION_KEY
+  })]));
+  const sourceMedia = [...mediaByInstaller.values()].flat();
+  const mediaOptions = env.STORAGE_BACKEND === 'postgres' && sourceMedia.length === 0
+    ? { mediaInPostgres: true, trustMediaInPostgres: true }
+    : { availableMediaIds: new Set(sourceMedia.map(item => item.photoId)) };
+  const preflight = analyzeLegacyBackfill(store, mediaOptions);
+  process.stdout.write(`${JSON.stringify(preflight, null, 2)}\n`);
+  if (!preflight.readyForMapping) throw new Error('Backfill stopped: resolve all preflight findings before writing to PostgreSQL.');
+
+  const fieldKeys = loadFieldKeys(env.FIELD_KEYS || '');
+  const activeKid = Number(env.FIELD_KEY_ACTIVE);
+  if (!Number.isInteger(activeKid) || !fieldKeys[activeKid]) throw new Error('FIELD_KEY_ACTIVE must identify a configured FIELD_KEYS key.');
+
+  const pool = new Pool(databaseConfig(env.DATABASE_URL, {
+    production: env.NODE_ENV !== 'development' && env.NODE_ENV !== 'test',
+    schema,
+    caFile: env.DATABASE_CA_FILE || '',
+    tlsMode: env.DATABASE_SSL_MODE || 'verify-full'
+  }));
+  try {
+    await runMigrations({ pool, schema });
+    const results = [];
+    for (const installer of store.installers) {
+      results.push(await backfillLegacyInstaller({
+        pool,
+        installer,
+        fieldKeys,
+        activeKid,
+        schema,
+        mediaRecords: mediaByInstaller.get(installer.id) || [],
+        mediaInPostgres: env.STORAGE_BACKEND === 'postgres',
+        dataEncryptionKey: env.DATA_ENCRYPTION_KEY || ''
+      }));
+    }
+    process.stdout.write(`${JSON.stringify({ completed: true, installers: results }, null, 2)}\n`);
+    return results;
+  } finally {
+    await pool.end();
+  }
+}
+
+if (require.main === module) {
+  main().catch(error => {
+    process.stderr.write(`${error.message}\n`);
+    process.exitCode = 1;
+  });
+}
+
+module.exports = { main };

@@ -4,8 +4,11 @@ function validIdempotencyKey(key) {
   return typeof key === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(key);
 }
 
-async function resolveTransferNotice(pool, installerId, input, { schema = 'public' } = {}) {
+async function resolveTransferNotice(pool, installerId, input = {}, { schema = 'public' } = {}) {
   const db = validSchema(schema);
+  if (!input || typeof input !== 'object' || Array.isArray(input)) throw commandError(422, 'invalid_body', 'Transfer notice decision is required.');
+  const unsupported = Object.keys(input).find((key) => !['noticeId', 'decision', 'idempotencyKey'].includes(key));
+  if (unsupported) throw commandError(422, 'unsupported_fields', `Unsupported transfer notice field: ${unsupported}.`);
   const { noticeId, decision, idempotencyKey } = input || {};
   if (!noticeId) throw commandError(422, 'invalid_notice', 'A transfer notice is required.');
   if (!['accepted', 'rejected'].includes(decision)) throw commandError(422, 'invalid_decision', 'Choose whether to accept or reject the transfer notice.');

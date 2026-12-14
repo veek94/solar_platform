@@ -13,6 +13,7 @@ const { encryptField, decryptField, needsReencrypt } = require('../server/securi
 const { rotateEncryptedContacts } = require('../server/db/rotate-fields');
 const { createInvoice } = require('../server/commands/create-invoice');
 const { createProject } = require('../server/commands/create-project');
+const { resolveLegacyEntityId } = require('../server/db/legacy-ids');
 const fs = require('node:fs/promises');
 const path = require('node:path');
 
@@ -34,6 +35,11 @@ test('relational repository accepts 50 concurrent tenant-scoped writes without l
     const projectId = randomUUID();
     await pool.query(`INSERT INTO "${schema}".installers (id, email, password_hash, business_name) VALUES ($1, $2, $3, $4)`, [installerId, `${installerId}@example.test`, 'test-hash', 'Test Installer']);
     await pool.query(`INSERT INTO "${schema}".installers (id, email, password_hash, business_name) VALUES ($1, $2, $3, $4)`, [otherInstallerId, `${otherInstallerId}@example.test`, 'test-hash', 'Other Installer']);
+    const legacyProjectId = 'prj-legacy-2026-01';
+    const mappedProjectId = await resolveLegacyEntityId(pool, installerId, 'project', legacyProjectId, { schema });
+    assert.match(mappedProjectId, /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i);
+    assert.equal(await resolveLegacyEntityId(pool, installerId, 'project', legacyProjectId, { schema }), mappedProjectId, 'retries preserve the original project UUID');
+    assert.notEqual(await resolveLegacyEntityId(pool, otherInstallerId, 'project', legacyProjectId, { schema }), mappedProjectId, 'the same legacy string remains isolated by installer');
     await pool.query(`INSERT INTO "${schema}".customers (id, installer_id, name) VALUES ($1, $2, $3)`, [customerId, installerId, 'Test Customer']);
     const oldFieldKey = randomBytes(32);
     const activeFieldKey = randomBytes(32);
@@ -73,9 +79,36 @@ test('relational repository accepts 50 concurrent tenant-scoped writes without l
       `INSERT INTO "${schema}".customer_links (project_id, token_hash, expires_at) VALUES ($1, $2, now() + interval '30 days')`,
       [projectId, hashPortalToken(portalToken)]
     );
-    await postCustomerMessage(pool, portalToken, 'Can you confirm the installation date?', { schema });
-    const editedProject = await repository.updateProject(installerId, projectId, 1, { title: 'Contention test updated' });
+    await pool.query(
+      `INSERT INTO "${schema}".customer_links (project_id, token_hash, expires_at)
+       SELECT $1, decode(md5('dummy-' || item::text), 'hex'), now() + interval '30 days'
+       FROM generate_series(1, 5000) AS series(item)`,
+      [projectId]
+    );
+    await pool.query(`ANALYZE "${schema}".customer_links`);
+    const portalLookupPlan = await pool.query(
+      `EXPLAIN (FORMAT JSON)
+       SELECT id FROM "${schema}".customer_links
+       WHERE token_hash = $1 AND revoked_at IS NULL AND expires_at > now()`,
+      [hashPortalToken(portalToken)]
+    );
+    assert.match(JSON.stringify(portalLookupPlan.rows[0]['QUERY PLAN'][0].Plan), /customer_links_token_hash_key/);
+    const [customerMessage, editedProject] = await Promise.all([
+      postCustomerMessage(pool, portalToken, 'Can you confirm the installation date?', { schema }),
+      repository.updateProject(installerId, projectId, 1, { title: 'Contention test updated' })
+    ]);
+    assert.equal(customerMessage.sender, 'customer');
     assert.equal(editedProject.version, 2);
+    assert.equal(await repository.getProject(otherInstallerId, projectId), null);
+    assert.equal(await repository.updateProject(otherInstallerId, projectId, 2, { title: 'Foreign edit' }), null);
+    const savedAppliances = await repository.replaceProjectAppliances(installerId, projectId, 2, [
+      { name: 'Freezer', category: 'Appliance', qty: 1, watts: 240, hoursPerDay: 8, hoursInWindow: 4, isMotor: true, surgeMult: 3 },
+      { name: 'LED lamp', category: 'Lighting', qty: 2, watts: 10, hoursPerDay: 6, hoursInWindow: 3 }
+    ]);
+    assert.equal(savedAppliances.projectVersion, 3);
+    assert.deepEqual(savedAppliances.appliances.map((row) => Number(row.position)), [0, 1]);
+    assert.deepEqual((await repository.listProjectAppliances(installerId, projectId)).map((row) => row.name), ['Freezer', 'LED lamp']);
+    assert.equal(await repository.replaceProjectAppliances(otherInstallerId, projectId, 3, []), null);
     const quote = await pool.query(
       `INSERT INTO "${schema}".quotes (project_id, installer_id, number) VALUES ($1, $2, $3) RETURNING id`,
       [projectId, installerId, `Q-${randomUUID()}`]
@@ -90,7 +123,7 @@ test('relational repository accepts 50 concurrent tenant-scoped writes without l
     assert.equal((await acceptLatestQuote(pool, portalToken, { schema })).alreadyAccepted, true);
     const projectAfterCustomerAction = await repository.getProject(installerId, projectId);
     assert.equal(projectAfterCustomerAction.status, 'accepted');
-    assert.equal(projectAfterCustomerAction.version, 2);
+    assert.equal(projectAfterCustomerAction.version, 3);
     const invoiceInput = {
       quoteVersionId: quoteVersion.rows[0].id,
       stages: [
@@ -99,6 +132,7 @@ test('relational repository accepts 50 concurrent tenant-scoped writes without l
       ],
       idempotencyKey: randomUUID()
     };
+    await assert.rejects(createInvoice(pool, otherInstallerId, { ...invoiceInput, idempotencyKey: randomUUID() }, { schema }), (error) => error.code === 'not_found');
     const [issuedInvoice, repeatedInvoice] = await Promise.all([
       createInvoice(pool, installerId, invoiceInput, { schema }),
       createInvoice(pool, installerId, invoiceInput, { schema })
@@ -107,6 +141,12 @@ test('relational repository accepts 50 concurrent tenant-scoped writes without l
     assert.equal(issuedInvoice.invoice.status, 'issued');
     assert.equal(issuedInvoice.stages.reduce((sum, row) => sum + Number(row.amount_kobo), 0), 100);
     const stage = { rows: [issuedInvoice.stages[0]] };
+    await assert.rejects(recordPayment(pool, otherInstallerId, {
+      stageId: stage.rows[0].id,
+      amountKobo: 1,
+      method: 'cash',
+      idempotencyKey: randomUUID()
+    }, { schema }), (error) => error.code === 'not_found');
     const notice = await createTransferNotice(pool, portalToken, {
       stageId: stage.rows[0].id,
       amountKobo: 60,
@@ -178,9 +218,18 @@ test('relational repository accepts 50 concurrent tenant-scoped writes without l
     assert.deepEqual(repeatedReversal, firstReversal);
     assert.equal(firstReversal.payment.kind, 'reversal');
     assert.equal(firstReversal.balanceKobo, 90);
+      const directReversalAttempts = await Promise.allSettled([1, 2].map(() =>
+        pool.query(
+          `INSERT INTO "${schema}".payments (stage_id, kind, amount_kobo, reverses_id, method, confirmed_by)
+           VALUES ($1, 'reversal', 6, $2, 'manual_transfer', $3) RETURNING id`,
+          [stage.rows[0].id, payment.id, installerId]
+        )
+      ));
+      assert.equal(directReversalAttempts.filter((result) => result.status === 'fulfilled').length, 1, 'only one concurrent direct reversal may consume the remaining balance');
+      assert.equal(directReversalAttempts.filter((result) => result.status === 'rejected').length, 1);
     await assert.rejects(reversePayment(pool, installerId, {
       ...reversalInput,
-      amountKobo: 11,
+        amountKobo: 5,
       idempotencyKey: randomUUID()
     }, { schema }), (error) => error.code === 'amount_exceeds_remaining');
     await assert.rejects(reversePayment(pool, otherInstallerId, {
@@ -194,12 +243,56 @@ test('relational repository accepts 50 concurrent tenant-scoped writes without l
       await assertDatabaseInvariants({ client, schema, queries });
       await assert.rejects(pool.query(`UPDATE "${schema}".payments SET amount_kobo = 1 WHERE id = $1`, [payment.id]), /append-only/);
       await assert.rejects(pool.query(`DELETE FROM "${schema}".payments WHERE id = $1`, [payment.id]), /append-only/);
-      await pool.query(
-        `INSERT INTO "${schema}".payments (stage_id, kind, amount_kobo, reverses_id, method, confirmed_by)
-         VALUES ($1, 'reversal', 61, $2, 'manual_transfer', $3)`,
-        [stage.rows[0].id, payment.id, installerId]
+      await assert.rejects(pool.query(`TRUNCATE "${schema}".payments`), /TRUNCATE on payments is not allowed/);
+      await assert.rejects(
+        pool.query(
+          `INSERT INTO "${schema}".payments (stage_id, kind, amount_kobo, reverses_id, method, confirmed_by)
+           VALUES ($1, 'reversal', 61, $2, 'manual_transfer', $3)`,
+          [stage.rows[0].id, payment.id, installerId]
+        ),
+        /reversal exceeds the remaining receipt amount/
       );
-      await assert.rejects(assertDatabaseInvariants({ client, schema, queries }), /Invariant reversal_does_not_exceed_receipt returned 1 row/);
+      await assert.rejects(
+        pool.query(
+          `INSERT INTO "${schema}".payments (stage_id, kind, amount_kobo, reverses_id, method, confirmed_by)
+           VALUES ($1, 'reversal', 1, $2, 'manual_transfer', $3)`,
+          [stage.rows[0].id, firstReversal.payment.id, installerId]
+        ),
+        /reversal must refer to an existing receipt/
+      );
+      await assert.rejects(
+        pool.query(
+          `INSERT INTO "${schema}".payments (stage_id, kind, amount_kobo, reverses_id, method, confirmed_by)
+           VALUES ($1, 'reversal', 1, $2, 'manual_transfer', $3)`,
+          [issuedInvoice.stages[1].id, payment.id, installerId]
+        ),
+        /reversal must use the original receipt stage/
+      );
+      await assert.rejects(
+        pool.query(
+          `INSERT INTO "${schema}".payments (stage_id, kind, amount_kobo, reverses_id, method, confirmed_by)
+           VALUES ($1, 'reversal', 1, $2, 'cash', $3)`,
+          [stage.rows[0].id, payment.id, installerId]
+        ),
+        /reversal must use the original receipt method/
+      );
+      await assert.rejects(
+        pool.query(
+          `INSERT INTO "${schema}".payments (stage_id, kind, amount_kobo, method, confirmed_by, provider_fee_kobo)
+           VALUES ($1, 'receipt', 1, 'cash', $2, -1)`,
+          [stage.rows[0].id, installerId]
+        ),
+        /payments_provider_fee_nonnegative/
+      );
+      await assert.rejects(
+        pool.query(
+          `INSERT INTO "${schema}".payments (stage_id, kind, amount_kobo, method, confirmed_by, provider_event_id)
+           VALUES ($1, 'receipt', 1, 'cash', $2, $3)`,
+          [stage.rows[0].id, installerId, `event-${randomUUID()}`]
+        ),
+        /payments_provider_event_has_provider/
+      );
+      await assertDatabaseInvariants({ client, schema, queries });
     } finally {
       client.release();
     }

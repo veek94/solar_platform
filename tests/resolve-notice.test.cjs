@@ -56,5 +56,6 @@ test('rejecting a transfer notice never writes a payment', async () => {
 test('invalid transfer notice decisions fail before opening a database connection', async () => {
   const pool = { connect: async () => { throw new Error('unexpected database connection'); } };
   await assert.rejects(resolveTransferNotice(pool, installerId, { noticeId, decision: 'paid', idempotencyKey }), (error) => error.status === 422);
+  await assert.rejects(resolveTransferNotice(pool, installerId, { noticeId, decision: 'accepted', idempotencyKey, paymentId: 'client-controlled' }), (error) => error.status === 422 && error.code === 'unsupported_fields');
   await assert.rejects(resolveTransferNotice(pool, installerId, { noticeId, decision: 'accepted', idempotencyKey: 'bad' }), (error) => error.status === 400);
 });

@@ -1,0 +1,92 @@
+'use strict';
+
+const assert = require('node:assert/strict');
+const { createHmac } = require('node:crypto');
+const test = require('node:test');
+const {
+  webhookChallenge,
+  validWebhookSignature,
+  normalizeWhatsAppPhone,
+  findVerifiedInstallerByWhatsAppPhone,
+  parseIncomingTextMessages,
+  textMessagePayload,
+  sendTextMessage
+} = require('../server/whatsapp-cloud');
+
+test('WhatsApp webhook challenge only echoes a safe challenge for the configured token', () => {
+  assert.equal(webhookChallenge({ mode: 'subscribe', verifyToken: 'secret', challenge: 'abc123', expectedToken: 'secret' }), 'abc123');
+  assert.equal(webhookChallenge({ mode: 'subscribe', verifyToken: 'wrong', challenge: 'abc123', expectedToken: 'secret' }), null);
+  assert.equal(webhookChallenge({ mode: 'unsubscribe', verifyToken: 'secret', challenge: 'abc123', expectedToken: 'secret' }), null);
+  assert.equal(webhookChallenge({ mode: 'subscribe', verifyToken: 'secret', challenge: 'bad\nvalue', expectedToken: 'secret' }), null);
+  assert.equal(webhookChallenge({ mode: 'subscribe', verifyToken: 'secret', challenge: 'x'.repeat(257), expectedToken: 'secret' }), null);
+});
+
+test('WhatsApp webhook signature authenticates the exact raw request bytes', () => {
+  const raw = Buffer.from('{"object":"whatsapp_business_account"}');
+  const signature = `sha256=${createHmac('sha256', 'app-secret').update(raw).digest('hex')}`;
+  assert.equal(validWebhookSignature(raw, signature, 'app-secret'), true);
+  assert.equal(validWebhookSignature(Buffer.from(`${raw.toString()} `), signature, 'app-secret'), false);
+  assert.equal(validWebhookSignature(raw, 'sha256=not-a-signature', 'app-secret'), false);
+  assert.equal(validWebhookSignature(raw, signature, ''), false);
+});
+
+test('WhatsApp phone normalization accepts international formats and rejects ambiguous input', () => {
+  assert.equal(normalizeWhatsAppPhone('+234 803-123-4567'), '+2348031234567');
+  assert.equal(normalizeWhatsAppPhone('234 (803) 123 4567'), '+2348031234567');
+  assert.equal(normalizeWhatsAppPhone('08031234567'), '');
+  assert.equal(normalizeWhatsAppPhone('call me 2348031234567'), '');
+});
+
+test('WhatsApp sender resolves only to one installer whose same number is verified', () => {
+  const account = {
+    id: 'installer-a', businessProfile: { phone: '+2348031234567' },
+    contactVerification: { phone: { number: '+2348031234567', verifiedAt: '2026-12-01T00:00:00.000Z' } }
+  };
+  assert.equal(findVerifiedInstallerByWhatsAppPhone([account], '+2348031234567'), account);
+  assert.equal(findVerifiedInstallerByWhatsAppPhone([{ ...account, contactVerification: {} }], '+2348031234567'), null);
+  assert.equal(findVerifiedInstallerByWhatsAppPhone([account, { ...account, id: 'installer-b' }], '+2348031234567'), null);
+});
+
+test('incoming WhatsApp parser extracts text only and accepts Meta wamid identifiers', () => {
+  const payload = {
+    object: 'whatsapp_business_account',
+    entry: [{ changes: [{ field: 'messages', value: {
+      metadata: { phone_number_id: '1234567890' },
+      messages: [
+        { id: 'wamid.HBgMNTY3ODkw', from: '2348031234567', timestamp: '1797278400', type: 'text', text: { body: 'Two freezers and one TV' } },
+        { id: 'wamid.status', from: '2348031234567', timestamp: '1797278400', type: 'image', image: { id: 'media' } },
+        { id: 'bad', from: '08031234567', timestamp: '1797278400', type: 'text', text: { body: 'local number' } },
+        { id: 'wamid.empty', from: '2348031234567', timestamp: '1797278400', type: 'text', text: { body: '   ' } }
+      ]
+    } }] }]
+  };
+  assert.deepEqual(parseIncomingTextMessages(payload), [{
+    messageId: 'wamid.HBgMNTY3ODkw', from: '+2348031234567', phoneNumberId: '1234567890',
+    text: 'Two freezers and one TV', timestamp: 1797278400
+  }]);
+  assert.deepEqual(parseIncomingTextMessages({ object: 'page', entry: [] }), []);
+});
+
+test('WhatsApp outbound message builds the Cloud API payload without exposing credentials', async () => {
+  let request;
+  const result = await sendTextMessage({
+    phoneNumberId: '1234567890', accessToken: 'private-token', graphApiVersion: 'v99.0',
+    to: '+234 803 123 4567', text: 'Received', fetchImpl: async (url, options) => {
+      request = { url, options };
+      return { ok: true, json: async () => ({ messages: [{ id: 'wamid.accepted-1' }] }) };
+    }
+  });
+  assert.equal(result.messageId, 'wamid.accepted-1');
+  assert.equal(request.url, 'https://graph.facebook.com/v99.0/1234567890/messages');
+  assert.equal(request.options.method, 'POST');
+  assert.equal(request.options.headers.Authorization, 'Bearer private-token');
+  assert.deepEqual(JSON.parse(request.options.body), {
+    messaging_product: 'whatsapp', recipient_type: 'individual', to: '2348031234567',
+    type: 'text', text: { body: 'Received' }
+  });
+  assert.throws(() => textMessagePayload('08031234567', 'Hello'), /recipient number is invalid/);
+  await assert.rejects(sendTextMessage({
+    phoneNumberId: '1234567890', accessToken: 'private-token', graphApiVersion: 'v99.0',
+    to: '+2348031234567', text: 'Received', fetchImpl: async () => ({ ok: false, status: 401 })
+  }), error => !error.message.includes('private-token') && /rejected the message/.test(error.message));
+});

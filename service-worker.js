@@ -1,5 +1,7 @@
-const CACHE_NAME = 'sunwise-shell-v117';
-const APP_FILES = ['./', './index.html', './landing.html', './landing.js', './styles.css?v=110', './startup.js', './dashboard-greeting.js', './shared/sizing.js?v=1', './sizing-core.js?v=3', './catalog-specs.js?v=1', './quote-review.js?v=1', './app.js?v=109', './account-settings.js?v=8', './catalog-restore.js', './workspace-features.js?v=7', './survey-engineering.js?v=1', './peak-sun-hours.json', './manifest.webmanifest', './sunwise-icon.svg', './robots.txt'];
+importScripts('./survey-outbox-core.js?v=1');
+
+const CACHE_NAME = 'sunwise-shell-v125';
+const APP_FILES = ['./', './index.html', './landing.html', './landing.js', './styles.css?v=115', './startup.js', './dashboard-greeting.js', './shared/sizing.js?v=2', './shared/utils.js?v=1', './shared/today-queue.js?v=1', './sizing-core.js?v=4', './catalog-specs.js?v=2', './shared/catalog-validation.js?v=1', './quote-review.js?v=3', './app.js?v=114', './workspace-today.js?v=3', './account-settings.js?v=8', './catalog-restore.js', './workspace-features.js?v=8', './survey-engineering.js?v=2', './survey-outbox-core.js?v=1', './survey-outbox.js?v=1', './peak-sun-hours.json', './manifest.webmanifest', './sunwise-icon.svg', './robots.txt'];
 
 self.addEventListener('install', event => {
   event.waitUntil(caches.open(CACHE_NAME).then(cache => cache.addAll(APP_FILES)));
@@ -9,6 +11,18 @@ self.addEventListener('install', event => {
 self.addEventListener('activate', event => {
   event.waitUntil(caches.keys().then(keys => Promise.all(keys.filter(key => key !== CACHE_NAME).map(key => caches.delete(key)))));
   self.clients.claim();
+});
+
+self.addEventListener('sync', event => {
+  if (event.tag !== 'sunwise-survey-outbox') return;
+  event.waitUntil((async () => {
+    const response = await fetch('/api/me', { cache: 'no-store', credentials: 'include' });
+    if (!response.ok) throw new Error('Sign in before syncing offline surveys.');
+    const data = await response.json();
+    const installerId = data.installer?.id;
+    if (!installerId) throw new Error('The signed-in installer account is unavailable.');
+    await self.SunwiseSurveyOutboxCore.flush(installerId);
+  })());
 });
 
 self.addEventListener('fetch', event => {

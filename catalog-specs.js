@@ -7,11 +7,12 @@
 
   const schemas = Object.freeze({
     'Solar panel': [
-      ['vocV', 'Open-circuit voltage (Voc)', 'V'],
-      ['vmpV', 'Maximum-power voltage (Vmp)', 'V'],
-      ['iscA', 'Short-circuit current (Isc)', 'A'],
-      ['tcVocPctPerC', 'Voc temperature coefficient (example: -0.0025)', 'fraction/°C'],
-      ['tcVmpPctPerC', 'Vmp temperature coefficient (example: -0.0025)', 'fraction/°C']
+      ['wp', 'Rated power (Wp)', 'W'],
+      ['voc', 'Open-circuit voltage (Voc)', 'V'],
+      ['vmp', 'Maximum-power voltage (Vmp)', 'V'],
+      ['isc', 'Short-circuit current (Isc)', 'A'],
+      ['tcVoc', 'Voc temperature coefficient (example: -0.0025)', 'fraction/°C'],
+      ['tcVmp', 'Vmp temperature coefficient (example: -0.0025)', 'fraction/°C']
     ],
     Inverter: [
       ['ratedVa', 'Rated apparent power', 'VA'],
@@ -21,7 +22,7 @@
       ['mpptMin', 'MPPT minimum voltage', 'V'],
       ['mpptMax', 'MPPT maximum voltage', 'V'],
       ['nMppt', 'Number of MPPT inputs', ''],
-      ['maxIscPerMpptA', 'Maximum Isc per MPPT', 'A'],
+      ['maxIscPerMppt', 'Maximum Isc per MPPT', 'A'],
       ['maxPvInputW', 'Maximum PV input power', 'W']
     ],
     Battery: [
@@ -31,8 +32,8 @@
       ['maxDischargeA', 'Maximum continuous discharge current', 'A']
     ],
     Cable: [
-      ['csaMm2', 'Conductor cross-section', 'mm²'],
-      ['ampacityA', 'Allowable current (from approved design table)', 'A']
+      ['csa', 'Conductor cross-section', 'mm²'],
+      ['ampacity', 'Allowable current (from approved design table)', 'A']
     ],
     Breaker: [
       ['ratedA', 'Rated current', 'A'],
@@ -42,13 +43,19 @@
     ]
   });
   const chemistry = new Set(['lifepo4', 'agm', 'gel', 'tubular']);
+  const aliases = Object.freeze({
+    'Solar panel': { voc: 'vocV', vmp: 'vmpV', isc: 'iscA', tcVoc: 'tcVocPctPerC', tcVmp: 'tcVmpPctPerC' },
+    Inverter: { maxIscPerMppt: 'maxIscPerMpptA' },
+    Cable: { csa: 'csaMm2', ampacity: 'ampacityA' }
+  });
 
   function fieldsFor(category) { return (schemas[category] || []).map(([key, label, unit]) => ({ key, label, unit })); }
 
   function normalize(category, input = {}) {
     const fields = fieldsFor(category), specs = {}, missing = [], invalid = [];
+    const compat = aliases[category] || {};
     for (const { key } of fields) {
-      const raw = input[key];
+      const raw = input[key] ?? input[compat[key]];
       if (raw == null || String(raw).trim() === '') { missing.push(key); continue; }
       if (key === 'chemistry') {
         const value = String(raw).trim().toLowerCase();
@@ -57,14 +64,14 @@
       }
       const value = Number(raw);
       if (!Number.isFinite(value)) { invalid.push(key); continue; }
-      if (key === 'tcVocPctPerC' || key === 'tcVmpPctPerC') {
+      if (key === 'tcVoc' || key === 'tcVmp') {
         if (value >= 0 || value < -0.1) { invalid.push(key); continue; }
       } else if (value <= 0) { invalid.push(key); continue; }
       if (key === 'nMppt' && !Number.isInteger(value)) { invalid.push(key); continue; }
       if (key === 'poles' && !Number.isInteger(value)) { invalid.push(key); continue; }
       specs[key] = value;
     }
-    if (category === 'Solar panel' && specs.vocV != null && specs.vmpV != null && specs.vmpV >= specs.vocV) invalid.push('vmpV');
+    if (category === 'Solar panel' && specs.voc != null && specs.vmp != null && specs.vmp >= specs.voc) invalid.push('vmp');
     if (category === 'Inverter') {
       if (specs.surgeVa != null && specs.ratedVa != null && specs.surgeVa < specs.ratedVa) invalid.push('surgeVa');
       if (specs.mpptMax != null && specs.mpptMin != null && specs.mpptMax <= specs.mpptMin) invalid.push('mpptMax');
@@ -73,5 +80,5 @@
     return { specs, missing, invalid: [...new Set(invalid)], ready: fields.length > 0 && missing.length === 0 && invalid.length === 0 };
   }
 
-  return { fieldsFor, normalize };
+  return { categories: () => Object.keys(schemas), fieldsFor, normalize };
 });

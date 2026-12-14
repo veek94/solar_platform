@@ -1,0 +1,120 @@
+'use strict';
+
+const assert = require('node:assert/strict');
+const { createHash, randomBytes } = require('node:crypto');
+const { spawn } = require('node:child_process');
+const fs = require('node:fs');
+const http = require('node:http');
+const net = require('node:net');
+const os = require('node:os');
+const path = require('node:path');
+const test = require('node:test');
+const { encodeStore } = require('../store-crypto');
+
+const serverPath = path.join(__dirname, '..', 'server.js');
+
+async function freePort() {
+  const server = net.createServer();
+  await new Promise((resolve, reject) => server.listen(0, '127.0.0.1', error => error ? reject(error) : resolve()));
+  const port = server.address().port;
+  await new Promise((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
+  return port;
+}
+
+async function waitForServer(url, child) {
+  const deadline = Date.now() + 10_000;
+  while (Date.now() < deadline) {
+    if (child.exitCode !== null) throw new Error(`Server exited during startup: ${child.__output}`);
+    try { if ((await fetch(`${url}/healthz`)).ok) return; } catch {}
+    await new Promise(resolve => setTimeout(resolve, 100));
+  }
+  throw new Error(`Server did not start: ${child.__output}`);
+}
+
+test('datasheet lookup is authenticated, consent-gated, cited, and read-only', async () => {
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sunwise-datasheet-api-'));
+  const encryptionKey = randomBytes(32);
+  const sessionToken = randomBytes(32).toString('base64url');
+  const installerId = '4ed9f92b-974c-4d44-9b28-5b6f804c6393';
+  let providerRequest;
+  const responseModel = {
+    modelMatch: true, matchedModel: 'Hybrid X 5K', evidence: 'The manufacturer source lists Hybrid X 5K and 48 V.', confidence: 0.83,
+    specs: { ratedVa: 5000, surgeVa: 10000, systemV: 48, vdcMax: 500, mpptMin: 120, mpptMax: 450, nMppt: 2, maxIscPerMppt: 30, maxPvInputW: 6000 }
+  };
+  const provider = http.createServer((req, res) => {
+    const chunks = [];
+    req.on('data', chunk => chunks.push(chunk));
+    req.on('end', () => {
+      providerRequest = JSON.parse(Buffer.concat(chunks).toString());
+      const text = JSON.stringify(responseModel);
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({
+        status: 'completed', output_text: text,
+        output: [
+          { type: 'web_search_call', action: { sources: [{ url: 'https://manufacturer.example/hybrid-x-5k.pdf', title: 'Hybrid X 5K datasheet' }] } },
+          { type: 'message', content: [{ type: 'output_text', text, annotations: [{ type: 'url_citation', url: 'https://manufacturer.example/hybrid-x-5k.pdf', title: 'Hybrid X 5K datasheet' }] }] }
+        ]
+      }));
+    });
+  });
+  await new Promise(resolve => provider.listen(0, '127.0.0.1', resolve));
+  const mockEndpoint = `http://127.0.0.1:${provider.address().port}/v1/responses`;
+  const port = await freePort();
+  const url = `http://127.0.0.1:${port}`;
+  fs.writeFileSync(path.join(dataDir, 'store.json'), encodeStore({
+    installers: [{ id: installerId, name: 'Test Installer', email: 'installer@example.test', workspace: { projects: [], catalog: [], invoices: [] } }],
+    sessions: [{ hash: createHash('sha256').update(sessionToken).digest('hex'), installerId, expires: Date.now() + 60_000 }]
+  }, encryptionKey), { mode: 0o600 });
+  const child = spawn(process.execPath, [serverPath], {
+    cwd: path.join(__dirname, '..'),
+    env: {
+      ...process.env, NODE_ENV: 'test', HOST: '127.0.0.1', PORT: String(port),
+      STORAGE_BACKEND: 'file', DATA_DIR: dataDir, DATABASE_URL: '', TEST_POSTGRES_URL: '',
+      DATA_ENCRYPTION_KEY: encryptionKey.toString('base64'), PUBLIC_ORIGIN: '',
+      OPENAI_API_KEY: 'test-provider-key', OPENAI_MODEL: 'gpt-6-luna', OPENAI_SEARCH_MODEL: 'test-search-model', OPENAI_TEST_ENDPOINT: mockEndpoint
+    },
+    stdio: ['ignore', 'pipe', 'pipe']
+  });
+  child.__output = '';
+  child.stdout.setEncoding('utf8').on('data', chunk => { child.__output += chunk; });
+  child.stderr.setEncoding('utf8').on('data', chunk => { child.__output += chunk; });
+  const headers = { Cookie: `sunwise_session=${sessionToken}`, Origin: url, 'Content-Type': 'application/json' };
+  const item = { category: 'Inverter', brand: 'Sunwise Test', model: 'Hybrid X 5K', capacity: 5, unit: 'kVA' };
+
+  try {
+    await waitForServer(url, child);
+    let response = await fetch(`${url}/api/catalog/datasheet-lookup`, { method: 'POST', headers, body: JSON.stringify({ ...item, consent: false }) });
+    assert.equal(response.status, 400);
+    response = await fetch(`${url}/api/catalog/datasheet-lookup`, { method: 'POST', headers, body: JSON.stringify({ ...item, category: 'Mounting hardware', consent: true }) });
+    assert.equal(response.status, 400);
+    assert.equal(providerRequest, undefined, 'invalid and unconsented requests must not reach the AI provider');
+
+    response = await fetch(`${url}/api/catalog/datasheet-lookup`, { method: 'POST', headers, body: JSON.stringify({ ...item, consent: true, price: 999999, cost: 123456 }) });
+    assert.equal(response.status, 200);
+    const result = await response.json();
+    assert.equal(result.proposal.modelMatch, true);
+    assert.equal(result.proposal.specs.ratedVa, 5000);
+    assert.deepEqual(result.proposal.citations, [{ url: 'https://manufacturer.example/hybrid-x-5k.pdf', title: 'Hybrid X 5K datasheet' }]);
+    assert.equal(providerRequest.model, 'test-search-model');
+    assert.deepEqual(providerRequest.tools, [{ type: 'web_search', search_context_size: 'medium' }]);
+    assert.equal(providerRequest.tool_choice, 'required');
+    assert.equal(providerRequest.store, false);
+    const submittedPrompt = JSON.stringify(providerRequest.input);
+    assert.match(submittedPrompt, /Hybrid X 5K/);
+    assert.doesNotMatch(submittedPrompt, /999999|123456/);
+    assert.doesNotMatch(submittedPrompt, /price|cost/i);
+
+    response = await fetch(`${url}/api/catalog/datasheet-lookup`, { method: 'POST', headers, body: JSON.stringify({ ...item, consent: true }) });
+    assert.equal(response.status, 200);
+    const storeResponse = await fetch(`${url}/api/workspace`, { headers: { Cookie: headers.Cookie, Origin: url } });
+    if (storeResponse.ok) {
+      const workspace = await storeResponse.json();
+      assert.deepEqual(workspace.workspace?.catalog || [], [], 'lookup must not write inventory records');
+    }
+  } finally {
+    child.kill('SIGTERM');
+    await new Promise(resolve => child.once('exit', resolve));
+    await new Promise(resolve => provider.close(resolve));
+    fs.rmSync(dataDir, { recursive: true, force: true });
+  }
+});

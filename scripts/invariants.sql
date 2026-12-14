@@ -12,9 +12,12 @@ group by i.id
 having bool_or(b.balance_kobo > 0);
 
 -- name: reversal_does_not_exceed_receipt
-select r.id
-from payments r join payments o on o.id = r.reverses_id
-where r.kind = 'reversal' and r.amount_kobo > o.amount_kobo;
+select receipt.id
+from payments receipt
+left join payments reversal on reversal.reverses_id = receipt.id and reversal.kind = 'reversal'
+where receipt.kind = 'receipt'
+group by receipt.id, receipt.amount_kobo
+having coalesce(sum(reversal.amount_kobo), 0) > receipt.amount_kobo;
 
 -- name: accepted_quote_has_accepted_project
 select qv.id

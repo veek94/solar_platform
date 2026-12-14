@@ -4,10 +4,106 @@ const {
   createHash,
   createHmac,
   randomBytes,
+  scrypt,
   timingSafeEqual
 } = require('node:crypto');
+const { promisify } = require('node:util');
+const scryptAsync = promisify(scrypt);
 
 const FIELD_ENVELOPE_HEADER_BYTES = 29;
+const PASSWORD_KDF_CURRENT = Object.freeze({ algorithm: 'scrypt', cost: 131072, blockSize: 8, parallelization: 1, keyLength: 64 });
+const PASSWORD_KDF_PREVIOUS = Object.freeze({ algorithm: 'scrypt', cost: 32768, blockSize: 8, parallelization: 1, keyLength: 64 });
+const PASSWORD_KDF_LEGACY = Object.freeze({ algorithm: 'scrypt', cost: 16384, blockSize: 8, parallelization: 1, keyLength: 64 });
+const MAX_CONCURRENT_PASSWORD_HASHES = 2;
+let activePasswordHashes = 0;
+const passwordHashWaiters = [];
+
+async function acquirePasswordHashSlot() {
+  if (activePasswordHashes < MAX_CONCURRENT_PASSWORD_HASHES) {
+    activePasswordHashes++;
+    return;
+  }
+  await new Promise(resolve => passwordHashWaiters.push(resolve));
+}
+
+function releasePasswordHashSlot() {
+  const next = passwordHashWaiters.shift();
+  if (next) next();
+  else activePasswordHashes--;
+}
+
+function samePasswordKdf(actual, expected) {
+  return actual?.algorithm === expected.algorithm
+    && actual.cost === expected.cost
+    && actual.blockSize === expected.blockSize
+    && actual.parallelization === expected.parallelization
+    && actual.keyLength === expected.keyLength;
+}
+
+function storedPasswordKdf(installer) {
+  if (!installer?.passwordKdf) return PASSWORD_KDF_LEGACY;
+  for (const candidate of [PASSWORD_KDF_CURRENT, PASSWORD_KDF_PREVIOUS, PASSWORD_KDF_LEGACY]) {
+    if (samePasswordKdf(installer.passwordKdf, candidate)) return candidate;
+  }
+  return null;
+}
+
+function serializePasswordCredential(installer) {
+  const kdf = storedPasswordKdf(installer);
+  if (!kdf || !/^[a-f0-9]{32}$/i.test(installer?.salt || '') || !/^[a-f0-9]{128}$/i.test(installer?.passwordHash || '')) {
+    throw new Error('Password credential cannot be represented safely.');
+  }
+  return `scrypt$${kdf.cost}$${kdf.blockSize}$${kdf.parallelization}$${installer.salt}$${installer.passwordHash}`;
+}
+
+function parseSerializedPasswordCredential(serialized) {
+  const match = /^scrypt\$(\d+)\$(\d+)\$(\d+)\$([a-f0-9]{32})\$([a-f0-9]{128})$/i.exec(String(serialized || ''));
+  if (!match) throw new Error('Stored password credential is invalid.');
+  const credential = {
+    salt: match[4],
+    passwordHash: match[5],
+    passwordKdf: { algorithm: 'scrypt', cost: Number(match[1]), blockSize: Number(match[2]), parallelization: Number(match[3]), keyLength: 64 }
+  };
+  if (!storedPasswordKdf(credential)) throw new Error('Stored password credential uses an unsupported KDF.');
+  return credential;
+}
+
+async function derivePasswordHash(password, salt, kdf = PASSWORD_KDF_CURRENT) {
+  await acquirePasswordHashSlot();
+  try {
+    return (await scryptAsync(password, salt, kdf.keyLength, {
+      N: kdf.cost,
+      r: kdf.blockSize,
+      p: kdf.parallelization,
+      maxmem: 256 * 1024 * 1024
+    })).toString('hex');
+  } finally {
+    releasePasswordHashSlot();
+  }
+}
+
+async function createPasswordCredential(password) {
+  const salt = randomBytes(16).toString('hex');
+  return {
+    salt,
+    passwordHash: await derivePasswordHash(password, salt),
+    passwordKdf: { ...PASSWORD_KDF_CURRENT }
+  };
+}
+
+async function verifyPasswordCredential(password, installer) {
+  const kdf = storedPasswordKdf(installer);
+  if (!kdf || !/^[a-f0-9]{32}$/i.test(installer?.salt || '') || !/^[a-f0-9]{128}$/i.test(installer?.passwordHash || '')) {
+    await derivePasswordHash(password, 'sunwise-invalid-account-salt');
+    return false;
+  }
+  const candidate = Buffer.from(await derivePasswordHash(password, installer.salt, kdf), 'hex');
+  return timingSafeEqual(candidate, Buffer.from(installer.passwordHash, 'hex'));
+}
+
+async function verifySerializedPasswordCredential(password, serialized) {
+  return verifyPasswordCredential(password, parseSerializedPasswordCredential(serialized));
+}
 
 function decodeKey(value, label) {
   const key = Buffer.from(value, 'base64');
@@ -83,11 +179,18 @@ function verifyHmacSha512(rawBody, signatureHex, secret) {
 
 module.exports = {
   FIELD_ENVELOPE_HEADER_BYTES,
+  PASSWORD_KDF_CURRENT,
+  createPasswordCredential,
   loadFieldKeys,
   encryptField,
   decryptField,
   needsReencrypt,
   newToken,
   hashToken,
-  verifyHmacSha512
+  verifyHmacSha512,
+  storedPasswordKdf,
+  verifyPasswordCredential,
+  serializePasswordCredential,
+  parseSerializedPasswordCredential,
+  verifySerializedPasswordCredential
 };

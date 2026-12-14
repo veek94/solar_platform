@@ -18,8 +18,11 @@ function koboNumber(value, label) {
   return number;
 }
 
-async function recordPayment(pool, installerId, input, { schema = 'public' } = {}) {
+async function recordPayment(pool, installerId, input = {}, { schema = 'public' } = {}) {
   const db = validSchema(schema);
+  if (!input || typeof input !== 'object' || Array.isArray(input)) throw commandError(422, 'invalid_body', 'Payment details are required.');
+  const unsupported = Object.keys(input).find((key) => !['stageId', 'amountKobo', 'method', 'idempotencyKey', 'reference'].includes(key));
+  if (unsupported) throw commandError(422, 'unsupported_fields', `Unsupported payment field: ${unsupported}.`);
   const { stageId, amountKobo, method, idempotencyKey } = input || {};
   const reference = input?.reference == null ? null : String(input.reference).trim();
   if (!Number.isSafeInteger(amountKobo) || amountKobo <= 0) {
@@ -123,8 +126,11 @@ async function recordPaymentWithinTransaction(client, installerId, { stageId, am
   return { payment, balanceKobo, overpaid };
 }
 
-async function reversePayment(pool, installerId, input, { schema = 'public' } = {}) {
+async function reversePayment(pool, installerId, input = {}, { schema = 'public' } = {}) {
   const db = validSchema(schema);
+  if (!input || typeof input !== 'object' || Array.isArray(input)) throw commandError(422, 'invalid_body', 'Payment reversal details are required.');
+  const unsupported = Object.keys(input).find((key) => !['paymentId', 'amountKobo', 'idempotencyKey', 'note'].includes(key));
+  if (unsupported) throw commandError(422, 'unsupported_fields', `Unsupported payment reversal field: ${unsupported}.`);
   const { paymentId, amountKobo, idempotencyKey } = input || {};
   const note = input?.note == null ? null : String(input.note).trim();
   if (!paymentId) throw commandError(422, 'invalid_payment', 'The receipt to reverse is required.');
