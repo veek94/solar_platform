@@ -1,4 +1,5 @@
 const { randomBytes, randomUUID } = require('node:crypto');
+const { snapshotCommandResponse } = require('./response-snapshot');
 
 function database(schema) {
   if (typeof schema !== 'string' || !/^[A-Za-z_][A-Za-z0-9_]{0,62}$/.test(schema)) throw new Error('DATABASE_SCHEMA must be a valid PostgreSQL schema name.');
@@ -99,7 +100,7 @@ async function createInvoice(pool, installerId, input = {}, { schema = 'public' 
       );
       createdStages.push(inserted.rows[0]);
     }
-    const response = { invoice, stages: createdStages };
+    const response = snapshotCommandResponse({ invoice, stages: createdStages });
     await client.query(
       `INSERT INTO ${db}."audit_log" (installer_id, actor, action, entity, entity_id, args)
        VALUES ($1, $2, 'invoice.create', 'invoice', $3, $4::jsonb)`,

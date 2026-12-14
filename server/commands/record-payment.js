@@ -1,3 +1,5 @@
+const { snapshotCommandResponse } = require('./response-snapshot');
+
 function validSchema(schema) {
   if (typeof schema !== 'string' || !/^[A-Za-z_][A-Za-z0-9_]{0,62}$/.test(schema)) {
     throw new Error('DATABASE_SCHEMA must be a valid PostgreSQL schema name.');
@@ -61,7 +63,7 @@ async function recordPayment(pool, installerId, input = {}, { schema = 'public' 
       return entry.response;
     }
 
-    const response = await recordPaymentWithinTransaction(client, installerId, { stageId, amountKobo, method, reference }, db);
+    const response = snapshotCommandResponse(await recordPaymentWithinTransaction(client, installerId, { stageId, amountKobo, method, reference }, db));
     await client.query(
       `UPDATE ${db}."command_log" SET response = $2::jsonb WHERE idempotency_key = $1 AND installer_id = $3 AND command = 'payment.record'`,
       [idempotencyKey, JSON.stringify(response), installerId]
@@ -205,7 +207,7 @@ async function reversePayment(pool, installerId, input = {}, { schema = 'public'
       `UPDATE ${db}."invoices" SET status = $2 WHERE id = $1 AND installer_id = $3 AND status <> 'void'`,
       [original.invoice_id, status, installerId]
     );
-    const response = { payment: inserted.rows[0], balanceKobo, overpaid: balanceKobo < 0 };
+    const response = snapshotCommandResponse({ payment: inserted.rows[0], balanceKobo, overpaid: balanceKobo < 0 });
     await client.query(
       `INSERT INTO ${db}."audit_log" (installer_id, actor, action, entity, entity_id, args)
        VALUES ($1, $2, 'payment.reverse', 'payment', $3, $4::jsonb)`,

@@ -1,4 +1,5 @@
 const { recordPaymentWithinTransaction, validSchema, commandError } = require('./record-payment');
+const { snapshotCommandResponse } = require('./response-snapshot');
 
 function validIdempotencyKey(key) {
   return typeof key === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(key);
@@ -77,7 +78,7 @@ async function resolveTransferNotice(pool, installerId, input = {}, { schema = '
       [noticeId, decision, paymentResult?.payment.id || null]
     );
     if (!update.rows.length) throw commandError(409, 'notice_already_resolved', 'This transfer notice has already been resolved.');
-    const response = { notice: update.rows[0], ...(paymentResult ? { payment: paymentResult.payment, balanceKobo: paymentResult.balanceKobo, overpaid: paymentResult.overpaid } : {}) };
+    const response = snapshotCommandResponse({ notice: update.rows[0], ...(paymentResult ? { payment: paymentResult.payment, balanceKobo: paymentResult.balanceKobo, overpaid: paymentResult.overpaid } : {}) });
     await client.query(
       `INSERT INTO ${db}."audit_log" (installer_id, actor, action, entity, entity_id, args)
        VALUES ($1, $2, 'notice.resolve', 'notice', $3, $4::jsonb)`,

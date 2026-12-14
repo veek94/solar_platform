@@ -1,5 +1,6 @@
 const { canCreateProject, ACTIVE_STATUSES } = require('../../shared/utils');
 const { validSchema, commandError } = require('./record-payment');
+const { snapshotCommandResponse } = require('./response-snapshot');
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const IDEMPOTENCY_KEY = UUID;
@@ -55,7 +56,7 @@ async function createProject(pool, installerId, input, { schema = 'public' } = {
     );
     if (!inserted.rows.length) throw commandError(404, 'customer_not_found', 'Customer not found.');
     const project = inserted.rows[0];
-    const response = { project };
+    const response = snapshotCommandResponse({ project });
     await client.query(
       `INSERT INTO ${db}."audit_log" (installer_id, actor, action, entity, entity_id, args)
        VALUES ($1, $2, 'project.create', 'project', $3, $4::jsonb)`,

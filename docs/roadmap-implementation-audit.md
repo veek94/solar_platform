@@ -5,7 +5,7 @@
 
 This is a code and test audit, not a claim that the roadmap is complete or deployed. “Implemented” means the behavior is present in the application and has local test coverage. “Partial” means code or schema exists but the roadmap's live-app or external acceptance condition is still unmet. “Blocked” means real input or an external review is required; no sample data was invented.
 
-**Latest local verification:** `npm test -- --test-concurrency=1` — 250 tests, 247 passed, 0 failed, 3 PostgreSQL integration checks skipped because `TEST_POSTGRES_URL` is not set. The suite includes expanded backfill preflight, installer/core-row encryption, credential, migration-schema, key-rotation, encrypted-photo, offline-sync, transactional row-count reconciliation, backfill financial invariant, WhatsApp webhook/inbox/AI-consent/opt-out coverage, and the copilot action/context regression. `npm run lint` and `git diff --check` pass. The golden-case evaluator's six tests pass, and running it on the empty template correctly reports incomplete input without calculating a design. These checks ran on Node 20.20.2, below the repository's declared Node 24/26 deployment matrix.
+**Latest local verification:** `npm test` — 251 tests, 248 passed, 0 failed, and 3 PostgreSQL integration checks skipped because `TEST_POSTGRES_URL` is not set. `npm run lint` passes. These checks ran on Node 20.20.2, below the repository's declared Node 24/26 matrix. GitHub Actions run #82 for commit `e624ddf` passed `npm ci`, `npm audit`, lint, and the container build but failed `npm test` on both Node 24 and Node 26. Public run metadata does not expose the failing assertion. A likely response-shape mismatch in JSONB-backed idempotency replays (database `Date` values versus replayed ISO strings) was corrected across payment, reversal, invoice, project, and notice commands, with a focused regression test; the next CI run must verify whether this resolved the database-backed failure.
 
 ## ZIP and bundled code reconciliation
 
@@ -20,7 +20,7 @@ This is a code and test audit, not a claim that the roadmap is complete or deplo
 
 | ID | Status | Verified implementation and remaining acceptance work |
 |---|---|---|
-| T01 | Implemented locally | `.github/workflows/quality.yml` runs lint, tests, audit, Node 24/26 and PostgreSQL checks; ESLint rejects duplicate declarations and function reassignment. Local lint and tests pass. GitHub Actions and `npm audit` have not been run from this session. |
+| T01 | Partial pending CI rerun | `.github/workflows/quality.yml` runs lint, tests, audit, Node 24/26 and PostgreSQL checks; ESLint rejects duplicate declarations and function reassignment. Local lint and 251-test suite pass, with 3 PostgreSQL checks skipped on this machine. GitHub run #82 passed dependency install, audit, lint and container build, but `npm test` failed under both Node versions. The public check annotation only reports exit code 1. A command-response JSON normalization fix and focused regression test are ready for CI rerun; the PostgreSQL assertions remain unverified locally. |
 | T02 | Partial | The browser quote planner and server workspace recalculation now call the shared catalog sizing engine. The planner uses recorded nameplate specifications to choose in-stock inverter, battery and panel models, calculate battery module quantity and panel string layout, honor compatible saved core defaults, and select configured AC/DC cable and breaker bands. The server stores its recomputed plan and warnings; quote review still flags engineering checks. This remains partial: real-job calibration and qualified-engineer review (T10), cable run length plus approved ampacity data, PV protection coordination from string current/voltage, and live PostgreSQL acceptance are outstanding. |
 | T03 | Implemented locally | Structured inverter, battery, panel, cable and breaker fields are validated for manual and imported inventory; missing/invalid specifications are flagged, and quote review surfaces missing data. Covered by catalog tests. |
 | T04 | Implemented locally | NASA POWER state/capital source data, ETL and selector logic cover all 36 states and FCT. Quote/project design records the selected sun-hours source. ETL and selector tests pass. |
@@ -81,14 +81,14 @@ The quote planner selects the installer-configured DC breaker preset whose decla
 
 ## Verification recorded for this audit
 
-- `npm test -- --test-concurrency=1`: 250 tests; 247 passed, 0 failed, 3 PostgreSQL integration tests skipped because `TEST_POSTGRES_URL` is not set. This run also verifies the exclusive-write photo-storage fix, offline survey photo sync, normalized legacy core-row mapper, transactional row-count mismatch rollback, financial-invariant rollback, WhatsApp callback/inbox/AI-consent/STOP opt-out flow, copilot consent/action/context safeguards, and cited datasheet lookup draft.
+- `npm test`: 251 tests; 248 passed, 0 failed, 3 PostgreSQL integration tests skipped because `TEST_POSTGRES_URL` is not set. This run also covers JSON-safe payment-command replay responses, exclusive-write photo storage, offline survey photo sync, normalized legacy core-row mapping, transactional row-count mismatch rollback, financial-invariant rollback, WhatsApp callback/inbox/AI-consent/STOP opt-out flow, copilot consent/action/context safeguards, and cited datasheet lookup drafts.
 - `node --test --test-concurrency=1 tests/datasheet-lookup.test.cjs tests/datasheet-lookup-api.test.cjs`: 7 passed, including the mocked Responses API web-search request; no live provider key or internet-backed AI call was used.
 - `node --test tests/survey-sync.test.cjs`: 2 passed; focused service-worker bearer-URL cache test passed.
 - `npm run evaluate:golden-cases -- docs\golden-case-data-template.json`: succeeded and reported the blank case as incomplete; no values were defaulted into a calculation.
-- `npm run lint`: passed after datasheet lookup implementation.
-- `git diff --check`: passed after datasheet lookup implementation; Git printed only line-ending conversion notices.
+- `npm run lint`: passed after the JSON-safe command-response change.
+- `git diff --check`: passed for the JSON-safe command-response change; Git printed only line-ending conversion notices.
 - `npm run check-invariants`: not run to completion; the script requires `DATABASE_URL`, which is not configured in this workspace.
-- The serial full-suite run is local on Node 20.20.2, below the repository's declared Node 24/26 production/CI matrix. CI matrix results have not been checked in this session. PostgreSQL-backed behavior remains unverified because the two integration checks were skipped.
+- The default-concurrency full-suite run is local on Node 20.20.2, below the repository's declared Node 24/26 matrix. GitHub Actions run #82 shows the real Node 24/26 test jobs failed after all setup, audit, and lint steps succeeded; public run metadata hides the failing assertions. The command-response mismatch fix is pending a new CI result. PostgreSQL-backed behavior remains unverified locally because no PostgreSQL client, server, or test URL is available.
 
 ## Founder, counsel and deployment dependencies
 
