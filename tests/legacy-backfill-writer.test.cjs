@@ -119,6 +119,21 @@ test('transactional backfill preserves and reconciles installer sessions by hash
   assert.notDeepEqual(changedDigest, originalDigest);
 });
 
+test('transactional backfill omits expired sessions and reconciles only active sessions', async () => {
+  const now = Date.now();
+  const sessions = [
+    { hash: 'd'.repeat(64), installerId: installer.id, expires: now - 1 },
+    { hash: 'e'.repeat(64), installerId: installer.id, expires: now + 60_000 }
+  ];
+  const { client, pool } = fakePool();
+  const result = await backfillLegacyInstaller({ pool, installer: structuredClone(installer), sessions, ...encryption });
+  assert.equal(result.entityCounts.sessions, 1);
+  const inserts = client.queries.filter(query => query.sql.includes('INSERT INTO "public"."sessions"'));
+  assert.equal(inserts.length, 1);
+  assert.deepEqual(inserts[0].values[0], Buffer.from('e'.repeat(64), 'hex'));
+  assert.ok(client.queries.some(query => query.sql.includes('AS "sessions"')));
+});
+
 test('transactional backfill writes and reconciles authenticated KYC state', async () => {
   const snapshot = structuredClone(installer);
   snapshot.kyc = {

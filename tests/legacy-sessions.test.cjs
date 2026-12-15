@@ -23,3 +23,11 @@ test('session mapper refuses malformed token hashes and invalid expiries', () =>
   assert.throws(() => buildLegacySessionRows(installerId, [{ hash: 'not-a-hash', installerId, expires: 1_900_000_000_000 }]), /cannot be preserved safely/);
   assert.throws(() => buildLegacySessionRows(installerId, [{ hash: 'a'.repeat(64), installerId, expires: '1900000000000' }]), /cannot be preserved safely/);
 });
+
+test('session mapper omits expired sessions at the supplied cutoff', () => {
+  const rows = buildLegacySessionRows(installerId, [
+    { hash: 'a'.repeat(64), installerId, expires: 1_899_999_999_999 },
+    { hash: 'b'.repeat(64), installerId, expires: 1_900_000_000_001 }
+  ], { now: 1_900_000_000_000 });
+  assert.deepEqual(rows.map(row => row.id_hash), [Buffer.from('b'.repeat(64), 'hex')]);
+});

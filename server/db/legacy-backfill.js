@@ -293,13 +293,15 @@ async function insertSessionRows(client, schema, rows) {
 async function backfillLegacyInstaller({ pool, installer, sessions = [], fieldKeys, activeKid, schema = 'public', mediaRecords = [], mediaInPostgres = false, dataEncryptionKey = '' }) {
   if (!pool || typeof pool.connect !== 'function') throw new Error('A PostgreSQL pool is required.');
   const schemaIdentifier = quoteIdentifier(schema);
+  const backfillNow = Date.now();
   const photoIds = new Set(mediaRecords.map(record => record.photoId));
   const installerSessions = sessions.filter(session => String(session?.installerId || '').toLowerCase() === installer.id.toLowerCase());
   const report = analyzeLegacyBackfill({ installers: [installer], sessions: installerSessions }, {
     ...(mediaInPostgres && !mediaRecords.length
       ? { mediaInPostgres: true, trustMediaInPostgres: true }
       : { availableMediaIds: photoIds }),
-    dataEncryptionKey
+    dataEncryptionKey,
+    now: backfillNow
   });
   if (!report.readyForMapping) {
     const codes = [...new Set(report.blockers.map(item => item.code))].join(', ');
@@ -307,7 +309,7 @@ async function backfillLegacyInstaller({ pool, installer, sessions = [], fieldKe
   }
   const installerRow = buildLegacyInstallerRow(installer, { fieldKeys, activeKid });
   const installerState = buildLegacyInstallerState(installer, { fieldKeys, activeKid, dataEncryptionKey });
-  const sessionRows = buildLegacySessionRows(installer.id, installerSessions);
+  const sessionRows = buildLegacySessionRows(installer.id, installerSessions, { now: backfillNow });
 
   const client = await pool.connect();
   try {

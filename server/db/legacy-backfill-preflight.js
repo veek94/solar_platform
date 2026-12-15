@@ -79,7 +79,7 @@ function jsonWithinLimit(value, maxBytes) {
  * Read-only validation for a legacy workspace snapshot before relational backfill.
  * Findings deliberately contain entity names and row numbers only; never PII or source values.
  */
-function analyzeLegacyBackfill(store, { availableMediaIds, mediaInPostgres = false, trustMediaInPostgres = false, dataEncryptionKey = '' } = {}) {
+function analyzeLegacyBackfill(store, { availableMediaIds, mediaInPostgres = false, trustMediaInPostgres = false, dataEncryptionKey = '', now = Date.now() } = {}) {
   const blockers = [];
   const counts = { installers: 0, accountStates: 0, identitySubmissions: 0, sessions: 0, projects: 0, appliances: 0, catalogItems: 0, quotes: 0, quoteVersions: 0, quoteLines: 0, invoices: 0, invoiceLines: 0, payments: 0, messages: 0, notices: 0, customerLinks: 0, designs: 0, journalEntries: 0, photos: 0 };
   let currentInstallerRow = 0;
@@ -555,7 +555,7 @@ function analyzeLegacyBackfill(store, { availableMediaIds, mediaInPostgres = fal
         add('session', index + 1, 'missing_session_installer');
         continue;
       }
-      counts.sessions++;
+      if (session.expires > now) counts.sessions++;
     }
   }
   currentInstallerRow = 0;

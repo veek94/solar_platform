@@ -111,6 +111,17 @@ test('preflight validates and counts installer sessions without revealing token 
   assert.doesNotMatch(JSON.stringify(invalid), /a{20}|b{20}/);
 });
 
+test('preflight excludes expired sessions from the backfill count', () => {
+  const store = fixture();
+  store.sessions = [
+    { hash: 'a'.repeat(64), installerId: store.installers[0].id, expires: 1_899_999_999_999 },
+    { hash: 'b'.repeat(64), installerId: store.installers[0].id, expires: 1_900_000_000_001 }
+  ];
+  const report = analyzeLegacyBackfill(store, { now: 1_900_000_000_000 });
+  assert.equal(report.readyForMapping, true);
+  assert.equal(report.counts.sessions, 1);
+});
+
 test('preflight blocks absent installer timestamps and malformed private account state without exposing values', () => {
   const store = fixture();
   delete store.installers[0].createdAt;
