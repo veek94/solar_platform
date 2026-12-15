@@ -267,7 +267,7 @@ function showWorkspaceIdentityGate(installer) {
       <section class="auth-card">
         <a class="brand auth-brand" href="/" aria-label="Sunwise home"><span class="brand-mark">☼</span>Sunwise</a>
         <h1>${reviewer ? 'Installer identity review' : 'Verify your installer identity'}</h1>
-        <p>${reviewer ? 'Open Account settings to review installer submissions. This reviewer account is reserved for identity reviews.' : 'Verify your email and business phone, complete your profile, and submit an ID in Account settings. Your projects will be available after a reviewer approves your submission.'}</p>
+        <p>${reviewer ? 'Open Account settings to review installer submissions. This reviewer account is reserved for identity reviews.' : 'Verify your email and business phone, complete your profile, and follow the identity check instructions in Account settings. Your projects will be available after a reviewer approves your check.'}</p>
         <button class="button-primary" type="button" data-action="account-settings">Account settings</button>
         <a class="button-quiet" href="/workspace">Check status</a>
         <button class="button-quiet" type="button" data-action="logout">Sign out</button>

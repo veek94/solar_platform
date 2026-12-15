@@ -161,10 +161,13 @@ const loginIpLimit = Math.min(1000, Math.max(1, Number(process.env.LOGIN_IP_LIMI
 const loginAccountLockBaseSeconds = 60;
 const loginAccountLockMaxSeconds = 900;
 const loginIpWindowMs = 15 * 60 * 1000;
-// Production requires a separate opt-in so older FEATURE_ID_UPLOAD settings cannot start ID intake.
-const featureIdUpload = String(process.env.FEATURE_ID_UPLOAD || 'true').toLowerCase() !== 'false'
+const inPersonMode = process.env.KYC_IN_PERSON_REVIEW === 'true';
+const inPersonReview = inPersonMode && !!kycReviewerInstallerId
+  && (!production || process.env.KYC_PRODUCTION_ENABLED === 'true');
+// Selecting in-person review disables file intake, even with existing upload flags.
+const featureIdUpload = !inPersonMode && String(process.env.FEATURE_ID_UPLOAD || 'true').toLowerCase() !== 'false'
   && (!production || (process.env.KYC_PRODUCTION_ENABLED === 'true' && !!encryptionKey && !!kycRetentionDays && !!kycReviewerInstallerId));
-const requireWorkspaceIdentity = production && featureIdUpload && process.env.KYC_WORKSPACE_REQUIRED === 'true';
+const requireWorkspaceIdentity = production && (inPersonReview || featureIdUpload) && process.env.KYC_WORKSPACE_REQUIRED === 'true';
 const smsVerificationLimit = Math.min(100, Math.max(1, Number(process.env.SMS_VERIFICATION_LIMIT) || 3));
 const idUploadDailyLimit = Math.min(100, Math.max(1, Number(process.env.ID_UPLOAD_DAILY_LIMIT) || 10));
 const aiCallsHourlyLimit = Math.min(1000, Math.max(1, Number(process.env.AI_CALLS_HOURLY_LIMIT) || 30));
@@ -291,7 +294,7 @@ function removeExpiredKyc(data, now = Date.now()) {
   let removed = 0;
   for (const installer of data.installers) {
     const submission = installer.kyc;
-    if (!submission || typeof submission !== 'object') continue;
+    if (!submission || typeof submission !== 'object' || submission.method === 'in-person') continue;
     const submittedAt = Date.parse(submission.submittedAt || '');
     if (!Number.isFinite(submittedAt)) {
       delete installer.kyc;
@@ -465,11 +468,11 @@ function encryptKycDocument(installerId, slot, value) {
   const encrypted = Buffer.concat([cipher.update(value), cipher.final()]);
   return { iv: iv.toString('base64'), tag: cipher.getAuthTag().toString('base64'), data: encrypted.toString('base64') };
 }
-async function productionKycPrivacyUrl() {
+async function productionKycBusiness() {
   const business = publicBusinessOrNull(await loadConfigValue('public_business'));
   if (!business) return null;
   const data = await readStore();
-  return data.installers.some(installer => installer.id === kycReviewerInstallerId) ? business.privacyUrl : null;
+  return data.installers.some(installer => installer.id === kycReviewerInstallerId) ? business : null;
 }
 function isKycReviewer(installer) {
   if (kycReviewerInstallerId) return String(installer?.id || '') === kycReviewerInstallerId;
@@ -480,9 +483,22 @@ function workspaceIdentityAccess(installer) {
   const identityReviewer = isKycReviewer(installer);
   const submission = installer.kyc;
   const validApproval = submission?.status === 'Verified'
-    && Date.parse(submission.expiresAt) > Date.now()
+    && (inPersonReview ? submission.method === 'in-person'
+      : submission.method !== 'in-person' && Date.parse(submission.expiresAt) > Date.now())
     && contactVerificationStatus(installer).canSubmitKyc;
   return { identityVerificationRequired: identityReviewer || !validApproval, identityReviewer };
+}
+function invalidateIdentityReview(installer, legacyNote) {
+  const submission = installer.kyc;
+  if (!submission) return;
+  if (submission.method === 'in-person') {
+    submission.status = 'Needs changes';
+    delete submission.reviewedAt;
+    delete submission.reviewerId;
+  } else if (submission.status === 'Verified') {
+    submission.status = 'Needs changes';
+    submission.reviewNote = legacyNote;
+  }
 }
 function rejectUnverifiedWorkspace(res) {
   return json(res, 403, { code: 'workspace_identity_required', error: 'Complete installer identity verification to open your workspace.' });
@@ -1197,7 +1213,10 @@ async function handleApi(req, res) {
       });
       return json(res, 200, { [configType === 'public-business' ? 'business' : configType]: value });
     }
-    if (!featureIdUpload && ['/api/account/kyc', '/api/admin/kyc', '/api/admin/kyc/document', '/api/admin/kyc/review'].includes(pathname)) return json(res, 404, { error: 'Not found.' });
+    if (!inPersonReview && pathname === '/api/account/kyc/request') return json(res, 404, { error: 'Not found.' });
+    const usesKycFiles = pathname === '/api/admin/kyc/document' || (pathname === '/api/account/kyc' && method !== 'GET');
+    const usesKycReview = ['/api/account/kyc', '/api/admin/kyc', '/api/admin/kyc/review'].includes(pathname);
+    if (!featureIdUpload && (usesKycFiles || (!inPersonReview && usesKycReview))) return json(res, 404, { error: 'Not found.' });
     if (method === 'POST' && pathname === '/api/register') {
       const ip = requestIp(req);
       const rate = await takePersistentRateLimit(`register:ip:${ip}`, 8, 15 * 60 * 1000);
@@ -1460,7 +1479,7 @@ async function handleApi(req, res) {
     }
     const installer = await installerFor(req);
     const identityRoute = pathname === '/api/me'
-      || /^\/api\/account\/(?:verification(?:\/(?:email|phone)\/(?:request|confirm))?|profile|kyc)$/.test(pathname)
+      || /^\/api\/account\/(?:verification(?:\/(?:email|phone)\/(?:request|confirm))?|profile|kyc(?:\/request)?)$/.test(pathname)
       || /^\/api\/admin\/kyc(?:\/(?:document|review))?$/.test(pathname);
     if (installer && !identityRoute && workspaceIdentityAccess(installer).identityVerificationRequired) return rejectUnverifiedWorkspace(res);
     if (method === 'GET' && pathname === '/api/whatsapp/inbox') {
@@ -1642,7 +1661,7 @@ async function handleApi(req, res) {
           account.contactVerification.phone = { number: matchedChallenge.target, verifiedAt: new Date().toISOString() };
         }
         delete account.contactVerificationChallenges[kind];
-        if (changed && account.kyc?.status === 'Verified') { account.kyc.status = 'Needs changes';account.kyc.reviewNote = 'Contact details changed. Review the updated contact information.'; }
+        if (changed) invalidateIdentityReview(account, 'Contact details changed. Review the updated contact information.');
         return { ok: true, email: account.email, businessProfile: account.businessProfile || {}, contactVerification: contactVerificationStatus(account) };
       });
       if (result.invalid) return json(res, 400, { error: 'That code is missing or expired. Request a new one.' });
@@ -1856,17 +1875,56 @@ async function handleApi(req, res) {
         return json(res, 502, { error: 'Catalog extraction could not be completed. Check the file and try again, or use a clearer JPG/PNG or a PDF/CSV export.' });
       }
     }
+    if (method === 'POST' && pathname === '/api/account/kyc/request') {
+      if (!installer) return json(res, 401, { error: 'Sign in required.' });
+      if (isKycReviewer(installer)) return json(res, 403, { error: 'The reviewer account cannot request its own identity review.' });
+      if (Number(req.headers['content-length']) > 0 || req.headers['transfer-encoding']) return json(res, 400, { error: 'This request does not accept documents or other data.' });
+      if (production && !(await productionKycBusiness())) return json(res, 503, { error: 'In-person identity checks are paused while Sunwise sets up its reviewer and privacy notice.' });
+      const result = await updateStore(data => {
+        const target = data.installers.find(item => item.id === installer.id);
+        if (!target) return { notFound: true };
+        if (!contactVerificationStatus(target).canSubmitKyc) return { contactsIncomplete: true };
+        if (!data.installers.some(item => item.id === kycReviewerInstallerId)) return { reviewerUnavailable: true };
+        const previous = target.kyc;
+        if (previous?.method === 'in-person' && previous.status !== 'Needs changes') return { status: previous.status };
+        target.kyc = { method: 'in-person', status: 'Pending verification', submittedAt: new Date().toISOString() };
+        return { status: target.kyc.status, created: true };
+      });
+      if (result.notFound) return json(res, 401, { error: 'Sign in again to request an identity check.' });
+      if (result.contactsIncomplete) return json(res, 409, { error: 'Verify your email and business phone, then complete your installer and business details.' });
+      if (result.reviewerUnavailable) return json(res, 503, { error: 'The identity reviewer is unavailable.' });
+      return json(res, result.created ? 201 : 200, { status: result.status });
+    }
     if (method === 'GET' && pathname === '/api/account/kyc') {
       const submission = installer.kyc || null;
       const reviewer = isKycReviewer(installer);
       const contacts = contactVerificationStatus(installer);
-      const privacyUrl = production ? await productionKycPrivacyUrl() : null;
+      const reviewBusiness = production || inPersonReview ? await productionKycBusiness() : null;
+      const privacyUrl = reviewBusiness?.privacyUrl || null;
       const intakePaused = production && !privacyUrl;
-      return json(res, 200, { kyc: submission ? { status: submission.status, documentType: submission.documentType, submittedAt: submission.submittedAt, expiresAt: submission.expiresAt || null, reviewNote: submission.reviewNote || '', reviewedAt: submission.reviewedAt || null, documents: (submission.documents || []).map(doc => ({ slot: doc.slot, name: doc.name })) } : null, installerId: installer.id, reviewerConfigured: !!kycReviewerInstallerId, retentionDays: kycRetentionDays || null, reviewer, contacts, privacyUrl, intakePaused, submissionEnabled: !reviewer && !!encryptionKey && !intakePaused && (!production || contacts.canSubmitKyc) });
+      if (inPersonReview) {
+        const kyc = submission?.method === 'in-person'
+          ? { status: submission.status, submittedAt: submission.submittedAt, reviewedAt: submission.reviewedAt || null }
+          : null;
+        return json(res, 200, {
+          mode: 'in-person', kyc, reviewer, contacts, privacyUrl, intakePaused,
+          contactEmail: reviewBusiness?.contactEmail || null,
+          submissionEnabled: !reviewer && !intakePaused && contacts.canSubmitKyc
+        });
+      }
+      return json(res, 200, { kyc: submission && submission.method !== 'in-person' ? { status: submission.status, documentType: submission.documentType, submittedAt: submission.submittedAt, expiresAt: submission.expiresAt || null, reviewNote: submission.reviewNote || '', reviewedAt: submission.reviewedAt || null, documents: (submission.documents || []).map(doc => ({ slot: doc.slot, name: doc.name })) } : null, installerId: installer.id, reviewerConfigured: !!kycReviewerInstallerId, retentionDays: kycRetentionDays || null, reviewer, contacts, privacyUrl, intakePaused, submissionEnabled: !reviewer && !!encryptionKey && !intakePaused && (!production || contacts.canSubmitKyc) });
     }
     if (method === 'GET' && pathname === '/api/admin/kyc') {
       if (!isKycReviewer(installer)) return json(res, 403, { error: 'KYC review access is not enabled for this account.' });
       const data = await readStore();
+      if (inPersonReview) {
+        const submissions = data.installers
+          .filter(item => item.id !== installer.id && item.kyc?.method === 'in-person' && item.kyc.status === 'Pending verification')
+          .sort((a, b) => a.kyc.submittedAt.localeCompare(b.kyc.submittedAt))
+          .slice(0, 100)
+          .map(item => ({ installerId: item.id, installerName: item.name, installerEmail: item.email, status: item.kyc.status, submittedAt: item.kyc.submittedAt, contacts: contactVerificationStatus(item) }));
+        return json(res, 200, { mode: 'in-person', submissions });
+      }
       const submissions = data.installers.filter(item => item.kyc && Array.isArray(item.kyc.documents))
         .sort((a, b) => String(b.kyc.submittedAt).localeCompare(String(a.kyc.submittedAt)))
         .slice(0, 100)
@@ -1890,26 +1948,41 @@ async function handleApi(req, res) {
     }
     if (method === 'POST' && pathname === '/api/admin/kyc/review') {
       if (!isKycReviewer(installer)) return json(res, 403, { error: 'KYC review access is not enabled for this account.' });
-      const body = await requestJson(req, 12000), installerId = String(body.installerId || ''), decision = String(body.decision || ''), reviewNote = String(body.reviewNote || '').trim().slice(0, 500);
-      if (!installerId || !['Verified', 'Needs changes'].includes(decision) || (decision === 'Needs changes' && reviewNote.length < 5)) return json(res, 400, { error: 'Choose a valid review decision and include a short explanation when changes are needed.' });
+      const body = await requestJson(req, inPersonReview ? 2000 : 12000);
+      const { installerId, decision, submittedAt } = body;
+      const reviewNote = inPersonReview ? '' : String(body.reviewNote || '').trim().slice(0, 500);
+      if (typeof installerId !== 'string' || !installerId || !['Verified', 'Needs changes'].includes(decision)) return json(res, 400, { error: 'Choose a valid review decision.' });
+      if (inPersonReview) {
+        if (typeof submittedAt !== 'string' || Object.keys(body).some(key => !['installerId', 'decision', 'submittedAt'].includes(key))) {
+          return json(res, 400, { error: 'Save only a decision for the current request. Do not send ID details or notes.' });
+        }
+      } else if (decision === 'Needs changes' && reviewNote.length < 5) {
+        return json(res, 400, { error: 'Include a short explanation when changes are needed.' });
+      }
       if (installerId === installer.id) return json(res, 403, { error: 'The designated reviewer cannot review their own identity submission.' });
       const result = await updateStore(data => {
         const target = data.installers.find(item => item.id === installerId);
-        if (!target?.kyc) return { notFound: true };
-        if (production && decision === 'Verified' && !contactVerificationStatus(target).canSubmitKyc) return { contactsIncomplete: true };
+        if (!target?.kyc || (target.kyc.method === 'in-person') !== inPersonReview) return { notFound: true };
+        if (inPersonReview && (target.kyc.status !== 'Pending verification' || target.kyc.submittedAt !== submittedAt)) return { stale: true };
+        if ((production || inPersonReview) && decision === 'Verified' && !contactVerificationStatus(target).canSubmitKyc) return { contactsIncomplete: true };
         target.kyc.status = decision;
-        target.kyc.reviewNote = decision === 'Verified' ? '' : reviewNote;
         target.kyc.reviewedAt = new Date().toISOString();
-        target.kyc.reviewedBy = installer.email;
+        if (inPersonReview) {
+          target.kyc.reviewerId = installer.id;
+        } else {
+          target.kyc.reviewNote = decision === 'Verified' ? '' : reviewNote;
+          target.kyc.reviewedBy = installer.email;
+        }
         return { ok: true, status: target.kyc.status, reviewedAt: target.kyc.reviewedAt };
       });
       if (result.contactsIncomplete) return json(res, 409, { error: 'Verify the account email and business phone, and complete the installer name, business name, and business address before approving KYC.' });
+      if (result.stale) return json(res, 409, { error: 'This request changed. Reopen the review queue.' });
       return result.notFound ? json(res, 404, { error: 'The installer submission was not found.' }) : json(res, 200, result);
     }
     if (method === 'POST' && pathname === '/api/account/kyc') {
       if (!encryptionKey) return json(res, 503, { error: 'Government ID uploads require encrypted server storage. Configure DATA_ENCRYPTION_KEY before submitting documents.' });
       if (isKycReviewer(installer)) return json(res, 403, { error: 'The designated reviewer account cannot submit identity documents for review.' });
-      if (production && !(await productionKycPrivacyUrl())) return json(res, 503, { error: 'Identity document submissions are paused while Sunwise sets up its reviewer and privacy notice.' });
+      if (production && !(await productionKycBusiness())) return json(res, 503, { error: 'Identity document submissions are paused while Sunwise sets up its reviewer and privacy notice.' });
       const incompleteKycContacts = 'Complete the installer name, business name, and address, then verify the account email and business phone before submitting KYC.';
       if (production && !contactVerificationStatus(installer).canSubmitKyc) return json(res, 409, { error: incompleteKycContacts });
       const rate = await takePersistentRateLimit(`upload:installer:${installer.id}`, idUploadDailyLimit, 24 * 60 * 60 * 1000);
@@ -1943,7 +2016,7 @@ async function handleApi(req, res) {
       const result = await updateStore(data => {
         const target = data.installers.find(x => x.id === installer.id);
         if (!target) return { notFound: true };
-        delete target.kyc;
+        if (target.kyc?.method !== 'in-person') delete target.kyc;
         return { ok: true };
       });
       return result.notFound ? json(res, 401, { error: 'Sign in again to remove verification documents.' }) : json(res, 200, result);
@@ -1972,7 +2045,7 @@ async function handleApi(req, res) {
         if (priorProfile.phone !== phone && target.contactVerification?.phone) delete target.contactVerification.phone;
         target.name = name;
         target.businessProfile = { businessName, phone, address, serviceArea };
-        if (identityChanged && target.kyc?.status === 'Verified') { target.kyc.status = 'Needs changes';target.kyc.reviewNote = 'Installer business details changed. Review the updated identity information.'; }
+        if (identityChanged) invalidateIdentityReview(target, 'Installer business details changed. Review the updated identity information.');
         return { id: target.id, name: target.name, email: target.email, businessProfile: target.businessProfile, contactVerification: contactVerificationStatus(target) };
       });
       if (result.notFound) return json(res, 401, { error: 'Sign in again to update your profile.' });

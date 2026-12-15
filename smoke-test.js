@@ -43,13 +43,13 @@ test('Today dashboard modules are shipped, publicly served, and ordered after pr
   assert.match(server, /'workspace-today\.js'/);
   assert.match(serviceWorker, /styles\.css\?v=115/);
   assert.match(html, /styles\.css\?v=115/);
-  assert.match(serviceWorker, /app\.js\?v=115/);
-  assert.match(html, /app\.js\?v=115/);
+  assert.match(serviceWorker, /app\.js\?v=116/);
+  assert.match(html, /app\.js\?v=116/);
   assert.match(serviceWorker, /startup\.js\?v=2/);
   assert.match(html, /startup\.js\?v=2/);
-  assert.match(serviceWorker, /sunwise-shell-v127/);
-  assert.match(serviceWorker, /account-settings\.js\?v=10/);
-  assert.match(html, /account-settings\.js\?v=10/);
+  assert.match(serviceWorker, /sunwise-shell-v128/);
+  assert.match(serviceWorker, /account-settings\.js\?v=11/);
+  assert.match(html, /account-settings\.js\?v=11/);
   assert.match(serviceWorker, /workspace-today\.js\?v=3/);
 });
 
@@ -1197,7 +1197,7 @@ test('AI features fail closed when no provider key is configured and load only i
   response = await api(server, '/api/catalog/import-preview', { method: 'POST', cookie, body: { consent: true, name: 'supplier.xlsx', contentType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', data: 'UEsDBA==' } });
   assert.equal(response.response.status, 503);
   const html = await (await fetch(`${server.base}/workspace`)).text();
-  assert.match(html, /workspace-features\.js\?v=8/);
+  assert.match(html, /workspace-features\.js\?v=9/);
   for (const route of ['/workspace-features.js', '/api/copilot/status']) {
     const result = route.startsWith('/api/') ? await api(server, route, { cookie }) : { response: await fetch(`${server.base}${route}`) };
     assert.equal(result.response.status, 200, `${route} must be available`);
@@ -1718,6 +1718,59 @@ test('production KYC requires a published notice and an existing dedicated revie
       assert.equal((await api(server, '/api/account/kyc', { method: 'POST', cookie: ownerCookie, body: upload })).response.status, 503);
     });
   }
+  await t.test('in-person reviews retain only decisions and block file routes', async subtest => {
+    const server = await startServer({ ...env, KYC_IN_PERSON_REVIEW: 'true' }, initialStore);
+    subtest.after(() => stopServer(server));
+    const requestPath = '/api/account/kyc/request';
+    const request = cookie => api(server, requestPath, { method: 'POST', cookie, headers: { Origin: server.origin } });
+    const queue = cookie => api(server, '/api/admin/kyc', { cookie });
+    const review = (cookie, body) => api(server, '/api/admin/kyc/review', { method: 'POST', cookie, body });
+    const getStatus = () => api(server, '/api/account/kyc', { cookie: ownerCookie });
+    const startingStatus = (await getStatus()).data;
+    assert.equal(startingStatus.mode, 'in-person');
+    assert.equal(startingStatus.contactEmail, initialStore.config.public_business.contactEmail);
+    assert.equal((await api(server, '/api/account/kyc', { method: 'POST', cookie: ownerCookie, body: upload })).response.status, 404);
+    assert.equal((await api(server, '/api/admin/kyc/document', { cookie: reviewerCookie })).response.status, 404);
+    assert.equal((await api(server, requestPath, { method: 'POST', cookie: ownerCookie, body: upload })).response.status, 400);
+    assert.equal((await request(reviewerCookie)).response.status, 403);
+    assert.equal((await request()).response.status, 401);
+    assert.equal((await request(ownerCookie)).response.status, 201);
+    assert.equal((await request(ownerCookie)).response.status, 200);
+    assert.equal((await queue(ownerCookie)).response.status, 403);
+    assert.equal((await api(server, '/api/workspace', { cookie: ownerCookie })).response.status, 403);
+    const [pending] = (await queue(reviewerCookie)).data.submissions;
+    assert.equal(pending.installerId, ownerId);
+    assert.deepEqual(Object.keys(pending).sort(), ['contacts', 'installerEmail', 'installerId', 'installerName', 'status', 'submittedAt']);
+    const result = { installerId: ownerId, decision: 'Verified', submittedAt: pending.submittedAt };
+    assert.equal((await review(ownerCookie, result)).response.status, 403);
+    assert.equal((await review(reviewerCookie, { ...result, installerId: reviewerId })).response.status, 403);
+    assert.equal((await review(reviewerCookie, { ...result, reviewNote: 'Synthetic note' })).response.status, 400);
+    assert.equal((await review(reviewerCookie, { ...result, submittedAt: 'stale request' })).response.status, 409);
+    assert.equal((await review(reviewerCookie, { ...result, decision: 'Needs changes' })).response.status, 200);
+    assert.equal((await getStatus()).data.kyc.status, 'Needs changes');
+    assert.equal((await request(ownerCookie)).response.status, 201);
+    const [renewed] = (await queue(reviewerCookie)).data.submissions;
+    assert.equal((await review(reviewerCookie, result)).response.status, 409);
+    const approved = await review(reviewerCookie, { ...result, submittedAt: renewed.submittedAt });
+    assert.equal(approved.response.status, 200);
+    assert.deepEqual((await getStatus()).data.kyc, { status: 'Verified', submittedAt: renewed.submittedAt, reviewedAt: approved.data.reviewedAt });
+    assert.deepEqual((await queue(reviewerCookie)).data.submissions, []);
+    assert.equal((await api(server, '/api/workspace', { cookie: ownerCookie })).response.status, 200);
+    const profileChange = await api(server, '/api/account/profile', {
+      method: 'PUT', cookie: ownerCookie, body: { ...owner.businessProfile, name: 'Updated Installer' }
+    });
+    assert.equal(profileChange.response.status, 200);
+    assert.equal((await api(server, '/api/workspace', { cookie: ownerCookie })).response.status, 403);
+    assert.equal((await getStatus()).data.kyc.status, 'Needs changes');
+    const newInstaller = await api(server, '/api/register', {
+      method: 'POST', body: { name: 'New Manual Installer', email: 'new-manual@example.test', password: 'Synthetic-new-manual-password-15' }
+    });
+    assert.equal(newInstaller.response.status, 201);
+    const newCookie = newInstaller.response.headers.get('set-cookie').split(';')[0];
+    assert.equal((await api(server, '/api/workspace', { cookie: newCookie })).response.status, 403);
+    assert.equal((await request(newCookie)).response.status, 409);
+  });
+
   const server = await startServer(env, initialStore);
   t.after(() => stopServer(server));
   const signedIn = await api(server, '/api/login', {

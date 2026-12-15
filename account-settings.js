@@ -9,6 +9,7 @@ window.openAccountSettings = async function openAccountSettings() {
     toast(error.message || 'Could not load the latest account profile.', true);
   }
   const profile = activeInstaller.businessProfile || {};
+  let inPerson = false, contactEmail = null;
   let kyc = null, kycLoadFailed = false, intakePaused = false, privacyUrl = null, isKycReviewer = false, submissionEnabled = false, contacts = activeInstaller.contactVerification || {};
   try {
     const response = await fetch('/api/account/kyc', { credentials: 'same-origin', cache: 'no-store' });
@@ -18,6 +19,8 @@ window.openAccountSettings = async function openAccountSettings() {
       if (!response.ok) throw new Error('Could not load verification status.');
       const accountStatus = await response.json();
       kyc = accountStatus.kyc;
+      inPerson = accountStatus.mode === 'in-person';
+      contactEmail = accountStatus.contactEmail;
       intakePaused = !!accountStatus.intakePaused;
       privacyUrl = accountStatus.privacyUrl || null;
       isKycReviewer = !!accountStatus.reviewer;
@@ -46,7 +49,9 @@ window.openAccountSettings = async function openAccountSettings() {
   const verificationSummary = `<div class="verification-summary" aria-label="Verification status">${verificationItems.map(([label, done, detail, badge]) => `<div class="verification-summary-item"><div><span>${esc(label)}</span>${badge}</div><small>${esc(detail)}</small></div>`).join('')}</div>`;
   const kycPanel = kycLoadFailed
     ? '<div class="kyc-empty" role="status">We could not load identity verification. Close and reopen this page to try again.</div>'
-    : kyc
+    : inPerson
+      ? kyc ? `<div class="kyc-status-card"><div><strong>${esc(kyc.status)}</strong><span>Requested ${new Date(kyc.submittedAt).toLocaleDateString()}</span></div></div>` : ''
+      : kyc
       ? `<div class="kyc-status-card"><div><strong>${esc(kyc.status)}</strong><span>${esc(kyc.documentType)} · Submitted ${new Date(kyc.submittedAt).toLocaleDateString()}${kyc.expiresAt ? ` · Files auto-delete ${new Date(kyc.expiresAt).toLocaleDateString()}` : ''}</span></div><ul>${documentRows}</ul><button type="button" class="button-danger" data-action="delete-kyc">Remove submitted documents</button></div>`
       : intakePaused ? '' : '<div class="kyc-empty">No identity documents submitted.</div>';
   const emailMessage = contacts.emailVerified
@@ -63,6 +68,14 @@ window.openAccountSettings = async function openAccountSettings() {
     serviceArea: String(profile.serviceArea || ''),
     address: String(profile.address || '')
   };
+  const inPersonInstructions = `
+    ${intakePaused ? '<div class="kyc-empty" role="status">In-person identity checks are paused.</div>' : '' }
+    ${!intakePaused && !isKycReviewer ? `
+      ${privacyUrl ? `<p><a href="${esc(privacyUrl)}" target="_blank" rel="noopener noreferrer">Read the privacy notice</a></p>` : ''}
+      ${kyc?.status !== 'Verified' && contactEmail ? `<p>Email <a href="mailto:${esc(contactEmail)}">${esc(contactEmail)}</a> to arrange the check after requesting it here. Bring your original government ID. Keep ID numbers and photos out of email, chat, and Sunwise.</p>` : ''}
+      ${kyc?.status === 'Needs changes' ? '<p>Request another check and contact the reviewer to arrange it.</p>' : ''}
+      ${submissionEnabled && kyc?.status !== 'Verified' && kyc?.status !== 'Pending verification' ? '<button type="button" class="button-primary" data-action="request-in-person-kyc">Request in-person ID check</button>' : ''}
+      ${!contacts.canSubmitKyc ? '<p>Verify your email and business phone and complete your profile before requesting an identity check.</p>' : ''}` : ''}`;
   const body = `
     <form id="installer-profile-form" class="account-settings-form">
       <section class="settings-section">
@@ -89,21 +102,38 @@ window.openAccountSettings = async function openAccountSettings() {
       </section>
     </form>
     <section class="account-kyc">
-      <div class="settings-section-heading"><div><h3>Identity verification</h3><p>Verification protects customer trust. Uploaded identity documents are private and reviewed by a person.</p></div></div>
+      <div class="settings-section-heading"><div><h3>Identity verification</h3><p>${inPerson ? 'A reviewer checks your original ID in person. Sunwise saves the review result.' : 'Verification protects customer trust. Uploaded identity documents are private and reviewed by a person.'}</p></div></div>
       ${verificationSummary}
       ${kycPanel}
-      ${intakePaused ? '<div class="kyc-empty" role="status">Sunwise is not accepting identity documents yet.</div>' : ''}
+      ${intakePaused && !inPerson ? '<div class="kyc-empty" role="status">Sunwise is not accepting identity documents yet.</div>' : ''}
       ${isKycReviewer
-        ? '<div class="kyc-role-notice"><strong>Platform reviewer account</strong><p>This account reviews other installers and cannot submit its own identity documents. Use the review queue to assess installer submissions.</p><button type="button" class="button-secondary" data-action="open-kyc-review">Open review queue</button></div>'
-        : submissionEnabled
+        ? '<div class="kyc-role-notice"><strong>Platform reviewer account</strong><p>This account reviews other installers. Open the queue to see who has requested a review.</p><button type="button" class="button-secondary" data-action="open-kyc-review">Open review queue</button></div>'
+        : inPerson ? inPersonInstructions
+          : submissionEnabled
           ? `<form id="kyc-form" class="kyc-upload-form"><div class="form-grid"><label class="form-field full"><span>Document type</span><select name="documentType" required><option value="">Choose an ID type</option><option>National ID (NIN)</option><option>International passport</option><option>Driver's licence</option><option>Voter's card</option><option>Business registration (CAC)</option></select></label><label class="form-field"><span>Front or photo page</span><input type="file" name="front" accept="image/jpeg,image/png,application/pdf" required><small class="auth-hint">PDF, JPEG or PNG · max 4 MB</small></label><label class="form-field"><span>Back (if applicable)</span><input type="file" name="back" accept="image/jpeg,image/png,application/pdf"><small class="auth-hint">Optional · max 4 MB</small></label></div>${privacyUrl ? `<p class="auth-hint"><a href="${esc(privacyUrl)}" target="_blank" rel="noopener noreferrer">Read the privacy notice before submitting your ID</a></p>` : ''}<label class="kyc-consent"><input type="checkbox" name="consent" required><span>${activeInstaller.identityVerificationRequired ? 'I confirm this document is accurate and acknowledge the privacy notice. I understand an authorized reviewer will assess my submission.' : 'I confirm this document is accurate and consent to its use only for installer identity verification. I understand it remains pending until an authorized reviewer assesses it.'}</span></label><button class="button-primary" type="submit">${kyc ? 'Replace submitted ID' : 'Submit ID for review'}</button></form>`
           : intakePaused || kycLoadFailed ? '' : '<div class="kyc-prerequisite-notice"><strong>Complete verification prerequisites</strong><p>Verify your email and business phone, then complete your installer name, business name, and business address before you can submit an ID.</p></div>'}
-      <details class="kyc-privacy-details"><summary>How we protect your documents</summary><p>Files are encrypted before storage, are not exposed in customer links, and are reviewed manually. Active copies are removed after the configured retention period; encrypted backups may retain copies until their own expiry.</p></details>
+      ${inPerson ? '' : `<details class="kyc-privacy-details"><summary>How we protect your documents</summary><p>Files are encrypted before storage, are not exposed in customer links, and are reviewed manually. Active copies are removed after the configured retention period; encrypted backups may retain copies until their own expiry.</p></details>`}
     </section>`;
   showModal('Account settings', 'Manage your personal and business details, then review verification status.', body, '<span class="modal-save-hint" role="status">Profile details save automatically.</span><button class="button-primary" data-action="close-modal">Done</button>', true);
 };
 
 let profileAutosaveTimer = null;
+document.addEventListener('click', async event => {
+  const button = event.target.closest('[data-action="request-in-person-kyc"]');
+  if (!button || button.disabled) return;
+  button.disabled = true;
+  try {
+    const response = await fetch('/api/account/kyc/request', { method: 'POST', credentials: 'same-origin' });
+    const result = await response.json();
+    if (!response.ok) throw new Error(result.error || 'Could not request an in-person identity check.');
+    if (button.isConnected) await window.openAccountSettings();
+    toast(result.status === 'Verified' ? 'Your identity is already verified.' : 'In-person identity check requested.');
+  } catch (error) {
+    toast(error.message || 'Could not request an in-person identity check.', true);
+  } finally {
+    button.disabled = false;
+  }
+});
 let profileSaveQueue = Promise.resolve();
 let profileDraftRevision = 0;
 let businessDetailsLocked = false;

@@ -373,26 +373,29 @@
   });
 
   async function openKycReviewQueue() {
-    showModal('Installer identity review', 'Review submitted documents yourself. The app never approves IDs automatically.', '<div id="kyc-review-queue" class="kyc-review-queue"><p class="muted">Loading submissions…</p></div>', '<button class="button-quiet" data-action="close-modal">Close</button>', true);
+    showModal('Installer identity review', 'Check the installer’s identity yourself before you record a decision.', '<div id="kyc-review-queue" class="kyc-review-queue"><p class="muted">Loading submissions…</p></div>', '<button class="button-quiet" data-action="close-modal">Close</button>', true);
     const root = el('#kyc-review-queue');
     try {
       const response = await fetch('/api/admin/kyc', { credentials: 'same-origin', cache: 'no-store' }), result = await response.json();
       if (!response.ok) throw new Error(result.error || 'Could not load submissions.');
       if (!result.submissions.length) { root.innerHTML = '<p class="kyc-empty">No installer identity submissions to review.</p>'; return; }
+      const inPerson = result.mode === 'in-person';
       root.innerHTML = result.submissions.map(item => {
         const contacts = item.contacts || {};
         const canVerify = !!contacts.canSubmitKyc;
         const readinessText = canVerify
-          ? 'Contact and business profile checks are complete. You can review the identity document.'
+          ? inPerson
+            ? 'Check the original ID in person. Keep all ID details and copies out of the workspace.'
+            : 'Contact and business profile checks are complete. You can review the identity document.'
           : `Installer action required before approval: email ${contacts.emailVerified ? 'verified' : 'not verified'}, phone ${contacts.phoneVerified ? 'verified' : 'not verified'}, business profile ${contacts.profileComplete ? 'complete' : 'incomplete'}.`;
         return `<article class="kyc-review-card">
-          <header class="kyc-review-person"><div><strong>${esc(item.installerName)}</strong><small>${esc(item.installerEmail)} · ${esc(item.documentType)} · Submitted ${new Date(item.submittedAt).toLocaleDateString()}</small></div><span class="kyc-review-state">${esc(item.status)}</span></header>
+          <header class="kyc-review-person"><div><strong>${esc(item.installerName)}</strong><small>${esc(item.installerEmail)} · ${inPerson ? 'In-person check requested' : `${esc(item.documentType)} · Submitted`} ${new Date(item.submittedAt).toLocaleDateString()}</small></div><span class="kyc-review-state">${esc(item.status)}</span></header>
           <div class="kyc-review-prerequisites ${canVerify ? 'ready' : ''}"><strong>${canVerify ? 'Ready for identity review' : 'Installer details still need verification'}</strong>${readinessText}</div>
-          <div class="kyc-review-documents">${item.documents.map(doc => `<a class="button-quiet" href="/api/admin/kyc/document?installerId=${encodeURIComponent(item.installerId)}&slot=${encodeURIComponent(doc.slot)}" target="_blank" rel="noopener noreferrer">Download ${esc(doc.slot)} ID</a>`).join('')}</div>
+          ${inPerson ? '' : `<div class="kyc-review-documents">${item.documents.map(doc => `<a class="button-quiet" href="/api/admin/kyc/document?installerId=${encodeURIComponent(item.installerId)}&slot=${encodeURIComponent(doc.slot)}" target="_blank" rel="noopener noreferrer">Download ${esc(doc.slot)} ID</a>`).join('')}</div>`}
           ${item.reviewNote ? `<p class="kyc-review-previous-note"><strong>Previous note</strong><br>${esc(item.reviewNote)}</p>` : ''}
-          <form class="kyc-review-form" data-kyc-review="${esc(item.installerId)}">
+          <form class="kyc-review-form" data-kyc-review="${esc(item.installerId)}"${inPerson ? ` data-requested-at="${esc(item.submittedAt)}"` : ''}>
             <label><span>Review decision</span><select name="decision" required><option value="">Choose a decision</option><option value="Verified"${canVerify ? '' : ' disabled'}>Verified by human review</option><option value="Needs changes">Needs changes</option></select></label>
-            <label><span>Note for installer <small>(required when requesting changes)</small></span><textarea name="reviewNote" maxlength="500" placeholder="Explain what the installer needs to correct">${esc(item.reviewNote)}</textarea></label>
+            ${inPerson ? '' : `<label><span>Note for installer <small>(required when requesting changes)</small></span><textarea name="reviewNote" maxlength="500" placeholder="Explain what the installer needs to correct">${esc(item.reviewNote)}</textarea></label>`}
             <button class="button-primary" type="submit">Save review decision</button>
           </form>
         </article>`;
@@ -406,11 +409,18 @@
     const form = event.target.closest('form[data-kyc-review]');
     if (!form) return;
     event.preventDefault();
-    const values = new FormData(form), decision = String(values.get('decision') || ''), reviewNote = String(values.get('reviewNote') || '').trim();
-    if (decision === 'Verified' && !confirm('Confirm that you personally checked the identity document and verified the installer?')) return;
+    const values = new FormData(form);
+    const decision = String(values.get('decision') || '');
+    const payload = { installerId: form.dataset.kycReview, decision };
+    if (form.dataset.requestedAt) payload.submittedAt = form.dataset.requestedAt;
+    else payload.reviewNote = String(values.get('reviewNote') || '').trim();
+    const confirmation = payload.submittedAt
+      ? 'Confirm that you checked the original ID in person and verified the installer?'
+      : 'Confirm that you personally checked the identity document and verified the installer?';
+    if (decision === 'Verified' && !confirm(confirmation)) return;
     const button = form.querySelector('button[type="submit"]'); if (button) { button.disabled = true; button.textContent = 'Saving…'; }
     try {
-      const response = await fetch('/api/admin/kyc/review', { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ installerId: form.dataset.kycReview, decision, reviewNote }) });
+      const response = await fetch('/api/admin/kyc/review', { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
       const result = await response.json(); if (!response.ok) throw new Error(result.error || 'Could not save review.');
       toast(`Identity review saved: ${result.status}.`); openKycReviewQueue();
     } catch (error) { toast(error.message || 'Could not save review.', true); if (button) { button.disabled = false; button.textContent = 'Save review decision'; } }
