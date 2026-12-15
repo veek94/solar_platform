@@ -1722,6 +1722,30 @@ test('production KYC requires a published notice and an existing dedicated revie
       assert.equal((await api(server, '/api/account/kyc', { method: 'POST', cookie: ownerCookie, body: upload })).response.status, 503);
     });
   }
+  await t.test('published legal links and expired in-person results work in production', async subtest => {
+    const reviewedAt = new Date(Date.now() - 731 * 24 * 60 * 60 * 1000).toISOString();
+    const expiredOwner = { ...owner, kyc: {
+      method: 'in-person', status: 'Verified', submittedAt: reviewedAt, reviewedAt, reviewerId
+    } };
+    const server = await startServer({
+      ...env, KYC_RETENTION_DAYS: '', KYC_IN_PERSON_REVIEW: 'true',
+      SUNWISE_PUBLIC_BUSINESS_JSON: JSON.stringify(initialStore.config.public_business)
+    }, { ...initialStore, installers: [expiredOwner, reviewer], config: {} });
+    subtest.after(() => stopServer(server));
+    const { data } = await api(server, '/api/public/landing');
+    assert.deepEqual(data.business, initialStore.config.public_business);
+    const notice = await fetch(server.base + '/privacy');
+    assert.equal(notice.status, 200);
+    assert.match(await notice.text(), /730 days from the decision/);
+    const terms = await fetch(server.base + '/terms');
+    assert.equal(terms.status, 200);
+    assert.match(await terms.text(), /new and existing installers/);
+    const expired = await api(server, '/api/account/kyc', { cookie: ownerCookie });
+    assert.equal(expired.data.kyc, null);
+    assert.equal(expired.data.submissionEnabled, true);
+    assert.equal((await api(server, '/api/workspace', { cookie: ownerCookie })).response.status, 403);
+  });
+
   await t.test('in-person reviews retain only decisions and block file routes', async subtest => {
     const server = await startServer({ ...env, KYC_IN_PERSON_REVIEW: 'true' }, initialStore);
     subtest.after(() => stopServer(server));

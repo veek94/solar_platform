@@ -75,6 +75,24 @@ function verifyLegacyKycDocuments(installerId, documents, dataEncryptionKey) {
   }
 }
 
+function readInPersonIdentityReview(submission) {
+  const statuses = ['Pending verification', 'Verified', 'Needs changes'];
+  if (!statuses.includes(submission.status) || Object.keys(submission).some(key => !['method', 'status', 'submittedAt', 'reviewedAt', 'reviewerId'].includes(key))) {
+    throw new Error('In-person identity review has invalid fields.');
+  }
+  const submittedAt = isoTimestamp(submission.submittedAt, 'identity request date');
+  const reviewedAt = isoTimestamp(submission.reviewedAt, 'identity review date');
+  const reviewerId = submission.reviewerId ?? null;
+  const reviewerIdValid = typeof reviewerId === 'string' && /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(reviewerId);
+  if (!submittedAt || (reviewedAt && (!reviewerIdValid || Date.parse(reviewedAt) < Date.parse(submittedAt)))
+    || (!reviewedAt && (reviewerId !== null || submission.status === 'Verified'))
+    || (reviewedAt && submission.status === 'Pending verification')) {
+    throw new Error('In-person identity review has invalid evidence.');
+  }
+  const expiresAt = new Date(Date.parse(reviewedAt || submittedAt) + 730 * 24 * 60 * 60 * 1000).toISOString();
+  return { submittedAt, reviewedAt, reviewerId, expiresAt };
+}
+
 function buildLegacyInstallerState(installer, { fieldKeys, activeKid, dataEncryptionKey } = {}) {
   if (!installer || typeof installer !== 'object' || Array.isArray(installer) || typeof installer.id !== 'string') {
     throw new Error('Legacy installer security state is invalid.');
@@ -116,6 +134,20 @@ function buildLegacyInstallerState(installer, { fieldKeys, activeKid, dataEncryp
   if (submission == null) return { accountState: account, identitySubmission: null };
   if (!submission || typeof submission !== 'object' || Array.isArray(submission)) throw new Error('Legacy installer identity submission is invalid.');
   if (!['Pending verification', 'Verified', 'Needs changes'].includes(submission.status)) throw new Error('Legacy installer identity submission status is invalid.');
+  if (submission.method === 'in-person') {
+    const { submittedAt, reviewedAt, reviewerId, expiresAt } = readInPersonIdentityReview(submission);
+    requiredFieldKeys(fieldKeys, activeKid);
+    return { accountState: account, identitySubmission: {
+      installer_id: installer.id,
+      status: submission.status,
+      document_type: 'In-person review',
+      submitted_at: submittedAt,
+      expires_at: expiresAt,
+      reviewed_at: reviewedAt,
+      review_metadata_enc: encryptField(safeJson({ method: 'in-person', reviewerId }, 'identity review metadata'), fieldKeys, activeKid, `installer_identity_submissions.review_metadata_enc:${installer.id}`),
+      documents_enc: encryptField('[]', fieldKeys, activeKid, `installer_identity_submissions.documents_enc:${installer.id}`)
+    } };
+  }
   if (typeof submission.documentType !== 'string' || !submission.documentType.trim() || submission.documentType.length > 80) throw new Error('Legacy installer identity document type is invalid.');
   if (!Array.isArray(submission.documents) || !submission.documents.length || submission.documents.length > 2) throw new Error('Legacy installer identity documents are invalid.');
   if (submission.reviewNote != null && (typeof submission.reviewNote !== 'string' || submission.reviewNote.length > 500)) throw new Error('Legacy installer identity review note is invalid.');
@@ -160,4 +192,4 @@ function buildLegacyInstallerState(installer, { fieldKeys, activeKid, dataEncryp
   return { accountState: account, identitySubmission };
 }
 
-module.exports = { buildLegacyInstallerState, verifyLegacyKycDocuments };
+module.exports = { buildLegacyInstallerState, verifyLegacyKycDocuments, readInPersonIdentityReview };

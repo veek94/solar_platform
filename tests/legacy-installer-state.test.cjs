@@ -66,6 +66,18 @@ test('KYC state wraps encrypted ID documents and keeps reviewer notes encrypted'
   assert.doesNotMatch(JSON.stringify(identitySubmission), /reviewer@example\.test|encrypted-id-payload/);
 });
 
+test('in-person decisions survive the relational backfill without document data', () => {
+  const reviewerId = 'cd86b51e-bb64-4bd4-a3aa-6a0fae654f48';
+  const reviewedAt = '2026-12-02T10:00:00.000Z';
+  const kyc = { method: 'in-person', status: 'Verified', submittedAt: '2026-12-01T10:00:00.000Z', reviewedAt, reviewerId };
+  const { identitySubmission } = buildLegacyInstallerState({ id: installerId, kyc }, options);
+  assert.equal(identitySubmission.document_type, 'In-person review');
+  assert.equal(Date.parse(identitySubmission.expires_at) - Date.parse(reviewedAt), 730 * 24 * 60 * 60 * 1000);
+  assert.deepEqual(JSON.parse(decryptField(identitySubmission.review_metadata_enc, keys, `installer_identity_submissions.review_metadata_enc:${installerId}`)), { method: 'in-person', reviewerId });
+  assert.equal(decryptField(identitySubmission.documents_enc, keys, `installer_identity_submissions.documents_enc:${installerId}`), '[]');
+  assert.throws(() => buildLegacyInstallerState({ id: installerId, kyc: { ...kyc, documents: [] } }, options), /invalid fields/);
+});
+
 test('malformed KYC documents and incomplete verified review evidence fail closed', () => {
   const malformed = { id: installerId, kyc: { status: 'Pending verification', documentType: 'National ID (NIN)', submittedAt: '2026-12-01T10:00:00.000Z', documents: [encryptedDocument()] } };
   malformed.kyc.documents[0].encrypted.tag = 'bad-tag';

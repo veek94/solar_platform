@@ -154,6 +154,7 @@ const kycRetentionSetting = process.env.KYC_RETENTION_DAYS || '';
 const kycRetentionDays = /^\d{1,5}$/.test(kycRetentionSetting) && Number(kycRetentionSetting) >= 1 && Number(kycRetentionSetting) <= 36500
   ? Number(kycRetentionSetting)
   : 0;
+const identityResultRetentionMs = 730 * 24 * 60 * 60 * 1000;
 const kycReviewerInstallerId = (process.env.KYC_REVIEWER_INSTALLER_ID || '').trim();
 const kycReviewerEmail = (process.env.KYC_REVIEWER_EMAIL || '').trim().toLowerCase();
 const customerLinkDuration = 30 * 24 * 60 * 60 * 1000;
@@ -193,7 +194,7 @@ const mime = {
   '.svg': 'image/svg+xml',
   '.webmanifest': 'application/manifest+json; charset=utf-8'
 };
-const publicFiles = new Set(['landing.html', 'landing.js', 'platform-metrics.html', 'platform-metrics.js', 'platform-metrics.css', 'index.html', 'styles.css', 'app.js', 'sizing-core.js', 'shared/sizing.js', 'shared/utils.js', 'shared/today-queue.js', 'shared/catalog-validation.js', 'catalog-specs.js', 'quote-review.js', 'account-settings.js', 'startup.js', 'dashboard-greeting.js', 'catalog-restore.js', 'workspace-today.js', 'workspace-features.js', 'survey-engineering.js', 'survey-outbox.js', 'survey-outbox-core.js', 'peak-sun-hours.json', 'manifest.webmanifest', 'sunwise-icon.svg', 'service-worker.js', 'robots.txt']);
+const publicFiles = new Set(['privacy.html', 'terms.html', 'landing.html', 'landing.js', 'platform-metrics.html', 'platform-metrics.js', 'platform-metrics.css', 'index.html', 'styles.css', 'app.js', 'sizing-core.js', 'shared/sizing.js', 'shared/utils.js', 'shared/today-queue.js', 'shared/catalog-validation.js', 'catalog-specs.js', 'quote-review.js', 'account-settings.js', 'startup.js', 'dashboard-greeting.js', 'catalog-restore.js', 'workspace-today.js', 'workspace-features.js', 'survey-engineering.js', 'survey-outbox.js', 'survey-outbox-core.js', 'peak-sun-hours.json', 'manifest.webmanifest', 'sunwise-icon.svg', 'service-worker.js', 'robots.txt']);
 const dataDir = process.env.DATA_DIR ? path.resolve(process.env.DATA_DIR) : path.join(root, 'data');
 const storeFile = path.join(dataDir, 'store.json');
 const sessionDuration = 7 * 24 * 60 * 60 * 1000;
@@ -278,6 +279,11 @@ async function loadConfigValue(key, fallback = null) {
   if (postgresStore) return (await postgresStore.getConfig(key)) ?? fallback;
   return readFileStore().config?.[key] ?? fallback;
 }
+const publicBusinessFromEnvironment = process.env.SUNWISE_PUBLIC_BUSINESS_JSON
+  ? validatePublicBusiness(JSON.parse(process.env.SUNWISE_PUBLIC_BUSINESS_JSON)) : null;
+async function loadPublicBusiness() {
+  return publicBusinessOrNull(await loadConfigValue('public_business', publicBusinessFromEnvironment));
+}
 async function loadPricingConfig() {
   return pricingConfigOrDefault(await loadConfigValue('pricing', { ...DEFAULT_PRICING }));
 }
@@ -290,11 +296,22 @@ async function initializeStore() {
   if (postgresStore) return postgresStore.initialize();
   readFileStore();
 }
+function inPersonReviewExpiry(review) {
+  return Date.parse(review.reviewedAt || review.submittedAt || '') + identityResultRetentionMs;
+}
+function currentInPersonReview(review) {
+  return review?.method === 'in-person' && inPersonReviewExpiry(review) > Date.now() ? review : null;
+}
 function removeExpiredKyc(data, now = Date.now()) {
   let removed = 0;
   for (const installer of data.installers) {
     const submission = installer.kyc;
-    if (!submission || typeof submission !== 'object' || submission.method === 'in-person') continue;
+    if (!submission || typeof submission !== 'object') continue;
+    if (submission.method === 'in-person') {
+      if (!(inPersonReviewExpiry(submission) > now)) { delete installer.kyc; removed++; }
+      continue;
+    }
+    if (!kycRetentionDays) continue;
     const submittedAt = Date.parse(submission.submittedAt || '');
     if (!Number.isFinite(submittedAt)) {
       delete installer.kyc;
@@ -311,12 +328,12 @@ function removeExpiredKyc(data, now = Date.now()) {
 }
 function updateStore(update) {
   if (postgresStore) return postgresStore.update(data => {
-    if (kycRetentionDays) removeExpiredKyc(data);
+    if (kycRetentionDays || inPersonMode) removeExpiredKyc(data);
     return update(data);
   });
   const work = storeQueue.then(() => {
     const data = readFileStore();
-    if (kycRetentionDays) removeExpiredKyc(data);
+    if (kycRetentionDays || inPersonMode) removeExpiredKyc(data);
     const result = update(data);
     const temporary = `${storeFile}.${crypto.randomUUID()}.tmp`;
     const day = new Date().toISOString().slice(0, 10);
@@ -352,10 +369,10 @@ function appendPlatformEvent(data, name, createdAt = new Date().toISOString(), c
   if (data.events.length > 50000) data.events.splice(0, data.events.length - 50000);
 }
 async function cleanupExpiredKyc() {
-  if (!kycRetentionDays) return 0;
+  if (!kycRetentionDays && !inPersonMode) return 0;
   return updateStore(data => removeExpiredKyc(data));
 }
-const kycRetentionCleanup = production && kycRetentionDays
+const kycRetentionCleanup = production && (kycRetentionDays || inPersonMode)
   ? setInterval(() => {
       cleanupExpiredKyc().catch(() => console.error('KYC retention cleanup failed.'));
     }, 24 * 60 * 60 * 1000)
@@ -469,7 +486,7 @@ function encryptKycDocument(installerId, slot, value) {
   return { iv: iv.toString('base64'), tag: cipher.getAuthTag().toString('base64'), data: encrypted.toString('base64') };
 }
 async function productionKycBusiness() {
-  const business = publicBusinessOrNull(await loadConfigValue('public_business'));
+  const business = await loadPublicBusiness();
   if (!business) return null;
   const data = await readStore();
   return data.installers.some(installer => installer.id === kycReviewerInstallerId) ? business : null;
@@ -483,7 +500,7 @@ function workspaceIdentityAccess(installer) {
   const identityReviewer = isKycReviewer(installer);
   const submission = installer.kyc;
   const validApproval = submission?.status === 'Verified'
-    && (inPersonReview ? submission.method === 'in-person'
+    && (inPersonReview ? !!currentInPersonReview(submission)
       : submission.method !== 'in-person' && Date.parse(submission.expiresAt) > Date.now())
     && contactVerificationStatus(installer).canSubmitKyc;
   return { identityVerificationRequired: identityReviewer || !validApproval, identityReviewer };
@@ -1002,7 +1019,7 @@ function customerView(installer, project) {
     pendingRevision:i.pendingRevision ? { revision:i.pendingRevision.revision, stage:i.pendingRevision.stage, amount:i.pendingRevision.amount, due:i.pendingRevision.due, status:i.pendingRevision.status, items:publicItems(i.pendingRevision.items) } : null
   }));
   const profile = installer.businessProfile || {}, verification = contactVerificationStatus(installer);
-  const businessContact = { businessName:String(profile.businessName||installer.name||'Installer').slice(0,120), email:installer.email, phone:String(profile.phone||'').slice(0,40), address:String(profile.address||'').slice(0,200), verified:verification.canSubmitKyc&&installer.kyc?.status==='Verified' };
+  const businessContact = { businessName:String(profile.businessName||installer.name||'Installer').slice(0,120), email:installer.email, phone:String(profile.phone||'').slice(0,40), address:String(profile.address||'').slice(0,200), verified:verification.canSubmitKyc&&installer.kyc?.status==='Verified'&&(installer.kyc.method!=='in-person'||!!currentInPersonReview(installer.kyc)) };
   return { businessName:businessContact.businessName, businessContact, project:{id:project.id,name:project.name,customer:project.customer,city:project.city,state:project.state,address:project.address,status:project.status,validity:project.validity || '14 days',design:project.design,psh:project.psh,pshSource:project.pshSource || 'Unverified peak sun-hours estimate',appliances:project.appliances || [],surveyMode:project.surveyMode || 'appliances',aggregateLoad:project.aggregateLoad || null,items:publicItems(project.items),budgetOffers:(project.budgetOffers||[]).map(o=>({id:o.id,title:o.title,amount:o.amount,description:o.description})),customerRequest:project.customerRequest?{status:project.customerRequest.status,message:project.customerRequest.message,budget:project.customerRequest.budget,selectedOfferId:project.customerRequest.selectedOfferId,selectedOfferTitle:project.customerRequest.selectedOfferTitle,selectedOfferAmount:project.customerRequest.selectedOfferAmount}:null,messages:(project.customerMessages || []).map(m=>({from:m.from,message:m.message,createdAt:m.createdAt})),installationProgress:publicInstallationProgress(project.installationProgress)},invoices };
 }
 function queuePasswordResetEmail(req, email, token, tokenHash, installerId) {
@@ -1131,12 +1148,12 @@ async function handleApi(req, res) {
     }
     if (method === 'GET' && pathname === '/api/public/landing') {
       const [pricing, proofConfig, businessConfig, store] = await Promise.all([
-        loadPricingConfig(), loadConfigValue('proof', []), loadConfigValue('public_business', null), readStore()
+        loadPricingConfig(), loadConfigValue('proof', []), loadPublicBusiness(), readStore()
       ]);
       return json(res, 200, {
         pricing,
         proof: verifiedProofEntries(proofConfig),
-        business: publicBusinessOrNull(businessConfig),
+        business: businessConfig,
         foundingSlotsRemaining: foundingSlotsRemaining(pricing.founding_slots_total, store.installers)
       });
     }
@@ -1903,7 +1920,7 @@ async function handleApi(req, res) {
       const privacyUrl = reviewBusiness?.privacyUrl || null;
       const intakePaused = production && !privacyUrl;
       if (inPersonReview) {
-        const kyc = submission?.method === 'in-person'
+        const kyc = currentInPersonReview(submission)
           ? { status: submission.status, submittedAt: submission.submittedAt, reviewedAt: submission.reviewedAt || null }
           : null;
         return json(res, 200, {
@@ -1919,7 +1936,7 @@ async function handleApi(req, res) {
       const data = await readStore();
       if (inPersonReview) {
         const submissions = data.installers
-          .filter(item => item.id !== installer.id && item.kyc?.method === 'in-person' && item.kyc.status === 'Pending verification')
+          .filter(item => item.id !== installer.id && currentInPersonReview(item.kyc)?.status === 'Pending verification')
           .sort((a, b) => a.kyc.submittedAt.localeCompare(b.kyc.submittedAt))
           .slice(0, 100)
           .map(item => ({ installerId: item.id, installerName: item.name, installerEmail: item.email, status: item.kyc.status, submittedAt: item.kyc.submittedAt, contacts: contactVerificationStatus(item) }));
@@ -2271,7 +2288,8 @@ const server = http.createServer((req, res) => {
     return;
   }
 
-  const requested = pathname === '/' ? 'landing.html' : pathname.startsWith('/customer/') || pathname === '/workspace' || pathname === '/workspace/' ? 'index.html' : pathname.replace(/^\/+/, '');
+  const publicPage = { '/': 'landing.html', '/workspace': 'index.html', '/workspace/': 'index.html', '/privacy': 'privacy.html', '/terms': 'terms.html' };
+  const requested = pathname.startsWith('/customer/') ? 'index.html' : publicPage[pathname] || pathname.replace(/^\/+/, '');
   if (!publicFiles.has(requested)) { res.writeHead(404).end('Not found'); return; }
   const file = path.resolve(root, requested);
   const relative = path.relative(root, file);
@@ -2351,7 +2369,7 @@ function shutdown(signal) {
 process.once('SIGTERM', () => shutdown('SIGTERM'));
 process.once('SIGINT', () => shutdown('SIGINT'));
 initializeStore().then(async () => {
-  if (production && kycRetentionDays) await cleanupExpiredKyc();
+  if (production && (kycRetentionDays || inPersonMode)) await cleanupExpiredKyc();
   server.listen(port, host, () => {
     console.log(`Sunwise is available at ${production ? publicOrigin : `http://${host}:${port}`}`);
     if (!production) console.log(`Development mode: ${storageBackend} storage is active.`);
