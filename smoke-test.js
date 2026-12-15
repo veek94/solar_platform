@@ -47,9 +47,9 @@ test('Today dashboard modules are shipped, publicly served, and ordered after pr
   assert.match(html, /app\.js\?v=116/);
   assert.match(serviceWorker, /startup\.js\?v=2/);
   assert.match(html, /startup\.js\?v=2/);
-  assert.match(serviceWorker, /sunwise-shell-v128/);
-  assert.match(serviceWorker, /account-settings\.js\?v=11/);
-  assert.match(html, /account-settings\.js\?v=11/);
+  assert.match(serviceWorker, /sunwise-shell-v129/);
+  assert.match(serviceWorker, /account-settings\.js\?v=12/);
+  assert.match(html, /account-settings\.js\?v=12/);
   assert.match(serviceWorker, /workspace-today\.js\?v=3/);
 });
 
@@ -1648,7 +1648,7 @@ test('account settings show verified contacts without an error when identity int
   const source = fs.readFileSync(path.join(root, 'account-settings.js'), 'utf8').split('let profileAutosaveTimer')[0];
   const contacts = { emailVerified: true, phoneVerified: true, profileComplete: true };
   for (const [response, message, expectsError] of [
-    [{ status: 404, ok: false }, 'Sunwise is not accepting identity documents yet.', false],
+    [{ status: 404, ok: false }, 'Identity checks are not open yet.', false],
     [{ status: 503, ok: false }, 'We could not load identity verification.', true]
   ]) {
     const messages = [];
@@ -1665,7 +1665,7 @@ test('account settings show verified contacts without an error when identity int
     await context.window.openAccountSettings();
     assert.ok(body.includes(message));
     assert.match(body, /This email is verified\./);
-    assert.doesNotMatch(body, /Complete verification prerequisites|id="kyc-form"/);
+    assert.doesNotMatch(body, /Complete verification prerequisites|id="kyc-form"|How we protect your documents|Uploaded identity documents/);
     assert.equal(messages.length, expectsError ? 1 : 0);
   }
 });
