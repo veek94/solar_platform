@@ -43,16 +43,23 @@ test('Today dashboard modules are shipped, publicly served, and ordered after pr
   assert.match(server, /'workspace-today\.js'/);
   assert.match(serviceWorker, /styles\.css\?v=116/);
   assert.match(html, /styles\.css\?v=116/);
-  assert.match(serviceWorker, /app\.js\?v=116/);
-  assert.match(html, /app\.js\?v=116/);
+  assert.match(serviceWorker, /app\.js\?v=117/);
+  assert.match(html, /app\.js\?v=117/);
   assert.match(serviceWorker, /startup\.js\?v=2/);
   assert.match(html, /startup\.js\?v=2/);
-  assert.match(serviceWorker, /sunwise-shell-v130/);
+  assert.match(serviceWorker, /sunwise-shell-v131/);
   assert.ok(html.indexOf('workspace-features.js') < html.indexOf('payment-match.js') && html.indexOf('payment-match.js') < html.indexOf('workspace-today.js'), 'payment matching extends the invoice screen after base features load');
   assert.match(server, /'payment-match\.js'/);
   assert.match(server, /'payment-match\.css'/);
   assert.match(serviceWorker, /payment-match\.js\?v=1/);
   assert.match(serviceWorker, /payment-match\.css\?v=1/);
+  assert.match(serviceWorker, /styles\.css\?v=116/);
+  assert.match(html, /styles\.css\?v=116/);
+  assert.match(serviceWorker, /app\.js\?v=117/);
+  assert.match(html, /app\.js\?v=117/);
+  assert.match(serviceWorker, /startup\.js\?v=2/);
+  assert.match(html, /startup\.js\?v=2/);
+  assert.match(serviceWorker, /sunwise-shell-v131/);
   assert.match(serviceWorker, /account-settings\.js\?v=12/);
   assert.match(html, /account-settings\.js\?v=12/);
   assert.match(serviceWorker, /workspace-today\.js\?v=3/);
@@ -1676,6 +1683,50 @@ test('account settings show verified contacts without an error when identity int
     assert.match(body, /This email is verified\./);
     assert.doesNotMatch(body, /Complete verification prerequisites|id="kyc-form"|How we protect your documents|Uploaded identity documents/);
     assert.equal(messages.length, expectsError ? 1 : 0);
+  }
+});
+
+test('identity gate checks the current installer or reviewer status without reloading', async () => {
+  const source = fs.readFileSync(path.join(root, 'app.js'), 'utf8');
+  const gate = source.slice(source.indexOf('function showWorkspaceIdentityGate('), source.indexOf('async function checkWorkspaceIdentityBlock('));
+  assert.match(gate, /<button[^>]+data-action="check-identity-status">Check status<\/button>/);
+  assert.match(gate, /data-identity-status role="status"/);
+  const cases = [
+    { review: { kyc: { status: 'Pending verification' } }, text: 'Your identity review is still pending.' },
+    { review: { kyc: { status: 'Needs changes' } }, text: 'Your identity check needs changes.' },
+    { review: { kyc: null }, text: 'Open Account settings to see' },
+    { reviewer: true, review: { submissions: [{ status: 'Verified' }] }, text: 'Your review queue has no pending identity requests.' },
+    { reviewer: true, review: { submissions: [{ status: 'Pending verification' }] }, text: '1 identity request is in your review queue.' },
+    { reviewError: true, text: 'Could not check verification status. Try again.' },
+    { approved: true },
+    { signedOut: true },
+  ];
+  for (const scenario of cases) {
+    const status = { hidden: true, textContent: '' };
+    const requests = [];
+    const button = { isConnected: true, disabled: false, closest: () => ({ querySelector: () => status }) };
+    const installer = { id: 'synthetic-installer', identityVerificationRequired: !scenario.approved, identityReviewer: !!scenario.reviewer };
+    let shownAuth, enteredWorkspace;
+    const context = vm.createContext({
+      activeInstaller: installer, authView: 'login', document: { addEventListener() {} },
+      showAuth: message => { shownAuth = message; },
+      loadInstallerWorkspace: async account => { enteredWorkspace = account; },
+      fetch: async (route, options) => {
+        assert.equal(button.disabled, true);
+        assert.equal(options.cache, 'no-store');
+        requests.push(route);
+        if (route === '/api/me') return scenario.signedOut ? { status: 401 } : { ok: true, json: async () => installer };
+        return { ok: !scenario.reviewError, json: async () => scenario.review };
+      }
+    });
+    vm.runInContext(gate, context);
+    await context.refreshIdentityStatus(button);
+    assert.equal(button.disabled, false);
+    assert.equal(status.hidden, false);
+    assert.deepEqual(requests, scenario.approved || scenario.signedOut ? ['/api/me'] : ['/api/me', scenario.reviewer ? '/api/admin/kyc' : '/api/account/kyc']);
+    if (scenario.approved) assert.equal(enteredWorkspace, installer);
+    else if (scenario.signedOut) assert.match(shownAuth, /Your session has ended/);
+    else assert.ok(status.textContent.includes(scenario.text), status.textContent);
   }
 });
 
