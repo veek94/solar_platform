@@ -42,7 +42,7 @@ async function createProject(pool, installerId, input, { schema = 'public' } = {
     const installer = installerResult.rows[0];
     if (!installer) throw commandError(404, 'not_found', 'Installer account not found.');
     const activeResult = await client.query(
-      `SELECT count(*)::integer AS count FROM ${db}."projects" WHERE installer_id = $1 AND status = ANY($2::project_status_t[])`,
+      `SELECT count(*)::integer AS count FROM ${db}."projects" WHERE installer_id = $1 AND status::text = ANY($2::text[])`,
       [installerId, ACTIVE_STATUSES]
     );
     const limit = canCreateProject(installer.plan, Number(activeResult.rows[0].count));
