@@ -991,8 +991,13 @@ async function reservePort() {
   return port;
 }
 
-async function startServer(extraEnv = {}) {
+async function startServer(extraEnv = {}, initialStore) {
   const temporaryRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'sunwise-smoke-'));
+  const dataDir = path.join(temporaryRoot, 'data');
+  if (initialStore) {
+    fs.mkdirSync(dataDir);
+    fs.writeFileSync(path.join(dataDir, 'store.json'), encodeStore(initialStore, Buffer.from(extraEnv.DATA_ENCRYPTION_KEY, 'base64')));
+  }
   const port = await reservePort();
   const origin = extraEnv.PUBLIC_ORIGIN || `http://127.0.0.1:${port}`;
   let output = '';
@@ -1002,7 +1007,8 @@ async function startServer(extraEnv = {}) {
       ...process.env,
       HOST: '127.0.0.1',
       PORT: String(port),
-      DATA_DIR: path.join(temporaryRoot, 'data'),
+      DATA_DIR: dataDir,
+      KYC_PRODUCTION_ENABLED: '',
       KYC_RETENTION_DAYS: '',
       KYC_REVIEWER_EMAIL: '',
       KYC_REVIEWER_INSTALLER_ID: '',
@@ -1612,9 +1618,9 @@ test('government ID documents require encryption, remain private, and can be rem
   assert.equal((await api(server, '/api/account/kyc', { cookie })).data.kyc, null);
 });
 
-test('production always pauses KYC APIs and hides the submission controls', async t => {
+test('production pauses KYC APIs until production intake is explicitly enabled', async t => {
   const key = crypto.randomBytes(32).toString('base64');
-  const server = await startServer({ NODE_ENV: 'production', STORAGE_BACKEND: 'file', PUBLIC_ORIGIN: 'https://sunwise.example', DATA_ENCRYPTION_KEY: key, KYC_RETENTION_DAYS: '730', FEATURE_ID_UPLOAD: 'true' });
+  const server = await startServer({ NODE_ENV: 'production', STORAGE_BACKEND: 'file', PUBLIC_ORIGIN: 'https://sunwise.example', DATA_ENCRYPTION_KEY: key, KYC_RETENTION_DAYS: '730', KYC_REVIEWER_INSTALLER_ID: crypto.randomUUID(), FEATURE_ID_UPLOAD: 'true' });
   t.after(() => stopServer(server));
   const registered = await api(server, '/api/register', { method: 'POST', body: { name: 'Paused KYC Installer', email: 'paused-kyc@example.test', password: 'Paused-kyc-password-12345' } });
   assert.equal(registered.response.status, 201);
@@ -1625,6 +1631,94 @@ test('production always pauses KYC APIs and hides the submission controls', asyn
   const accountSettings = fs.readFileSync(path.join(root, 'app.js'), 'utf8').split('\n').find(line => line.startsWith('async function openAccountSettings()')) || '';
   assert.match(accountSettings, /response\.status===404\)\{kycEnabled=false/);
   assert.match(accountSettings, /if\(!kycEnabled\)document\.querySelector\('\.account-kyc'\)\?\.remove\(\)/);
+});
+
+test('account settings show verified contacts without an error when identity intake is disabled', async () => {
+  const source = fs.readFileSync(path.join(root, 'account-settings.js'), 'utf8').split('let profileAutosaveTimer')[0];
+  const contacts = { emailVerified: true, phoneVerified: true, profileComplete: true };
+  for (const [response, message, expectsError] of [
+    [{ status: 404, ok: false }, 'Sunwise is not accepting identity documents yet.', false],
+    [{ status: 503, ok: false }, 'We could not load identity verification.', true]
+  ]) {
+    const messages = [];
+    let body;
+    const context = vm.createContext({
+      window: {}, apiMode: true,
+      activeInstaller: { email: 'installer@example.test', contactVerification: contacts },
+      fetch: async url => url === '/api/me' ? { ok: true, json: async () => ({ contactVerification: contacts }) } : response,
+      esc: value => String(value ?? ''), toast: message => messages.push(message),
+      showModal: (title, description, html) => { body = html; },
+      businessDetailsLocked: false, businessDetailsEditing: false, businessDetailsSnapshot: null
+    });
+    vm.runInContext(source, context);
+    await context.window.openAccountSettings();
+    assert.ok(body.includes(message));
+    assert.match(body, /This email is verified\./);
+    assert.doesNotMatch(body, /Complete verification prerequisites|id="kyc-form"/);
+    assert.equal(messages.length, expectsError ? 1 : 0);
+  }
+});
+
+test('production KYC requires a published notice and an existing dedicated reviewer', async t => {
+  const ownerId = crypto.randomUUID(), reviewerId = crypto.randomUUID();
+  const ownerToken = crypto.randomBytes(32).toString('base64url'), reviewerToken = crypto.randomBytes(32).toString('base64url');
+  const verifiedAt = new Date().toISOString();
+  const owner = {
+    id: ownerId, name: 'Synthetic Installer', email: 'owner@example.test',
+    businessProfile: { phone: '+2348000000100', businessName: 'Synthetic Solar', address: 'Test address' },
+    contactVerification: {
+      email: { address: 'owner@example.test', verifiedAt },
+      phone: { number: '+2348000000100', verifiedAt }
+    }
+  };
+  const reviewer = { id: reviewerId, name: 'Synthetic Reviewer', email: 'reviewer@example.test' };
+  const session = (token, installerId) => ({ hash: crypto.createHash('sha256').update(token).digest('hex'), installerId, expires: Date.now() + 60000 });
+  const initialStore = {
+    installers: [owner, reviewer],
+    sessions: [session(ownerToken, ownerId), session(reviewerToken, reviewerId)],
+    config: { public_business: {
+      registeredName: 'Synthetic Platform', registrationNumber: 'TEST-1', businessAddress: 'Test address',
+      contactEmail: 'support@example.test', whatsappE164: '+2348000000200',
+      privacyUrl: 'https://sunwise.example/privacy', termsUrl: 'https://sunwise.example/terms'
+    } }
+  };
+  const env = {
+    NODE_ENV: 'production', STORAGE_BACKEND: 'file', PUBLIC_ORIGIN: 'https://sunwise.example',
+    DATA_ENCRYPTION_KEY: crypto.randomBytes(32).toString('base64'), KYC_RETENTION_DAYS: '730',
+    KYC_REVIEWER_INSTALLER_ID: reviewerId, KYC_PRODUCTION_ENABLED: 'true'
+  };
+  const ownerCookie = 'sunwise_session=' + ownerToken, reviewerCookie = 'sunwise_session=' + reviewerToken;
+  const upload = {
+    documentType: 'National ID (NIN)', consent: true,
+    front: { name: 'synthetic.pdf', type: 'application/pdf', data: Buffer.from('%PDF-1.4\n%%EOF').toString('base64') }
+  };
+  for (const [label, settings, state] of [
+    ['missing privacy notice', env, { ...initialStore, config: {} }],
+    ['unknown reviewer ID', { ...env, KYC_REVIEWER_INSTALLER_ID: crypto.randomUUID() }, initialStore]
+  ]) {
+    await t.test(label, async subtest => {
+      const server = await startServer(settings, state);
+      subtest.after(() => stopServer(server));
+      const status = await api(server, '/api/account/kyc', { cookie: ownerCookie });
+      assert.equal(status.data.intakePaused, true);
+      assert.equal(status.data.submissionEnabled, false);
+      assert.equal((await api(server, '/api/account/kyc', { method: 'POST', cookie: ownerCookie, body: upload })).response.status, 503);
+    });
+  }
+  const server = await startServer(env, initialStore);
+  t.after(() => stopServer(server));
+  const status = await api(server, '/api/account/kyc', { cookie: ownerCookie });
+  assert.equal(status.data.privacyUrl, initialStore.config.public_business.privacyUrl);
+  assert.equal(status.data.submissionEnabled, true);
+  assert.equal((await api(server, '/api/account/kyc', { method: 'POST', cookie: reviewerCookie, body: upload })).response.status, 403);
+  const submitted = await api(server, '/api/account/kyc', { method: 'POST', cookie: ownerCookie, body: upload });
+  assert.equal(submitted.response.status, 201);
+  assert.equal(submitted.data.kyc.status, 'Pending verification');
+  assert.ok(submitted.data.kyc.expiresAt);
+  assert.equal((await api(server, '/api/admin/kyc', { cookie: ownerCookie })).response.status, 403);
+  const review = await api(server, '/api/admin/kyc/review', { method: 'POST', cookie: reviewerCookie, body: { installerId: ownerId, decision: 'Verified' } });
+  assert.equal(review.response.status, 200);
+  assert.equal((await api(server, '/api/account/kyc', { cookie: ownerCookie })).data.kyc.status, 'Verified');
 });
 
 test('government ID upload is refused when encryption key is not configured', async t => {
