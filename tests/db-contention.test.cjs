@@ -37,7 +37,7 @@ test('relational repository accepts 50 concurrent tenant-scoped writes without l
     await pool.query(`INSERT INTO "${schema}".installers (id, email, password_hash, business_name) VALUES ($1, $2, $3, $4)`, [otherInstallerId, `${otherInstallerId}@example.test`, 'test-hash', 'Other Installer']);
     const legacyProjectId = 'prj-legacy-2026-01';
     const mappedProjectId = await resolveLegacyEntityId(pool, installerId, 'project', legacyProjectId, { schema });
-    assert.match(mappedProjectId, /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i);
+    assert.match(mappedProjectId, /^[0-9a-f]{8}-[0-9a-f]{4}-5[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i);
     assert.equal(await resolveLegacyEntityId(pool, installerId, 'project', legacyProjectId, { schema }), mappedProjectId, 'retries preserve the original project UUID');
     assert.notEqual(await resolveLegacyEntityId(pool, otherInstallerId, 'project', legacyProjectId, { schema }), mappedProjectId, 'the same legacy string remains isolated by installer');
     await pool.query(`INSERT INTO "${schema}".customers (id, installer_id, name) VALUES ($1, $2, $3)`, [customerId, installerId, 'Test Customer']);

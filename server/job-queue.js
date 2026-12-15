@@ -69,7 +69,7 @@ async function claimJob(pool, { workerId, leaseMs = 60_000, kinds = null, schema
     `WITH ready AS (
        SELECT id FROM ${table}
        WHERE state = 'queued' AND run_at <= now()
-         AND ($3::text[] IS NULL OR kind = ANY($3::text[]))
+         AND ($2::text[] IS NULL OR kind = ANY($2::text[]))
        ORDER BY run_at, id
        FOR UPDATE SKIP LOCKED
        LIMIT 1
@@ -80,7 +80,7 @@ async function claimJob(pool, { workerId, leaseMs = 60_000, kinds = null, schema
      WHERE job.id = ready.id
      RETURNING job.id, job.kind, job.payload, job.state, job.run_at,
                job.attempts, job.max_attempts, job.dedupe_key, job.locked_at, job.locked_by`,
-    [safeWorkerId, leaseMs, kinds]
+    [safeWorkerId, kinds]
   );
   return result.rows?.[0] || null;
 }

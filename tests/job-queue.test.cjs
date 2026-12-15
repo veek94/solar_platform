@@ -42,7 +42,7 @@ test('claim is atomic, skips locked rows, and restricts kinds to registered hand
   assert.equal(result, null);
   assert.match(pool.calls[0].sql, /FOR UPDATE SKIP LOCKED/);
   assert.match(pool.calls[0].sql, /state = 'queued' AND run_at <= now\(\)/);
-  assert.deepEqual(pool.calls[0].values, ['worker-1', 60_000, ['reminder_scan']]);
+  assert.deepEqual(pool.calls[0].values, ['worker-1', ['reminder_scan']]);
 });
 
 test('failed jobs get bounded exponential retry delays and only safe error codes are stored', async () => {
