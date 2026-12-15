@@ -244,7 +244,7 @@ test('relational repository accepts 50 concurrent tenant-scoped writes without l
       await assertDatabaseInvariants({ client, schema, queries });
       await assert.rejects(pool.query(`UPDATE "${schema}".payments SET amount_kobo = 1 WHERE id = $1`, [payment.id]), /append-only/);
       await assert.rejects(pool.query(`DELETE FROM "${schema}".payments WHERE id = $1`, [payment.id]), /append-only/);
-      await assert.rejects(pool.query(`TRUNCATE "${schema}".payments`), /TRUNCATE on payments is not allowed/);
+      await assert.rejects(pool.query(`TRUNCATE "${schema}".payments CASCADE`), /TRUNCATE on payments is not allowed/);
       await assert.rejects(
         pool.query(
           `INSERT INTO "${schema}".payments (stage_id, kind, amount_kobo, reverses_id, method, confirmed_by)
