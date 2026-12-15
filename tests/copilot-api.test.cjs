@@ -31,7 +31,7 @@ async function waitForServer(url, child) {
   throw new Error(`Server did not start: ${child.__output}`);
 }
 
-test('copilot requires consent, limits actions to safe known workflows, and minimizes account context', async () => {
+test('copilot requires consent, limits actions to safe known workflows, minimizes account context, and rejects adversarial quote proposals', async () => {
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sunwise-copilot-api-'));
   const port = await freePort();
   let providerRequest;
@@ -79,7 +79,10 @@ test('copilot requires consent, limits actions to safe known workflows, and mini
       businessProfile: { businessName: 'Test Solar', phone: '+2348031234567', address: 'PRIVATE_BUSINESS_ADDRESS' },
       workspace: {
         projects: [project, invoicedProject],
-        catalog: [{ id: 'catalog-panel-1', category: 'Solar panel', brand: 'Test Brand', name: 'Panel', spec: '600W', capacity: 600, unit: 'W', price: 150, cost: 80, stock: 'In stock' }],
+        catalog: [
+          { id: 'catalog-panel-1', category: 'Solar panel', brand: 'Test Brand', name: 'Panel', spec: '600W', capacity: 600, unit: 'W', price: 150, cost: 80, stock: 'In stock' },
+          { id: 'catalog-small-battery', category: 'Battery', brand: 'Test Brand', name: 'Small battery', spec: '1 kWh', capacity: 1, unit: 'kWh', price: 500, cost: 200, stock: 'In stock' }
+        ],
         invoices: [{ id: 'inv-invoiced-001', projectId: 'prj-invoiced-002', amount: 150, status: 'Unpaid', items: [] }]
       }
     }],
@@ -91,7 +94,7 @@ test('copilot requires consent, limits actions to safe known workflows, and mini
       ...process.env, NODE_ENV: 'test', HOST: '127.0.0.1', PORT: String(port),
       STORAGE_BACKEND: 'file', DATA_DIR: dataDir, DATABASE_URL: '', TEST_POSTGRES_URL: '',
       DATA_ENCRYPTION_KEY: encryptionKey.toString('base64'), PUBLIC_ORIGIN: '',
-      AI_CALLS_DAILY_LIMIT: '1',
+      AI_CALLS_DAILY_LIMIT: '10',
       OPENAI_API_KEY: 'test-openai-key', OPENAI_TEST_ENDPOINT: `http://127.0.0.1:${aiPort}/v1/responses`
     },
     stdio: ['ignore', 'pipe', 'pipe']
@@ -159,18 +162,44 @@ test('copilot requires consent, limits actions to safe known workflows, and mini
     });
     assert.equal(response.status, 410, 'unknown tokens cannot retrieve another account’s proposal');
 
+    const adversarialEdits = [
+      [{ operation: 'add', catalogId: 'catalog-invented-999', quantity: 1 }],
+      [{ operation: 'add', catalogId: 'catalog-small-battery', quantity: 0 }],
+      [{ operation: 'add', catalogId: 'catalog-small-battery', quantity: 1000 }],
+      [
+        { operation: 'set_quantity', catalogId: 'catalog-panel-1', quantity: 3 },
+        { operation: 'set_quantity', catalogId: 'catalog-panel-1', quantity: 4 }
+      ],
+      [{ operation: 'remove', catalogId: 'catalog-small-battery', quantity: null }],
+      [{ operation: 'remove', catalogId: 'catalog-panel-1', quantity: 1 }],
+      [{ operation: 'add', catalogId: 'catalog-panel-1', quantity: 1 }],
+      [{ operation: 'add', catalogId: 'catalog-small-battery', quantity: 1 }],
+      [{ operation: 'set_quantity', catalogId: 'catalog-panel-1', quantity: null }]
+    ];
+    for (const edits of adversarialEdits) {
+      generated.actions = [{ type: 'prepare_quote_change', projectId: project.id, view: null, label: 'Unsafe quote edit', edits }];
+      response = await fetch(`${url}/api/copilot`, {
+        method: 'POST', headers: requestHeaders,
+        body: JSON.stringify({ prompt: 'Please prepare this quote change.', projectId: project.id, currentView: 'projects' })
+      });
+      assert.equal(response.status, 200);
+      const unsafeResult = await response.json();
+      assert.equal(unsafeResult.actions.length, 0, `unsafe proposal must be rejected: ${JSON.stringify(edits)}`);
+      assert.match(unsafeResult.content, /couldn't safely prepare/i, 'installer is directed to manual quote review');
+    }
+
     response = await fetch(`${url}/api/copilot`, {
       method: 'POST', headers: requestHeaders,
       body: JSON.stringify({ prompt: 'Open account settings', projectId: null, currentView: 'home' })
     });
     assert.equal(response.status, 429, 'a second AI provider call is refused after the daily account cap');
     assert.match((await response.json()).error, /daily request limit/);
-    assert.equal(providerCallCount, 1, 'requests over the daily cap do not reach the AI provider');
+    assert.equal(providerCallCount, 10, 'requests over the daily cap do not reach the AI provider');
 
     response = await fetch(`${url}/api/copilot/status`, { headers: cookie });
     const stored = await response.json();
     assert.equal(stored.consentAccepted, true);
-    assert.equal(stored.messages.at(-1).actions.length, 3, 'validated actions are persisted with the ongoing conversation');
+    assert.ok(stored.messages.some(item => item.role === 'assistant' && item.actions.length === 3), 'validated actions are persisted with the ongoing conversation');
     response = await fetch(`${url}/api/copilot/consent`, {
       method: 'POST', headers: requestHeaders, body: JSON.stringify({ accepted: false })
     });
