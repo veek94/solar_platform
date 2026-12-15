@@ -16,6 +16,7 @@ function fixture() {
     salt: 'a'.repeat(32),
     passwordHash: 'b'.repeat(128),
     passwordKdf: { ...PASSWORD_KDF_CURRENT },
+    createdAt: '2026-11-30T10:00:00.000Z',
     businessProfile: {
       businessName: 'Demo Solar Ltd',
       phone: '+234 803 123 4567',
@@ -38,6 +39,7 @@ test('installer row conversion preserves verified profile and serializes the sup
   assert.equal(row.whatsapp_e164, '2348031234567');
   assert.equal(row.email_verified_at, '2026-12-01T10:30:00.000Z');
   assert.equal(row.phone_verified_at, '2026-12-02T11:30:00.000Z');
+  assert.equal(row.created_at, '2026-11-30T10:00:00.000Z');
   assert.equal(decryptField(row.business_phone_enc, keys, `installers.business_phone_enc:${installerId}`), '+234 803 123 4567');
   assert.equal(decryptField(row.business_address_enc, keys, `installers.business_address_enc:${installerId}`), '12 Example Road');
   assert.equal(row.service_area, 'Lagos');

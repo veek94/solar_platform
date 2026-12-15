@@ -14,6 +14,7 @@ function fixture() {
     sessions: [],
     installers: [{
       id: '2a8db0b4-d301-41d8-a42e-cc86095c24ce', name: 'Demo installer', email: 'installer@example.test',
+      createdAt: '2026-11-30T10:00:00.000Z',
       salt: 'a'.repeat(32), passwordHash: 'b'.repeat(128),
       workspace: {
         projects: [{
@@ -34,7 +35,7 @@ function fixture() {
 test('relational backfill preflight counts safe legacy entities without exposing their values', () => {
   const report = analyzeLegacyBackfill(fixture());
   assert.equal(report.readyForMapping, true);
-  assert.deepEqual(report.counts, { installers: 1, projects: 1, appliances: 0, catalogItems: 1, quotes: 2, quoteVersions: 2, quoteLines: 1, invoices: 1, invoiceLines: 1, payments: 1, messages: 0, notices: 0, customerLinks: 0, designs: 0, journalEntries: 0, photos: 0 });
+  assert.deepEqual(report.counts, { installers: 1, accountStates: 1, identitySubmissions: 0, projects: 1, appliances: 0, catalogItems: 1, quotes: 2, quoteVersions: 2, quoteLines: 1, invoices: 1, invoiceLines: 1, payments: 1, messages: 0, notices: 0, customerLinks: 0, designs: 0, journalEntries: 0, photos: 0 });
   assert.deepEqual(report.blockers, []);
   assert.doesNotMatch(JSON.stringify(report), /installer@example|Demo customer|Example inverter|TX-1/);
 });
@@ -89,6 +90,42 @@ test('preflight rejects missing or duplicate installer identity records', () => 
   assert.equal(report.readyForMapping, false);
   assert.ok(report.blockers.some(item => item.entity === 'installer' && item.code === 'duplicate_id'));
   assert.ok(report.blockers.some(item => item.entity === 'installer' && item.code === 'duplicate_email'));
+});
+
+test('preflight blocks absent installer timestamps and malformed private account state without exposing values', () => {
+  const store = fixture();
+  delete store.installers[0].createdAt;
+  store.installers[0].contactVerificationChallenges = { email: { target: 'private@example.test', code: '735193' } };
+  store.installers[0].kyc = {
+    status: 'Pending verification', documentType: 'National ID (NIN)', submittedAt: '2026-12-01T10:00:00.000Z',
+    documents: [{ slot: 'front', name: 'secret-name.png', contentType: 'image/png', encrypted: { iv: 'bad', tag: 'bad', data: 'private-id-payload' } }]
+  };
+  const report = analyzeLegacyBackfill(store);
+  assert.equal(report.readyForMapping, false);
+  assert.ok(report.blockers.some(item => item.entity === 'installer' && item.code === 'missing_created_at'));
+  assert.ok(report.blockers.some(item => item.entity === 'identity_submission' && item.code === 'invalid_identity_document'));
+  assert.doesNotMatch(JSON.stringify(report), /private@example\.test|735193|secret-name\.png|private-id-payload/);
+});
+
+test('preflight requires the data key and authenticates KYC document ciphertext before mapping', () => {
+  const store = fixture();
+  store.installers[0].kyc = {
+    status: 'Pending verification', documentType: 'National ID (NIN)', submittedAt: '2026-12-01T10:00:00.000Z',
+    documents: [{
+      slot: 'front', name: 'identity.png', contentType: 'image/png',
+      encrypted: { iv: Buffer.alloc(12).toString('base64'), tag: Buffer.alloc(16).toString('base64'), data: Buffer.from('ciphertext').toString('base64') }
+    }]
+  };
+  const missingKey = analyzeLegacyBackfill(store);
+  assert.ok(missingKey.blockers.some(item => item.code === 'identity_document_key_required'));
+
+  const invalidCiphertext = analyzeLegacyBackfill(store, { dataEncryptionKey: Buffer.alloc(32, 9).toString('base64') });
+  assert.ok(invalidCiphertext.blockers.some(item => item.code === 'identity_document_verification_failed'));
+  assert.doesNotMatch(JSON.stringify(invalidCiphertext), /identity\.png|ciphertext/);
+
+  store.installers[0].kyc.documents[0].encrypted.data = 'A'.repeat(5_600_004);
+  const oversized = analyzeLegacyBackfill(store, { dataEncryptionKey: Buffer.alloc(32, 9).toString('base64') });
+  assert.ok(oversized.blockers.some(item => item.code === 'invalid_identity_document'));
 });
 
 test('preflight requires invoice revision chains to preserve payment history without ambiguity', () => {

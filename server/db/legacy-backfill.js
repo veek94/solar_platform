@@ -2,6 +2,7 @@
 
 const { createHash } = require('node:crypto');
 const { buildLegacyInstallerRow } = require('./legacy-installer-row');
+const { buildLegacyInstallerState } = require('./legacy-installer-state');
 const { buildLegacyCoreRows } = require('./legacy-core-rows');
 const { buildLegacyFinancialRows, revisionChains } = require('./legacy-financial-rows');
 const { buildLegacyWorkspaceRows } = require('./legacy-workspace-rows');
@@ -39,6 +40,17 @@ function comparableTimestamp(value) {
   return Number.isFinite(time) ? time : null;
 }
 
+function comparableDate(value) {
+  if (value == null) return null;
+  if (value instanceof Date) return Number.isFinite(value.getTime()) ? value.toISOString().slice(0, 10) : null;
+  const text = String(value);
+  return /^\d{4}-\d{2}-\d{2}$/.test(text) ? text : null;
+}
+
+function comparableJson(value) {
+  try { return stableJson(typeof value === 'string' ? JSON.parse(value) : value); } catch { return null; }
+}
+
 function decrypted(value, keys, aad) {
   if (value == null) return null;
   return decryptField(Buffer.isBuffer(value) ? value : Buffer.from(value), keys, aad);
@@ -60,10 +72,26 @@ function assertInstallerMatches(existing, installer, expected, fieldKeys) {
     && address === (String(installer.businessProfile?.address || '').trim() || null)
     && existing.service_area === (String(installer.businessProfile?.serviceArea || '').trim() || null)
     && existing.plan === expected.plan
+    && comparableTimestamp(existing.plan_started_at) === comparableTimestamp(expected.plan_started_at)
+    && comparableDate(existing.paid_through) === expected.paid_through
+    && String(existing.founding_price_kobo ?? '') === String(expected.founding_price_kobo ?? '')
+    && comparableDate(existing.founding_price_until) === expected.founding_price_until
+    && existing.registration_number === expected.registration_number
+    && existing.city === expected.city
+    && existing.state_code === expected.state_code
+    && existing.referral_code === expected.referral_code
+    && existing.slug === expected.slug
+    && existing.show_public_profile === expected.show_public_profile
+    && comparableJson(existing.rates ?? {}) === comparableJson(expected.rates ?? '{}')
+    && Number(existing.margin_floor ?? 0) === Number(expected.margin_floor ?? 0)
     && comparableTimestamp(existing.email_verified_at) === comparableTimestamp(expected.email_verified_at)
     && comparableTimestamp(existing.phone_verified_at) === comparableTimestamp(expected.phone_verified_at)
+    && comparableTimestamp(existing.verified_at) === comparableTimestamp(expected.verified_at)
     && existing.data_use_consent === expected.data_use_consent
-    && existing.whatsapp_e164 === expected.whatsapp_e164;
+    && existing.whatsapp_e164 === expected.whatsapp_e164
+    && Number(existing.version) === Number(expected.version)
+    && comparableTimestamp(existing.created_at) === comparableTimestamp(expected.created_at)
+    && comparableTimestamp(existing.first_quote_reached_customer_at) === comparableTimestamp(expected.first_quote_reached_customer_at);
   if (!matches) throw new Error('Existing normalized installer details differ from the legacy snapshot; reconcile them before backfill.');
 }
 
@@ -79,10 +107,10 @@ async function insertRows(client, table, rows) {
     const placeholders = values.map((_, index) => `$${index + 1}`);
     const conflictTarget = row.id ? '(id)' : row.installer_id ? '(installer_id)' : row.quote_version_id ? '(quote_version_id, position)' : '(project_id, position)';
     const result = await client.query(
-      `INSERT INTO ${table} (${columns.join(', ')}) VALUES (${placeholders.join(', ')}) ON CONFLICT ${conflictTarget} DO NOTHING RETURNING id`,
+      `INSERT INTO ${table} (${columns.join(', ')}) VALUES (${placeholders.join(', ')}) ON CONFLICT ${conflictTarget} DO NOTHING RETURNING 1`,
       values
     );
-    if (result.rowCount === 0 || result.rows?.length === 0) {
+    if (result.rowCount === 0) {
       throw new Error(`Legacy backfill found a pre-existing ${table} row without a matching completion receipt; reconcile before retrying.`);
     }
   }
@@ -97,7 +125,7 @@ async function rowExistsForInstaller(client, schema, table, installerId) {
 }
 
 async function ensureEmptyInstallerDataset(client, schema, installerId) {
-  for (const table of ['customers', 'catalog_items', 'projects', 'quotes', 'invoices']) {
+  for (const table of ['customers', 'catalog_items', 'projects', 'quotes', 'invoices', 'installer_account_state', 'installer_identity_submissions']) {
     if (await rowExistsForInstaller(client, schema, table, installerId)) {
       throw new Error(`Normalized ${table} already exist for this installer without a backfill receipt; reconcile before running backfill.`);
     }
@@ -126,6 +154,8 @@ function reconciliationQuery(schema) {
     sunwise_project_media: `SELECT COUNT(*)::int FROM ${schema}."sunwise_project_media" WHERE installer_id = $1`,
     installer_preferences: `SELECT COUNT(*)::int FROM ${schema}."installer_preferences" WHERE installer_id = $1`,
     copilot_state: `SELECT COUNT(*)::int FROM ${schema}."copilot_state" WHERE installer_id = $1`,
+    installer_account_state: `SELECT COUNT(*)::int FROM ${schema}."installer_account_state" WHERE installer_id = $1`,
+    installer_identity_submissions: `SELECT COUNT(*)::int FROM ${schema}."installer_identity_submissions" WHERE installer_id = $1`,
     legacy_entity_ids: `SELECT COUNT(*)::int FROM ${schema}."legacy_entity_ids" WHERE installer_id = $1`
   };
   return `SELECT ${Object.entries(counts).map(([name, sql]) => `(${sql}) AS "${name}"`).join(',\n')}`;
@@ -248,13 +278,18 @@ async function backfillLegacyInstaller({ pool, installer, fieldKeys, activeKid, 
   if (!pool || typeof pool.connect !== 'function') throw new Error('A PostgreSQL pool is required.');
   const schemaIdentifier = quoteIdentifier(schema);
   const photoIds = new Set(mediaRecords.map(record => record.photoId));
-  const report = analyzeLegacyBackfill({ installers: [installer] }, mediaInPostgres && !mediaRecords.length
-    ? { mediaInPostgres: true, trustMediaInPostgres: true }
-    : { availableMediaIds: photoIds });
+  const report = analyzeLegacyBackfill({ installers: [installer] }, {
+    ...(mediaInPostgres && !mediaRecords.length
+      ? { mediaInPostgres: true, trustMediaInPostgres: true }
+      : { availableMediaIds: photoIds }),
+    dataEncryptionKey
+  });
   if (!report.readyForMapping) {
     const codes = [...new Set(report.blockers.map(item => item.code))].join(', ');
     throw new Error(`Legacy installer data is not safe to map (${codes}). Run the read-only preflight for row details.`);
   }
+  const installerRow = buildLegacyInstallerRow(installer, { fieldKeys, activeKid });
+  const installerState = buildLegacyInstallerState(installer, { fieldKeys, activeKid, dataEncryptionKey });
 
   const client = await pool.connect();
   try {
@@ -291,8 +326,9 @@ async function backfillLegacyInstaller({ pool, installer, fieldKeys, activeKid, 
     }
 
     await ensureEmptyInstallerDataset(client, schemaIdentifier, installer.id);
-    const installerRow = buildLegacyInstallerRow(installer, { fieldKeys, activeKid });
     await insertInstaller(client, schemaIdentifier, installer, installerRow, fieldKeys);
+    await insertRows(client, `${schemaIdentifier}."installer_account_state"`, [installerState.accountState]);
+    await insertRows(client, `${schemaIdentifier}."installer_identity_submissions"`, installerState.identitySubmission ? [installerState.identitySubmission] : []);
     const idMap = await mapLegacyIds(client, installer, installer.workspace, schema);
     const core = buildLegacyCoreRows(installer, { fieldKeys, activeKid, idMap });
     const catalogIds = new Map(installer.workspace.catalog.map((item, index) => [item.id, core.catalogItems[index].id]));
@@ -346,6 +382,8 @@ async function backfillLegacyInstaller({ pool, installer, fieldKeys, activeKid, 
       sunwise_project_media: mediaRows.length,
       installer_preferences: 1,
       copilot_state: workspaceRows.copilotState ? 1 : 0,
+      installer_account_state: 1,
+      installer_identity_submissions: installerState.identitySubmission ? 1 : 0,
       legacy_entity_ids: idMap.size
     });
     await verifyBackfillFinancialInvariants(client, schemaIdentifier, installer.id);
