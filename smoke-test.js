@@ -45,7 +45,9 @@ test('Today dashboard modules are shipped, publicly served, and ordered after pr
   assert.match(html, /styles\.css\?v=115/);
   assert.match(serviceWorker, /app\.js\?v=114/);
   assert.match(html, /app\.js\?v=114/);
-  assert.match(serviceWorker, /sunwise-shell-v125/);
+  assert.match(serviceWorker, /sunwise-shell-v126/);
+  assert.match(serviceWorker, /account-settings\.js\?v=9/);
+  assert.match(html, /account-settings\.js\?v=9/);
   assert.match(serviceWorker, /workspace-today\.js\?v=3/);
 });
 
