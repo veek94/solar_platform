@@ -267,15 +267,19 @@ function showWorkspaceIdentityGate(installer) {
       <section class="auth-card">
         <a class="brand auth-brand" href="/" aria-label="Sunwise home"><span class="brand-mark">☼</span>Sunwise</a>
         <h1>${reviewer ? 'Installer identity review' : 'Verify your installer identity'}</h1>
-        <p>${reviewer ? 'Open Account settings to review installer submissions. This reviewer account is reserved for identity reviews.' : 'Verify your email and business phone, complete your profile, and follow the identity check instructions in Account settings. Your projects will be available after a reviewer approves your check.'}</p>
+        <p>${reviewer ? 'Open Account settings to review installer submissions. This reviewer account is reserved for identity reviews.' : 'Your projects will be available after your identity check is approved.'}</p>
+        <p data-identity-status role="status"${reviewer ? ' hidden' : ''}>${reviewer ? '' : 'Checking verification status…'}</p>
         <button class="button-primary" type="button" data-action="account-settings">Account settings</button>
         <button class="button-quiet" type="button" data-action="check-identity-status">Check status</button>
         <button class="button-quiet" type="button" data-action="logout">Sign out</button>
-        <p data-identity-status role="status" hidden></p>
       </section>
     </main>`;
+  if (!reviewer) {
+    const checkButton = document.querySelector('#workspace-identity-gate [data-action="check-identity-status"]');
+    if (checkButton) return refreshIdentityStatus(checkButton, true);
+  }
 }
-async function refreshIdentityStatus(button) {
+async function refreshIdentityStatus(button, initial = false) {
   const status = button.closest('#workspace-identity-gate')?.querySelector('[data-identity-status]');
   if (!status || button.disabled) return;
   const requestOptions = { credentials: 'same-origin', cache: 'no-store' };
@@ -283,20 +287,23 @@ async function refreshIdentityStatus(button) {
   status.hidden = false;
   status.textContent = 'Checking verification status…';
   try {
-    const account = await fetch('/api/me', requestOptions);
-    if (!button.isConnected) return;
-    if (account.status === 401) {
-      activeInstaller = null;
-      authView = 'login';
-      showAuth('Your session has ended. Sign in to check your verification status.');
-      return;
-    }
-    if (!account.ok) throw new Error('Could not read installer account.');
-    const installer = await account.json();
-    if (!button.isConnected) return;
-    if (!installer.identityVerificationRequired) {
-      await loadInstallerWorkspace(installer);
-      return;
+    let installer = activeInstaller;
+    if (!initial) {
+      const account = await fetch('/api/me', requestOptions);
+      if (!button.isConnected) return;
+      if (account.status === 401) {
+        activeInstaller = null;
+        authView = 'login';
+        showAuth('Your session has ended. Sign in to check your verification status.');
+        return;
+      }
+      if (!account.ok) throw new Error('Could not read installer account.');
+      installer = await account.json();
+      if (!button.isConnected) return;
+      if (!installer.identityVerificationRequired) {
+        await loadInstallerWorkspace(installer);
+        return;
+      }
     }
     const reviewer = installer.identityReviewer === true;
     const response = await fetch(reviewer ? '/api/admin/kyc' : '/api/account/kyc', requestOptions);
@@ -310,14 +317,33 @@ async function refreshIdentityStatus(button) {
         : 'Your review queue has no pending identity requests.';
       return;
     }
-    const reviewStatus = result.kyc?.status;
-    if (reviewStatus === 'Pending verification') status.textContent = 'Your identity review is still pending.';
-    else if (reviewStatus === 'Needs changes') status.textContent = 'Your identity check needs changes. Open Account settings for the next step.';
-    else status.textContent = 'Open Account settings to see what is needed for your identity check.';
+    showInstallerIdentityStatus(status, result);
   } catch {
     if (button.isConnected) status.textContent = 'Could not check verification status. Try again.';
   } finally {
     button.disabled = false;
+  }
+}
+function showInstallerIdentityStatus(status, result) {
+  const reviewStatus = result.kyc?.status;
+  if (reviewStatus === 'Pending verification') {
+    status.textContent = 'Your identity review is still pending.';
+    if (result.mode === 'in-person' && result.contactEmail) {
+      const appointment = document.createElement('a');
+      appointment.href = 'mailto:' + encodeURIComponent(result.contactEmail).replace(/%40/g, '@');
+      appointment.textContent = 'Email VOAL to arrange your ID check';
+      status.append(' ', appointment, ' and bring your original government ID.');
+    }
+  } else if (reviewStatus === 'Needs changes') {
+    status.textContent = 'Your identity check needs changes. Open Account settings for the next step.';
+  } else if (result.intakePaused) {
+    status.textContent = 'Identity checks are paused. Check Account settings for updates.';
+  } else if (result.mode === 'in-person' && result.submissionEnabled) {
+    status.textContent = 'Open Account settings and choose Request in-person ID check.';
+  } else if (result.mode === 'in-person') {
+    status.textContent = 'Verify your email and business phone and complete your profile in Account settings to request a check.';
+  } else {
+    status.textContent = 'Open Account settings to see what is needed for your identity check.';
   }
 }
 document.addEventListener('click', event => {
