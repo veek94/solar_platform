@@ -19,8 +19,7 @@ test('idempotent payment responses use the same JSON-safe values on the first re
           if (sql.includes('SELECT installer_id, command, response FROM "public"."command_log"')) return { rows: [savedCommand] };
           if (sql.includes('SELECT s.id, s.invoice_id')) return { rows: [{ id: 'stage-1', invoice_id: 'invoice-1', installer_id: 'installer-1', invoice_status: 'issued' }] };
           if (sql.includes('INSERT INTO "public"."payments"')) return { rows: [payment] };
-          if (sql.includes('SELECT balance_kobo')) return { rows: [{ balance_kobo: '4000' }] };
-          if (sql.includes('FROM "public"."stage_balances"')) return { rows: [{ settled: 0, total: 1, paid: '6000' }] };
+          if (sql.includes('FROM "public"."stage_balances"')) return { rows: [{ settled: 0, total: 1, paid: '6000', balance_kobo: '4000' }] };
           if (sql.includes('UPDATE "public"."command_log" SET response')) {
             savedCommand.response = JSON.parse(params[1]);
             return { rows: [] };

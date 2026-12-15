@@ -23,8 +23,7 @@ class FakePool {
           return sql.includes('WHERE s.id = $1 AND i.project_id = $2') ? { rows: [{ id: stageId }] } : { rows: [{ id: stageId, invoice_id: 'invoice-1', installer_id: installerId, invoice_status: 'issued' }] };
         }
         if (sql.includes('INSERT INTO "public"."payments"')) return { rows: [{ id: 'payment-1', kind: 'receipt', amount_kobo: '6000', method: 'manual_transfer' }] };
-        if (sql.includes('SELECT balance_kobo')) return { rows: [{ balance_kobo: '4000' }] };
-        if (sql.includes('FROM "public"."stage_balances"')) return { rows: [{ settled: 0, total: 2, paid: '6000' }] };
+        if (sql.includes('FROM "public"."stage_balances"')) return { rows: [{ settled: 0, total: 2, paid: '6000', balance_kobo: '4000' }] };
         if (sql.includes('UPDATE "public"."notices"')) return { rows: [{ id: noticeId, status: params[1], payment_id: params[2] }] };
         return { rows: [] };
       },

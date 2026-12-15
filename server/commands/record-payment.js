@@ -105,18 +105,17 @@ async function recordPaymentWithinTransaction(client, installerId, { stageId, am
     }
   }
 
-  const balanceResult = await client.query(`SELECT balance_kobo FROM ${db}."stage_balances" WHERE stage_id = $1`, [stageId]);
-  if (!balanceResult.rows.length) throw new Error('Payment stage balance was not available.');
-  const balanceKobo = koboNumber(balanceResult.rows[0].balance_kobo, 'Stage balance');
   const statusResult = await client.query(
     `SELECT count(*) FILTER (WHERE b.balance_kobo <= 0)::integer AS settled,
             count(*)::integer AS total,
-            coalesce(sum(b.paid_kobo), 0)::bigint AS paid
+            coalesce(sum(b.paid_kobo), 0)::bigint AS paid,
+            coalesce(sum(b.balance_kobo), 0)::bigint AS balance_kobo
      FROM ${db}."stage_balances" b WHERE b.invoice_id = $1`,
     [stage.invoice_id]
   );
   const totals = statusResult.rows[0];
   const paid = koboNumber(totals.paid, 'Invoice paid total');
+  const balanceKobo = koboNumber(totals.balance_kobo, 'Invoice balance');
   const status = Number(totals.settled) === Number(totals.total) ? 'paid' : paid > 0 ? 'partial' : 'issued';
   await client.query(`UPDATE ${db}."invoices" SET status = $2 WHERE id = $1 AND installer_id = $3 AND status <> 'void'`, [stage.invoice_id, status, installerId]);
   const overpaid = balanceKobo < 0;
@@ -188,20 +187,17 @@ async function reversePayment(pool, installerId, input = {}, { schema = 'public'
        VALUES ($1, 'reversal', $2, $3, $4, $5, $6) RETURNING *`,
       [original.stage_id, amountKobo, paymentId, original.method, installerId, note]
     );
-    const balanceResult = await client.query(
-      `SELECT balance_kobo FROM ${db}."stage_balances" WHERE stage_id = $1`,
-      [original.stage_id]
-    );
-    const balanceKobo = koboNumber(balanceResult.rows[0].balance_kobo, 'Stage balance');
     const statusResult = await client.query(
       `SELECT count(*) FILTER (WHERE b.balance_kobo <= 0)::integer AS settled,
               count(*)::integer AS total,
-              coalesce(sum(b.paid_kobo), 0)::bigint AS paid
+              coalesce(sum(b.paid_kobo), 0)::bigint AS paid,
+              coalesce(sum(b.balance_kobo), 0)::bigint AS balance_kobo
        FROM ${db}."stage_balances" b WHERE b.invoice_id = $1`,
       [original.invoice_id]
     );
     const totals = statusResult.rows[0];
     const paid = koboNumber(totals.paid, 'Invoice paid total');
+    const balanceKobo = koboNumber(totals.balance_kobo, 'Invoice balance');
     const status = Number(totals.settled) === Number(totals.total) ? 'paid' : paid > 0 ? 'partial' : 'issued';
     await client.query(
       `UPDATE ${db}."invoices" SET status = $2 WHERE id = $1 AND installer_id = $3 AND status <> 'void'`,
