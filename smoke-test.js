@@ -21,7 +21,7 @@ const root = __dirname;
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 
 test('all shipped JavaScript files parse before deployment', () => {
-  for (const file of ['server.js', 'server/security.js', 'server/datasheet-lookup.js', 'server/whatsapp-cloud.js', 'postgres-store.js', 'migrate-to-postgres.js', 'rotate-postgres-key.js', 'store-crypto.js', 'shared/sizing.js', 'shared/utils.js', 'shared/today-queue.js', 'sizing-core.js', 'catalog-specs.js', 'quote-review.js', 'app.js', 'account-settings.js', 'catalog-restore.js', 'workspace-features.js', 'workspace-today.js', 'landing.js', 'startup.js', 'dashboard-greeting.js', 'service-worker.js']) {
+  for (const file of ['server.js', 'server/security.js', 'server/datasheet-lookup.js', 'server/whatsapp-cloud.js', 'postgres-store.js', 'migrate-to-postgres.js', 'rotate-postgres-key.js', 'store-crypto.js', 'shared/sizing.js', 'shared/utils.js', 'shared/today-queue.js', 'sizing-core.js', 'catalog-specs.js', 'quote-review.js', 'app.js', 'account-settings.js', 'catalog-restore.js', 'workspace-features.js', 'payment-match.js', 'workspace-today.js', 'landing.js', 'startup.js', 'dashboard-greeting.js', 'service-worker.js']) {
     assert.doesNotThrow(() => new vm.Script(fs.readFileSync(path.join(root, file), 'utf8'), { filename: file }), file);
   }
   const server = fs.readFileSync(path.join(root, 'server.js'), 'utf8');
@@ -41,13 +41,18 @@ test('Today dashboard modules are shipped, publicly served, and ordered after pr
   assert.ok(html.indexOf('workspace-features.js') < html.indexOf('workspace-today.js'), 'WhatsApp project actions extend the fully rendered project link card');
   assert.match(server, /'shared\/today-queue\.js'/);
   assert.match(server, /'workspace-today\.js'/);
-  assert.match(serviceWorker, /styles\.css\?v=115/);
-  assert.match(html, /styles\.css\?v=115/);
+  assert.match(serviceWorker, /styles\.css\?v=116/);
+  assert.match(html, /styles\.css\?v=116/);
   assert.match(serviceWorker, /app\.js\?v=116/);
   assert.match(html, /app\.js\?v=116/);
   assert.match(serviceWorker, /startup\.js\?v=2/);
   assert.match(html, /startup\.js\?v=2/);
-  assert.match(serviceWorker, /sunwise-shell-v129/);
+  assert.match(serviceWorker, /sunwise-shell-v130/);
+  assert.ok(html.indexOf('workspace-features.js') < html.indexOf('payment-match.js') && html.indexOf('payment-match.js') < html.indexOf('workspace-today.js'), 'payment matching extends the invoice screen after base features load');
+  assert.match(server, /'payment-match\.js'/);
+  assert.match(server, /'payment-match\.css'/);
+  assert.match(serviceWorker, /payment-match\.js\?v=1/);
+  assert.match(serviceWorker, /payment-match\.css\?v=1/);
   assert.match(serviceWorker, /account-settings\.js\?v=12/);
   assert.match(html, /account-settings\.js\?v=12/);
   assert.match(serviceWorker, /workspace-today\.js\?v=3/);
@@ -2157,7 +2162,7 @@ test('installer, customer, invoice, security, and production smoke flows', async
   const unsupportedStaticMethod = await fetch(`${dev.base}/styles.css`, { method: 'POST' });
   assert.equal(unsupportedStaticMethod.status, 405);
   assert.match(unsupportedStaticMethod.headers.get('allow'), /GET, HEAD/);
-  for (const path of ['/workspace', '/index.html', '/landing.html', '/landing.js', '/styles.css', '/app.js', '/sizing-core.js', '/catalog-specs.js', '/quote-review.js', '/startup.js', '/dashboard-greeting.js', '/catalog-restore.js', '/manifest.webmanifest', '/sunwise-icon.svg', '/service-worker.js', '/robots.txt']) {
+  for (const path of ['/workspace', '/index.html', '/landing.html', '/landing.js', '/styles.css', '/payment-match.css', '/app.js', '/payment-match.js', '/sizing-core.js', '/catalog-specs.js', '/quote-review.js', '/startup.js', '/dashboard-greeting.js', '/catalog-restore.js', '/manifest.webmanifest', '/sunwise-icon.svg', '/service-worker.js', '/robots.txt']) {
     assert.equal((await fetch(`${dev.base}${path}`)).status, 200, `Linked app resource ${path} must resolve`);
   }
   const health = await fetch(`${dev.base}/healthz`);
