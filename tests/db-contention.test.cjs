@@ -181,10 +181,11 @@ test('relational repository accepts 50 concurrent tenant-scoped writes without l
     assert.equal(firstPayment.balanceKobo, 40);
     assert.equal(firstPayment.overpaid, false);
     const payment = firstPayment.payment;
-    const retriedReference = await recordPayment(pool, installerId, { ...paymentInput, idempotencyKey: randomUUID() }, { schema });
+    const retryKey = randomUUID();
+    const retriedReference = await recordPayment(pool, installerId, { ...paymentInput, idempotencyKey: retryKey }, { schema });
     assert.equal(retriedReference.payment.id, payment.id);
     assert.equal(retriedReference.balanceKobo, 40);
-    await assert.rejects(recordPayment(pool, randomUUID(), paymentInput, { schema }), (error) => error.code === 'idempotency_conflict');
+    await assert.rejects(recordPayment(pool, randomUUID(), { ...paymentInput, idempotencyKey: retryKey }, { schema }), (error) => error.code === 'idempotency_conflict');
     const rejectedNotice = await createTransferNotice(pool, portalToken, {
       stageId: stage.rows[0].id,
       amountKobo: 10,
