@@ -310,6 +310,10 @@ a.text-button{text-decoration:none;display:inline-block}
 .copilot-message-byline{display:flex;justify-content:space-between;gap:12px;align-items:center}
 .copilot-message-byline strong{font-size:11px;color:#43614b}
 .copilot-message-byline time{font-size:10px;color:#8a968d}
+.copilot-quote-proposal ul{display:grid;gap:0;margin:0;padding:0;list-style:none;border:1px solid #e4eae2;border-radius:10px;overflow:hidden}
+.copilot-quote-proposal li,.copilot-proposal-total{display:flex;justify-content:space-between;gap:14px;align-items:center;margin:0;padding:10px 12px;border-bottom:1px solid #e7ece5;color:#34463a;font-size:13px}
+.copilot-quote-proposal li strong,.copilot-proposal-total strong{white-space:nowrap;color:#173d2e}
+.copilot-proposal-total{padding:12px 2px;border:0;font-size:14px;font-weight:700}
 .copilot-modal #copilot-chat-form{position:sticky;bottom:0;grid-template-columns:minmax(0,1fr) auto;align-items:end;padding:10px;border:1px solid #e4eae2;border-radius:12px;background:#fff;box-shadow:0 -6px 20px #fff}
 .copilot-modal #copilot-chat-form>label{grid-column:1/-1}
 .copilot-modal #copilot-chat-form textarea{min-height:60px;max-height:140px}

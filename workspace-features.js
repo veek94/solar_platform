@@ -15,6 +15,7 @@
   let copilotMessages = [];
   let copilotActions = [];
   let copilotProjectId = '';
+  let pendingCopilotQuoteProposal = null;
   let copilotConfigured = false;
   let copilotConsentAccepted = false;
   const el = (selector, root = document) => root.querySelector(selector);
@@ -278,6 +279,11 @@
     root.innerHTML = copilotMessages.map((message, index) => `<div class="copilot-message ${message.role === 'user' ? 'user' : 'assistant'}"><div class="copilot-message-byline"><strong>${message.role === 'user' ? 'You' : 'Sunwise'}</strong>${message.createdAt && Number.isFinite(Date.parse(message.createdAt)) ? `<time>${esc(new Date(message.createdAt).toLocaleString())}</time>` : ''}</div><p>${esc(message.content)}</p>${message.role === 'assistant' && message.actions?.length ? `<div class="copilot-actions">${message.actions.map((action, actionIndex) => `<button type="button" class="button-secondary" data-action="run-copilot-action" data-message-index="${index}" data-action-index="${actionIndex}">${esc(action.label || action.type)}</button>`).join('')}</div>` : ''}</div>`).join('');
     root.scrollTop = root.scrollHeight;
   }
+  function reviewCopilotQuoteProposal(proposal) {
+    pendingCopilotQuoteProposal = proposal;
+    const rows = proposal.items.map(item => `<li><span>${esc(item.label)} × ${Number(item.qty)}</span><strong>${money((Number(item.qty) || 0) * (Number(item.price) || 0))}</strong></li>`).join('');
+    showModal('Review prepared quote', `Draft proposal for ${proposal.projectName}. No changes are saved yet.`, `<div class="copilot-quote-proposal"><ul>${rows}</ul><p class="copilot-proposal-total"><span>Proposed total</span><strong>${money(proposal.total)}</strong></p><div class="notice">Sunwise prepared this from your inventory selling prices. Review every line in the quotation editor. Saving there updates the quote; opening the editor alone does not.</div></div>`, `<button class="button-quiet" data-action="close-modal">Cancel</button><button class="button-primary" data-action="use-copilot-quote-proposal">Review in quote editor</button>`, true);
+  }
   document.addEventListener('click', event => {
     if (event.target.closest('[data-action="open-sunwise-copilot"]')) { openCopilot(); return; }
     if (event.target.id === 'sunwise-copilot-overlay') { closeCopilotPanel(); return; }
@@ -296,6 +302,13 @@
     }
     const actionButton = event.target.closest('[data-action="run-copilot-action"]'); if (!actionButton) return;
     const action = copilotMessages[Number(actionButton.dataset.messageIndex)]?.actions?.[Number(actionButton.dataset.actionIndex)]; if (!action) return;
+    if (action.type === 'prepare_quote_change') {
+      closeCopilotPanel(); closeModal();
+      fetch('/api/copilot/proposals/redeem', { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ proposalId: action.proposalId }) })
+        .then(async response => { const result = await response.json(); if (!response.ok) throw new Error(result.error || 'This quote proposal is unavailable.'); reviewCopilotQuoteProposal(result); })
+        .catch(error => toast(error.message, true));
+      return;
+    }
     closeCopilotPanel(); closeModal();
     if (action.type === 'navigate') setView(action.view);
     else if (action.type === 'new_project') newProjectModal();
@@ -308,6 +321,12 @@
       if (action.type === 'open_journal') { detailTab = 'journal'; renderProjectModal(project); }
       if (action.type === 'invoice_project') { closeModal(); if (typeof invoiceChoiceModal === 'function') invoiceChoiceModal(project); else toast('Open Invoices to prepare a draft invoice.'); }
     }
+  });
+  document.addEventListener('click', event => {
+    if (!event.target.closest('[data-action="use-copilot-quote-proposal"]')) return;
+    const proposal = pendingCopilotQuoteProposal;
+    if (!proposal) { toast('This proposal is no longer available. Ask Sunwise to prepare it again.', true); return; }
+    editQuoteModal(proposal.projectId, proposal.items, proposal.baseRevision);
   });
   document.addEventListener('keydown', event => {
     if (event.key === 'Escape' && el('#sunwise-copilot-overlay')) { event.preventDefault(); closeCopilotPanel(); }
