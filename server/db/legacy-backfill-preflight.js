@@ -1,6 +1,7 @@
 'use strict';
 
 const { storedPasswordKdf } = require('../security');
+const { verifyLegacyKycDocuments } = require('./legacy-installer-state');
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const PASSWORD_SALT = /^[a-f0-9]{32}$/i;
@@ -47,9 +48,27 @@ function validIsoTimestamp(value) {
     && Number.isFinite(Date.parse(value));
 }
 function validLegacyTimestamp(value) { return validIsoDate(value) || validIsoTimestamp(value); }
+function validStoredTimestamp(value) {
+  if (typeof value === 'number' && Number.isFinite(value)) return Number.isFinite(new Date(value).getTime());
+  return validIsoTimestamp(value);
+}
 function validOptionalText(value, maxLength) {
   return value == null || value === ''
     || (typeof value === 'string' && value.length <= maxLength && !/[\u0000-\u001f]/.test(value));
+}
+function validEncryptedKycDocument(document) {
+  if (!isRecord(document) || !['front', 'back'].includes(document.slot)
+    || typeof document.name !== 'string' || !document.name.trim() || document.name.length > 100
+    || !['application/pdf', 'image/jpeg', 'image/png'].includes(document.contentType)
+    || !isRecord(document.encrypted)) return false;
+  const { iv, tag, data } = document.encrypted;
+  if (typeof iv !== 'string' || !/^[A-Za-z0-9+/]{16}$/.test(iv)
+    || typeof tag !== 'string' || !/^[A-Za-z0-9+/]{22}==$/.test(tag)
+    || typeof data !== 'string' || !data.length || data.length > 5_600_000 || data.length % 4 !== 0
+    || !/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(data)) return false;
+  return Buffer.from(iv, 'base64').length === 12
+    && Buffer.from(tag, 'base64').length === 16
+    && Buffer.from(data, 'base64').toString('base64') === data;
 }
 function jsonWithinLimit(value, maxBytes) {
   try { const encoded = JSON.stringify(value); return encoded !== undefined && Buffer.byteLength(encoded) <= maxBytes; }
@@ -60,9 +79,9 @@ function jsonWithinLimit(value, maxBytes) {
  * Read-only validation for a legacy workspace snapshot before relational backfill.
  * Findings deliberately contain entity names and row numbers only; never PII or source values.
  */
-function analyzeLegacyBackfill(store, { availableMediaIds, mediaInPostgres = false, trustMediaInPostgres = false } = {}) {
+function analyzeLegacyBackfill(store, { availableMediaIds, mediaInPostgres = false, trustMediaInPostgres = false, dataEncryptionKey = '' } = {}) {
   const blockers = [];
-  const counts = { installers: 0, projects: 0, appliances: 0, catalogItems: 0, quotes: 0, quoteVersions: 0, quoteLines: 0, invoices: 0, invoiceLines: 0, payments: 0, messages: 0, notices: 0, customerLinks: 0, designs: 0, journalEntries: 0, photos: 0 };
+  const counts = { installers: 0, accountStates: 0, identitySubmissions: 0, sessions: 0, projects: 0, appliances: 0, catalogItems: 0, quotes: 0, quoteVersions: 0, quoteLines: 0, invoices: 0, invoiceLines: 0, payments: 0, messages: 0, notices: 0, customerLinks: 0, designs: 0, journalEntries: 0, photos: 0 };
   let currentInstallerRow = 0;
   const add = (entity, row, code) => blockers.push({ entity, row, code, ...(currentInstallerRow ? { installerRow: currentInstallerRow } : {}) });
   if (!isRecord(store) || !Array.isArray(store.installers)) {
@@ -72,13 +91,17 @@ function analyzeLegacyBackfill(store, { availableMediaIds, mediaInPostgres = fal
   counts.installers = store.installers.length;
   const emailKeys = new Set();
   const installerIds = new Set();
+  const installerRows = new Map();
   store.installers.forEach((installer, installerIndex) => {
     const installerRow = installerIndex + 1;
     currentInstallerRow = installerRow;
     if (!isRecord(installer)) { add('installer', installerRow, 'invalid_record'); return; }
     if (!UUID.test(String(installer.id || ''))) add('installer', installerRow, 'invalid_id');
     else if (installerIds.has(installer.id.toLowerCase())) add('installer', installerRow, 'duplicate_id');
-    else installerIds.add(installer.id.toLowerCase());
+    else {
+      installerIds.add(installer.id.toLowerCase());
+      installerRows.set(installer.id.toLowerCase(), installerRow);
+    }
     if (!validEmail(installer.email)) add('installer', installerRow, 'invalid_email');
     else {
       const email = installer.email.trim().toLowerCase();
@@ -87,6 +110,55 @@ function analyzeLegacyBackfill(store, { availableMediaIds, mediaInPostgres = fal
     }
     if (!PASSWORD_SALT.test(String(installer.salt || '')) || !PASSWORD_HASH.test(String(installer.passwordHash || '')) || !storedPasswordKdf(installer)) {
       add('installer', installerRow, 'invalid_password_credential');
+    }
+    counts.accountStates += 1;
+    if (!validStoredTimestamp(installer.createdAt)) add('installer', installerRow, installer.createdAt == null ? 'missing_created_at' : 'invalid_created_at');
+    if (installer.plan != null && !['free', 'pro', 'founding'].includes(installer.plan)) add('installer', installerRow, 'invalid_plan');
+    if (installer.planStartedAt != null && !validStoredTimestamp(installer.planStartedAt)) add('installer', installerRow, 'invalid_plan_start');
+    if (installer.paidThrough != null && !validIsoDate(installer.paidThrough)) add('installer', installerRow, 'invalid_paid_through');
+    if (installer.foundingPriceUntil != null && !validIsoDate(installer.foundingPriceUntil)) add('installer', installerRow, 'invalid_founding_price_expiry');
+    const foundingPrice = installer.foundingPriceKobo == null || installer.foundingPriceKobo === '' ? null : Number(installer.foundingPriceKobo);
+    if (foundingPrice !== null && (!Number.isSafeInteger(foundingPrice) || foundingPrice < 1)) add('installer', installerRow, 'invalid_founding_price');
+    if ((foundingPrice === null) !== (installer.foundingPriceUntil == null)) add('installer', installerRow, 'incomplete_founding_price');
+    if (installer.version != null && (!Number.isInteger(Number(installer.version)) || Number(installer.version) < 1 || Number(installer.version) > 2_147_483_647)) add('installer', installerRow, 'invalid_version');
+    if (installer.firstQuoteReachedCustomerAt != null && !validStoredTimestamp(installer.firstQuoteReachedCustomerAt)) add('installer', installerRow, 'invalid_first_quote_timestamp');
+    if (installer.rates != null && (!isRecord(installer.rates) || !jsonWithinLimit(installer.rates, 100_000))) add('installer', installerRow, 'invalid_rates');
+    if (installer.marginFloor != null && (!Number.isFinite(Number(installer.marginFloor)) || Number(installer.marginFloor) < 0 || Number(installer.marginFloor) > 1)) add('installer', installerRow, 'invalid_margin_floor');
+    for (const [field, code] of [['passwordReset', 'invalid_password_reset'], ['contactVerificationChallenges', 'invalid_contact_challenges'], ['whatsappAiConsent', 'invalid_whatsapp_consent']]) {
+      const value = installer[field];
+      if (value == null) continue;
+      if (field === 'passwordReset') {
+        if (!isRecord(value) || !/^[a-f0-9]{64}$/i.test(String(value.hash || '')) || !validStoredTimestamp(value.expiresAt)) add('installer', installerRow, code);
+      } else if (!isRecord(value) || !jsonWithinLimit(value, 1_000_000)) add('installer', installerRow, code);
+    }
+    if (installer.whatsappInbox != null && (!Array.isArray(installer.whatsappInbox) || installer.whatsappInbox.length > 100 || !jsonWithinLimit(installer.whatsappInbox, 1_000_000))) add('installer', installerRow, 'invalid_whatsapp_inbox');
+    if (installer.kyc != null) {
+      counts.identitySubmissions += 1;
+      const submission = installer.kyc;
+      if (!isRecord(submission) || !['Pending verification', 'Verified', 'Needs changes'].includes(submission.status)
+        || typeof submission.documentType !== 'string' || !submission.documentType.trim() || submission.documentType.length > 80
+        || !validIsoTimestamp(submission.submittedAt)
+        || (submission.expiresAt != null && !validIsoTimestamp(submission.expiresAt))
+        || (submission.reviewedAt != null && !validIsoTimestamp(submission.reviewedAt))
+        || (submission.status === 'Verified' && (!validIsoTimestamp(submission.reviewedAt) || typeof submission.reviewedBy !== 'string' || !submission.reviewedBy.trim()))
+        || (submission.reviewNote != null && (typeof submission.reviewNote !== 'string' || submission.reviewNote.length > 500))
+        || (submission.reviewedBy != null && (typeof submission.reviewedBy !== 'string' || submission.reviewedBy.length > 254))
+        || !Array.isArray(submission.documents) || !submission.documents.length || submission.documents.length > 2) add('identity_submission', 1, 'invalid_identity_submission');
+      else {
+        const slots = new Set();
+        for (const document of submission.documents) {
+          if (!validEncryptedKycDocument(document) || slots.has(document.slot)) add('identity_submission', 1, 'invalid_identity_document');
+          else slots.add(document.slot);
+        }
+        if (!slots.has('front')) add('identity_submission', 1, 'missing_front_document');
+        if (submission.documents.every(validEncryptedKycDocument) && slots.size === submission.documents.length && slots.has('front')) {
+          if (!dataEncryptionKey) add('identity_submission', 1, 'identity_document_key_required');
+          else {
+            try { verifyLegacyKycDocuments(installer.id, submission.documents, dataEncryptionKey); }
+            catch { add('identity_submission', 1, 'identity_document_verification_failed'); }
+          }
+        }
+      }
     }
     if (typeof installer.name !== 'string' || !installer.name.trim() || installer.name.trim().length > 100) add('installer', installerRow, 'invalid_installer_name');
     const businessName = String(installer.businessProfile?.businessName || installer.name || '').trim();
@@ -460,6 +532,30 @@ function analyzeLegacyBackfill(store, { availableMediaIds, mediaInPostgres = fal
       }
     });
   });
+
+  if (store.sessions != null && !Array.isArray(store.sessions)) add('session', 0, 'invalid_sessions');
+  else {
+    const sessionHashes = new Set();
+    for (const [index, session] of (store.sessions || []).entries()) {
+      const ownerRow = installerRows.get(String(session?.installerId || '').toLowerCase()) || 0;
+      currentInstallerRow = ownerRow;
+      if (!isRecord(session) || !/^[a-f0-9]{64}$/i.test(String(session.hash || ''))
+        || !Number.isSafeInteger(session.expires) || session.expires <= 0
+        || !Number.isFinite(new Date(session.expires).getTime())) {
+        add('session', index + 1, 'invalid_session');
+        continue;
+      }
+      const hash = session.hash.toLowerCase();
+      if (sessionHashes.has(hash)) add('session', index + 1, 'duplicate_session_hash');
+      else sessionHashes.add(hash);
+      if (!UUID.test(String(session.installerId || '')) || !installerIds.has(String(session.installerId).toLowerCase())) {
+        add('session', index + 1, 'missing_session_installer');
+        continue;
+      }
+      counts.sessions++;
+    }
+  }
+  currentInstallerRow = 0;
 
   return { readyForMapping: blockers.length === 0, counts, blockers };
 }

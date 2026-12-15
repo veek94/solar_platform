@@ -2,11 +2,13 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const { createCipheriv } = require('node:crypto');
 const { backfillLegacyInstaller, sourceHash } = require('../server/db/legacy-backfill');
 
 const installer = {
   id: '2a8db0b4-d301-41d8-a42e-cc86095c24ce',
   name: 'Demo installer', email: 'installer@example.test',
+  createdAt: '2026-11-30T10:00:00.000Z',
   salt: 'a'.repeat(32), passwordHash: 'b'.repeat(128),
   businessProfile: { businessName: 'Demo Solar', phone: '+2348012345678', address: 'One Example Road', serviceArea: 'Lagos' },
   workspace: {
@@ -64,6 +66,21 @@ function fakePool(options) {
 }
 
 const encryption = { fieldKeys: { 1: Buffer.alloc(32, 7) }, activeKid: 1 };
+const dataKey = Buffer.alloc(32, 11);
+
+function encryptedIdentityDocument(installerId, slot = 'front') {
+  const iv = Buffer.alloc(12, slot === 'front' ? 3 : 4);
+  const bytes = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
+  const cipher = createCipheriv('aes-256-gcm', dataKey, iv);
+  cipher.setAAD(Buffer.from(`sunwise-kyc-v1:${installerId}:${slot}`, 'utf8'));
+  const ciphertext = Buffer.concat([cipher.update(bytes), cipher.final()]);
+  return {
+    slot,
+    name: `${slot}.png`,
+    contentType: 'image/png',
+    encrypted: { iv: iv.toString('base64'), tag: cipher.getAuthTag().toString('base64'), data: ciphertext.toString('base64') }
+  };
+}
 
 test('transactional backfill writes dependencies in order and records a retry receipt', async () => {
   const { client, pool } = fakePool();
@@ -76,11 +93,52 @@ test('transactional backfill writes dependencies in order and records a retry re
   const writes = client.queries.filter(query => query.sql.includes('INSERT INTO "sunwise_test".') && !query.sql.includes('legacy_entity_ids') && !query.sql.includes('legacy_backfills'));
   const tableOrder = writes.map(query => query.sql.match(/INSERT INTO "sunwise_test"\."([a-z_]+)"/)?.[1]).filter(Boolean);
   assert.deepEqual(tableOrder, [
-    'installers', 'customers', 'catalog_items', 'projects', 'designs', 'quotes', 'quotes',
+    'installers', 'installer_account_state', 'customers', 'catalog_items', 'projects', 'designs', 'quotes', 'quotes',
     'quote_versions', 'quote_versions', 'quote_lines', 'quote_lines', 'invoices', 'invoice_stages', 'payments', 'installer_preferences'
   ]);
   const payloads = JSON.stringify(client.queries.map(query => query.values));
   assert.doesNotMatch(payloads, /One Example Road|\+2348012345678|\+2348098765432|customer@example\.test/);
+});
+
+test('transactional backfill preserves and reconciles installer sessions by hash', async () => {
+  const session = { hash: 'c'.repeat(64), installerId: installer.id, expires: Date.now() + 60_000 };
+  const { client, pool } = fakePool();
+  const result = await backfillLegacyInstaller({ pool, installer: structuredClone(installer), sessions: [session], ...encryption });
+  assert.equal(result.entityCounts.sessions, 1);
+  const insert = client.queries.find(query => query.sql.includes('INSERT INTO "public"."sessions"'));
+  assert.ok(insert);
+  assert.deepEqual(insert.values[0], Buffer.from(session.hash, 'hex'));
+  assert.equal(insert.values[1], installer.id);
+  assert.ok(client.queries.some(query => query.sql.includes('AS "sessions"')));
+  assert.doesNotMatch(JSON.stringify(client.queries.map(query => query.values)), /raw-session-token/);
+
+  const changed = structuredClone(session);
+  changed.expires += 1;
+  const changedDigest = sourceHash(installer, [], [changed]);
+  const originalDigest = sourceHash(installer, [], [session]);
+  assert.notDeepEqual(changedDigest, originalDigest);
+});
+
+test('transactional backfill writes and reconciles authenticated KYC state', async () => {
+  const snapshot = structuredClone(installer);
+  snapshot.kyc = {
+    status: 'Pending verification', documentType: 'National ID (NIN)', submittedAt: '2026-12-03T10:00:00.000Z',
+    documents: [encryptedIdentityDocument(snapshot.id)]
+  };
+  const { client, pool } = fakePool();
+  const result = await backfillLegacyInstaller({
+    pool, installer: snapshot, ...encryption, schema: 'sunwise_test', dataEncryptionKey: dataKey.toString('base64')
+  });
+  assert.equal(result.entityCounts.identitySubmissions, 1);
+  assert.ok(client.queries.some(query => query.sql.includes('INSERT INTO "sunwise_test"."installer_identity_submissions"')));
+  assert.ok(client.queries.some(query => query.sql.startsWith('SELECT (SELECT COUNT(*)::int') && query.sql.includes('installer_identity_submissions')));
+  assert.doesNotMatch(JSON.stringify(client.queries.map(query => query.values)), /front\.png/);
+
+  const { client: rejectedClient, pool: rejectedPool } = fakePool();
+  await assert.rejects(backfillLegacyInstaller({
+    pool: rejectedPool, installer: snapshot, ...encryption, dataEncryptionKey: Buffer.alloc(32, 12).toString('base64')
+  }), /not safe to map \(identity_document_verification_failed\)/);
+  assert.equal(rejectedClient.queries.length, 0);
 });
 
 test('identical prior backfill is skipped while changed source snapshots are refused', async () => {

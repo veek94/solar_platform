@@ -25,7 +25,7 @@ function main(argv = process.argv.slice(2), env = process.env) {
     dataDir: env.DATA_DIR,
     dataEncryptionKey: env.DATA_ENCRYPTION_KEY
   }));
-  const mediaOptions = { availableMediaIds: new Set(media.map(item => item.photoId)) };
+  const mediaOptions = { availableMediaIds: new Set(media.map(item => item.photoId)), dataEncryptionKey: env.DATA_ENCRYPTION_KEY || '' };
   const report = analyzeLegacyBackfill(store, mediaOptions);
   process.stdout.write(`${JSON.stringify(report, null, 2)}\n`);
   if (!report.readyForMapping) process.exitCode = 2;

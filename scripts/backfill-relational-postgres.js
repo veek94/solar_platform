@@ -22,8 +22,8 @@ async function main(argv = process.argv.slice(2), env = process.env) {
   })]));
   const sourceMedia = [...mediaByInstaller.values()].flat();
   const mediaOptions = env.STORAGE_BACKEND === 'postgres' && sourceMedia.length === 0
-    ? { mediaInPostgres: true, trustMediaInPostgres: true }
-    : { availableMediaIds: new Set(sourceMedia.map(item => item.photoId)) };
+    ? { mediaInPostgres: true, trustMediaInPostgres: true, dataEncryptionKey: env.DATA_ENCRYPTION_KEY || '' }
+    : { availableMediaIds: new Set(sourceMedia.map(item => item.photoId)), dataEncryptionKey: env.DATA_ENCRYPTION_KEY || '' };
   const preflight = analyzeLegacyBackfill(store, mediaOptions);
   process.stdout.write(`${JSON.stringify(preflight, null, 2)}\n`);
   if (!preflight.readyForMapping) throw new Error('Backfill stopped: resolve all preflight findings before writing to PostgreSQL.');
@@ -45,6 +45,7 @@ async function main(argv = process.argv.slice(2), env = process.env) {
       results.push(await backfillLegacyInstaller({
         pool,
         installer,
+        sessions: store.sessions.filter(session => String(session?.installerId || '').toLowerCase() === installer.id.toLowerCase()),
         fieldKeys,
         activeKid,
         schema,
