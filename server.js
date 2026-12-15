@@ -161,9 +161,9 @@ const loginIpLimit = Math.min(1000, Math.max(1, Number(process.env.LOGIN_IP_LIMI
 const loginAccountLockBaseSeconds = 60;
 const loginAccountLockMaxSeconds = 900;
 const loginIpWindowMs = 15 * 60 * 1000;
-// Government ID intake stays disabled in production until the dedicated review
-// and retention controls are ready. Local/test workspaces may opt in.
-const featureIdUpload = !production && String(process.env.FEATURE_ID_UPLOAD || 'true').toLowerCase() !== 'false';
+// Production requires a separate opt-in so older FEATURE_ID_UPLOAD settings cannot start ID intake.
+const featureIdUpload = String(process.env.FEATURE_ID_UPLOAD || 'true').toLowerCase() !== 'false'
+  && (!production || (process.env.KYC_PRODUCTION_ENABLED === 'true' && !!encryptionKey && !!kycRetentionDays && !!kycReviewerInstallerId));
 const smsVerificationLimit = Math.min(100, Math.max(1, Number(process.env.SMS_VERIFICATION_LIMIT) || 3));
 const idUploadDailyLimit = Math.min(100, Math.max(1, Number(process.env.ID_UPLOAD_DAILY_LIMIT) || 10));
 const aiCallsHourlyLimit = Math.min(1000, Math.max(1, Number(process.env.AI_CALLS_HOURLY_LIMIT) || 30));
@@ -463,6 +463,12 @@ function encryptKycDocument(installerId, slot, value) {
   cipher.setAAD(Buffer.from(`sunwise-kyc-v1:${installerId}:${slot}`, 'utf8'));
   const encrypted = Buffer.concat([cipher.update(value), cipher.final()]);
   return { iv: iv.toString('base64'), tag: cipher.getAuthTag().toString('base64'), data: encrypted.toString('base64') };
+}
+async function productionKycPrivacyUrl() {
+  const business = publicBusinessOrNull(await loadConfigValue('public_business'));
+  if (!business) return null;
+  const data = await readStore();
+  return data.installers.some(installer => installer.id === kycReviewerInstallerId) ? business.privacyUrl : null;
 }
 function isKycReviewer(installer) {
   if (kycReviewerInstallerId) return String(installer?.id || '') === kycReviewerInstallerId;
@@ -1820,7 +1826,9 @@ async function handleApi(req, res) {
       const submission = installer.kyc || null;
       const reviewer = isKycReviewer(installer);
       const contacts = contactVerificationStatus(installer);
-      return json(res, 200, { kyc: submission ? { status: submission.status, documentType: submission.documentType, submittedAt: submission.submittedAt, expiresAt: submission.expiresAt || null, reviewNote: submission.reviewNote || '', reviewedAt: submission.reviewedAt || null, documents: (submission.documents || []).map(doc => ({ slot: doc.slot, name: doc.name })) } : null, installerId: installer.id, reviewerConfigured: !!kycReviewerInstallerId, retentionDays: kycRetentionDays || null, reviewer, contacts, submissionEnabled: !reviewer && !!encryptionKey && (!production || (contacts.canSubmitKyc && !!kycRetentionDays && !!kycReviewerInstallerId)) });
+      const privacyUrl = production ? await productionKycPrivacyUrl() : null;
+      const intakePaused = production && !privacyUrl;
+      return json(res, 200, { kyc: submission ? { status: submission.status, documentType: submission.documentType, submittedAt: submission.submittedAt, expiresAt: submission.expiresAt || null, reviewNote: submission.reviewNote || '', reviewedAt: submission.reviewedAt || null, documents: (submission.documents || []).map(doc => ({ slot: doc.slot, name: doc.name })) } : null, installerId: installer.id, reviewerConfigured: !!kycReviewerInstallerId, retentionDays: kycRetentionDays || null, reviewer, contacts, privacyUrl, intakePaused, submissionEnabled: !reviewer && !!encryptionKey && !intakePaused && (!production || contacts.canSubmitKyc) });
     }
     if (method === 'GET' && pathname === '/api/admin/kyc') {
       if (!isKycReviewer(installer)) return json(res, 403, { error: 'KYC review access is not enabled for this account.' });
@@ -1866,10 +1874,10 @@ async function handleApi(req, res) {
     }
     if (method === 'POST' && pathname === '/api/account/kyc') {
       if (!encryptionKey) return json(res, 503, { error: 'Government ID uploads require encrypted server storage. Configure DATA_ENCRYPTION_KEY before submitting documents.' });
-      if (production && !kycRetentionDays) return json(res, 503, { error: 'ID submissions are paused until KYC_RETENTION_DAYS is configured and the retention period is included in your privacy notice.' });
-      if (production && !kycReviewerInstallerId) return json(res, 503, { error: 'ID submissions are paused until KYC_REVIEWER_INSTALLER_ID is set to the designated account ID.' });
-      if (production && !contactVerificationStatus(installer).canSubmitKyc) return json(res, 409, { error: 'Complete the installer name, business name, and address, then verify the account email and business phone before submitting KYC.' });
       if (isKycReviewer(installer)) return json(res, 403, { error: 'The designated reviewer account cannot submit identity documents for review.' });
+      if (production && !(await productionKycPrivacyUrl())) return json(res, 503, { error: 'Identity document submissions are paused while Sunwise sets up its reviewer and privacy notice.' });
+      const incompleteKycContacts = 'Complete the installer name, business name, and address, then verify the account email and business phone before submitting KYC.';
+      if (production && !contactVerificationStatus(installer).canSubmitKyc) return json(res, 409, { error: incompleteKycContacts });
       const rate = await takePersistentRateLimit(`upload:installer:${installer.id}`, idUploadDailyLimit, 24 * 60 * 60 * 1000);
       if (!rate.allowed) return json(res, 429, { error: 'Daily ID submission limit reached. Try again tomorrow.' }, { 'Retry-After': String(rate.retryAfter) });
       const body = await requestJson(req, 11_500_000);
@@ -1888,9 +1896,13 @@ async function handleApi(req, res) {
       const result = await updateStore(data => {
         const target = data.installers.find(x => x.id === installer.id);
         if (!target) return { notFound: true };
+        if (production && !contactVerificationStatus(target).canSubmitKyc) return { contactsIncomplete: true };
+        if (production && !data.installers.some(item => item.id === kycReviewerInstallerId)) return { reviewerUnavailable: true };
         target.kyc = { status: 'Pending verification', documentType: body.documentType, submittedAt: submittedAt.toISOString(), expiresAt, documents };
         return { kyc: { status: target.kyc.status, documentType: target.kyc.documentType, submittedAt: target.kyc.submittedAt, expiresAt: target.kyc.expiresAt, documents: documents.map(doc => ({ slot: doc.slot, name: doc.name })) } };
       });
+      if (result.contactsIncomplete) return json(res, 409, { error: incompleteKycContacts });
+      if (result.reviewerUnavailable) return json(res, 503, { error: 'Identity document submissions are paused while Sunwise sets up its reviewer.' });
       return result.notFound ? json(res, 401, { error: 'Sign in again to submit verification documents.' }) : json(res, 201, result);
     }
     if (method === 'DELETE' && pathname === '/api/account/kyc') {
