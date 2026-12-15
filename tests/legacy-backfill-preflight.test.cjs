@@ -35,7 +35,7 @@ function fixture() {
 test('relational backfill preflight counts safe legacy entities without exposing their values', () => {
   const report = analyzeLegacyBackfill(fixture());
   assert.equal(report.readyForMapping, true);
-  assert.deepEqual(report.counts, { installers: 1, accountStates: 1, identitySubmissions: 0, projects: 1, appliances: 0, catalogItems: 1, quotes: 2, quoteVersions: 2, quoteLines: 1, invoices: 1, invoiceLines: 1, payments: 1, messages: 0, notices: 0, customerLinks: 0, designs: 0, journalEntries: 0, photos: 0 });
+  assert.deepEqual(report.counts, { installers: 1, accountStates: 1, identitySubmissions: 0, sessions: 0, projects: 1, appliances: 0, catalogItems: 1, quotes: 2, quoteVersions: 2, quoteLines: 1, invoices: 1, invoiceLines: 1, payments: 1, messages: 0, notices: 0, customerLinks: 0, designs: 0, journalEntries: 0, photos: 0 });
   assert.deepEqual(report.blockers, []);
   assert.doesNotMatch(JSON.stringify(report), /installer@example|Demo customer|Example inverter|TX-1/);
 });
@@ -90,6 +90,25 @@ test('preflight rejects missing or duplicate installer identity records', () => 
   assert.equal(report.readyForMapping, false);
   assert.ok(report.blockers.some(item => item.entity === 'installer' && item.code === 'duplicate_id'));
   assert.ok(report.blockers.some(item => item.entity === 'installer' && item.code === 'duplicate_email'));
+});
+
+test('preflight validates and counts installer sessions without revealing token hashes', () => {
+  const store = fixture();
+  store.sessions = [{ hash: 'a'.repeat(64), installerId: store.installers[0].id, expires: 1_900_000_000_000 }];
+  const valid = analyzeLegacyBackfill(store);
+  assert.equal(valid.readyForMapping, true);
+  assert.equal(valid.counts.sessions, 1);
+  assert.doesNotMatch(JSON.stringify(valid), /a{20}/);
+
+  store.sessions.push({ hash: 'a'.repeat(64), installerId: store.installers[0].id, expires: 1_900_000_000_001 });
+  store.sessions.push({ hash: 'b'.repeat(64), installerId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', expires: 1_900_000_000_000 });
+  store.sessions.push({ hash: 'bad', installerId: store.installers[0].id, expires: 1_900_000_000_000 });
+  const invalid = analyzeLegacyBackfill(store);
+  assert.equal(invalid.readyForMapping, false);
+  assert.ok(invalid.blockers.some(item => item.code === 'duplicate_session_hash'));
+  assert.ok(invalid.blockers.some(item => item.code === 'missing_session_installer'));
+  assert.ok(invalid.blockers.some(item => item.code === 'invalid_session'));
+  assert.doesNotMatch(JSON.stringify(invalid), /a{20}|b{20}/);
 });
 
 test('preflight blocks absent installer timestamps and malformed private account state without exposing values', () => {

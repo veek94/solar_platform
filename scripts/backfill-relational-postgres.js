@@ -45,6 +45,7 @@ async function main(argv = process.argv.slice(2), env = process.env) {
       results.push(await backfillLegacyInstaller({
         pool,
         installer,
+        sessions: store.sessions.filter(session => String(session?.installerId || '').toLowerCase() === installer.id.toLowerCase()),
         fieldKeys,
         activeKid,
         schema,

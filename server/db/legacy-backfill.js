@@ -3,6 +3,7 @@
 const { createHash } = require('node:crypto');
 const { buildLegacyInstallerRow } = require('./legacy-installer-row');
 const { buildLegacyInstallerState } = require('./legacy-installer-state');
+const { buildLegacySessionRows } = require('./legacy-sessions');
 const { buildLegacyCoreRows } = require('./legacy-core-rows');
 const { buildLegacyFinancialRows, revisionChains } = require('./legacy-financial-rows');
 const { buildLegacyWorkspaceRows } = require('./legacy-workspace-rows');
@@ -25,13 +26,16 @@ function stableJson(value) {
   return JSON.stringify(value);
 }
 
-function sourceHash(installer, mediaRecords = []) {
+function sourceHash(installer, mediaRecords = [], sessions = []) {
   const mediaDigests = [...mediaRecords].map(record => ({
     photoId: record.photoId,
     projectId: record.projectId,
     payloadSha256: createHash('sha256').update(record.payload).digest('hex')
   })).sort((a, b) => `${a.projectId}\0${a.photoId}`.localeCompare(`${b.projectId}\0${b.photoId}`));
-  return createHash('sha256').update(stableJson({ installer, mediaDigests })).digest();
+  const sessionState = sessions.filter(session => String(session?.installerId || '').toLowerCase() === String(installer?.id || '').toLowerCase())
+    .map(session => ({ hash: String(session.hash || '').toLowerCase(), expires: session.expires }))
+    .sort((a, b) => a.hash.localeCompare(b.hash));
+  return createHash('sha256').update(stableJson({ installer, mediaDigests, sessionState })).digest();
 }
 
 function comparableTimestamp(value) {
@@ -125,7 +129,7 @@ async function rowExistsForInstaller(client, schema, table, installerId) {
 }
 
 async function ensureEmptyInstallerDataset(client, schema, installerId) {
-  for (const table of ['customers', 'catalog_items', 'projects', 'quotes', 'invoices', 'installer_account_state', 'installer_identity_submissions']) {
+  for (const table of ['sessions', 'customers', 'catalog_items', 'projects', 'quotes', 'invoices', 'installer_account_state', 'installer_identity_submissions']) {
     if (await rowExistsForInstaller(client, schema, table, installerId)) {
       throw new Error(`Normalized ${table} already exist for this installer without a backfill receipt; reconcile before running backfill.`);
     }
@@ -156,6 +160,7 @@ function reconciliationQuery(schema) {
     copilot_state: `SELECT COUNT(*)::int FROM ${schema}."copilot_state" WHERE installer_id = $1`,
     installer_account_state: `SELECT COUNT(*)::int FROM ${schema}."installer_account_state" WHERE installer_id = $1`,
     installer_identity_submissions: `SELECT COUNT(*)::int FROM ${schema}."installer_identity_submissions" WHERE installer_id = $1`,
+    sessions: `SELECT COUNT(*)::int FROM ${schema}."sessions" WHERE installer_id = $1`,
     legacy_entity_ids: `SELECT COUNT(*)::int FROM ${schema}."legacy_entity_ids" WHERE installer_id = $1`
   };
   return `SELECT ${Object.entries(counts).map(([name, sql]) => `(${sql}) AS "${name}"`).join(',\n')}`;
@@ -274,11 +279,23 @@ async function insertInstaller(client, schema, installer, row, fieldKeys) {
   );
 }
 
-async function backfillLegacyInstaller({ pool, installer, fieldKeys, activeKid, schema = 'public', mediaRecords = [], mediaInPostgres = false, dataEncryptionKey = '' }) {
+async function insertSessionRows(client, schema, rows) {
+  for (const row of rows) {
+    const inserted = await client.query(
+      `INSERT INTO ${schema}."sessions" (id_hash, installer_id, expires_at) VALUES ($1, $2, $3)
+       ON CONFLICT (id_hash) DO NOTHING RETURNING 1`,
+      [row.id_hash, row.installer_id, row.expires_at]
+    );
+    if (inserted.rowCount !== 1) throw new Error('Legacy session hash already exists in PostgreSQL; reconcile before retrying.');
+  }
+}
+
+async function backfillLegacyInstaller({ pool, installer, sessions = [], fieldKeys, activeKid, schema = 'public', mediaRecords = [], mediaInPostgres = false, dataEncryptionKey = '' }) {
   if (!pool || typeof pool.connect !== 'function') throw new Error('A PostgreSQL pool is required.');
   const schemaIdentifier = quoteIdentifier(schema);
   const photoIds = new Set(mediaRecords.map(record => record.photoId));
-  const report = analyzeLegacyBackfill({ installers: [installer] }, {
+  const installerSessions = sessions.filter(session => String(session?.installerId || '').toLowerCase() === installer.id.toLowerCase());
+  const report = analyzeLegacyBackfill({ installers: [installer], sessions: installerSessions }, {
     ...(mediaInPostgres && !mediaRecords.length
       ? { mediaInPostgres: true, trustMediaInPostgres: true }
       : { availableMediaIds: photoIds }),
@@ -290,6 +307,7 @@ async function backfillLegacyInstaller({ pool, installer, fieldKeys, activeKid, 
   }
   const installerRow = buildLegacyInstallerRow(installer, { fieldKeys, activeKid });
   const installerState = buildLegacyInstallerState(installer, { fieldKeys, activeKid, dataEncryptionKey });
+  const sessionRows = buildLegacySessionRows(installer.id, installerSessions);
 
   const client = await pool.connect();
   try {
@@ -312,7 +330,7 @@ async function backfillLegacyInstaller({ pool, installer, fieldKeys, activeKid, 
     for (const reference of photoReferences) {
       if (!sourceMediaKeys.has(`${reference.projectId}\0${reference.photoId}`)) throw new Error('A project journal photo is missing from the source media store; no relational data was committed.');
     }
-    const digest = sourceHash(installer, sourceMedia);
+    const digest = sourceHash(installer, sourceMedia, installerSessions);
     const prior = await client.query(
       `SELECT source_sha256 FROM ${schemaIdentifier}."legacy_backfills" WHERE installer_id = $1 FOR UPDATE`,
       [installer.id]
@@ -327,6 +345,7 @@ async function backfillLegacyInstaller({ pool, installer, fieldKeys, activeKid, 
 
     await ensureEmptyInstallerDataset(client, schemaIdentifier, installer.id);
     await insertInstaller(client, schemaIdentifier, installer, installerRow, fieldKeys);
+    await insertSessionRows(client, schemaIdentifier, sessionRows);
     await insertRows(client, `${schemaIdentifier}."installer_account_state"`, [installerState.accountState]);
     await insertRows(client, `${schemaIdentifier}."installer_identity_submissions"`, installerState.identitySubmission ? [installerState.identitySubmission] : []);
     const idMap = await mapLegacyIds(client, installer, installer.workspace, schema);
@@ -363,6 +382,7 @@ async function backfillLegacyInstaller({ pool, installer, fieldKeys, activeKid, 
 
     await verifyBackfillCounts(client, schemaIdentifier, installer.id, {
       installers: 1,
+      sessions: sessionRows.length,
       customers: core.customers.length,
       catalog_items: core.catalogItems.length,
       projects: core.projects.length,

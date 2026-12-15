@@ -81,7 +81,7 @@ function jsonWithinLimit(value, maxBytes) {
  */
 function analyzeLegacyBackfill(store, { availableMediaIds, mediaInPostgres = false, trustMediaInPostgres = false, dataEncryptionKey = '' } = {}) {
   const blockers = [];
-  const counts = { installers: 0, accountStates: 0, identitySubmissions: 0, projects: 0, appliances: 0, catalogItems: 0, quotes: 0, quoteVersions: 0, quoteLines: 0, invoices: 0, invoiceLines: 0, payments: 0, messages: 0, notices: 0, customerLinks: 0, designs: 0, journalEntries: 0, photos: 0 };
+  const counts = { installers: 0, accountStates: 0, identitySubmissions: 0, sessions: 0, projects: 0, appliances: 0, catalogItems: 0, quotes: 0, quoteVersions: 0, quoteLines: 0, invoices: 0, invoiceLines: 0, payments: 0, messages: 0, notices: 0, customerLinks: 0, designs: 0, journalEntries: 0, photos: 0 };
   let currentInstallerRow = 0;
   const add = (entity, row, code) => blockers.push({ entity, row, code, ...(currentInstallerRow ? { installerRow: currentInstallerRow } : {}) });
   if (!isRecord(store) || !Array.isArray(store.installers)) {
@@ -91,13 +91,17 @@ function analyzeLegacyBackfill(store, { availableMediaIds, mediaInPostgres = fal
   counts.installers = store.installers.length;
   const emailKeys = new Set();
   const installerIds = new Set();
+  const installerRows = new Map();
   store.installers.forEach((installer, installerIndex) => {
     const installerRow = installerIndex + 1;
     currentInstallerRow = installerRow;
     if (!isRecord(installer)) { add('installer', installerRow, 'invalid_record'); return; }
     if (!UUID.test(String(installer.id || ''))) add('installer', installerRow, 'invalid_id');
     else if (installerIds.has(installer.id.toLowerCase())) add('installer', installerRow, 'duplicate_id');
-    else installerIds.add(installer.id.toLowerCase());
+    else {
+      installerIds.add(installer.id.toLowerCase());
+      installerRows.set(installer.id.toLowerCase(), installerRow);
+    }
     if (!validEmail(installer.email)) add('installer', installerRow, 'invalid_email');
     else {
       const email = installer.email.trim().toLowerCase();
@@ -528,6 +532,30 @@ function analyzeLegacyBackfill(store, { availableMediaIds, mediaInPostgres = fal
       }
     });
   });
+
+  if (store.sessions != null && !Array.isArray(store.sessions)) add('session', 0, 'invalid_sessions');
+  else {
+    const sessionHashes = new Set();
+    for (const [index, session] of (store.sessions || []).entries()) {
+      const ownerRow = installerRows.get(String(session?.installerId || '').toLowerCase()) || 0;
+      currentInstallerRow = ownerRow;
+      if (!isRecord(session) || !/^[a-f0-9]{64}$/i.test(String(session.hash || ''))
+        || !Number.isSafeInteger(session.expires) || session.expires <= 0
+        || !Number.isFinite(new Date(session.expires).getTime())) {
+        add('session', index + 1, 'invalid_session');
+        continue;
+      }
+      const hash = session.hash.toLowerCase();
+      if (sessionHashes.has(hash)) add('session', index + 1, 'duplicate_session_hash');
+      else sessionHashes.add(hash);
+      if (!UUID.test(String(session.installerId || '')) || !installerIds.has(String(session.installerId).toLowerCase())) {
+        add('session', index + 1, 'missing_session_installer');
+        continue;
+      }
+      counts.sessions++;
+    }
+  }
+  currentInstallerRow = 0;
 
   return { readyForMapping: blockers.length === 0, counts, blockers };
 }

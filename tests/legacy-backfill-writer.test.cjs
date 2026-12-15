@@ -100,6 +100,25 @@ test('transactional backfill writes dependencies in order and records a retry re
   assert.doesNotMatch(payloads, /One Example Road|\+2348012345678|\+2348098765432|customer@example\.test/);
 });
 
+test('transactional backfill preserves and reconciles installer sessions by hash', async () => {
+  const session = { hash: 'c'.repeat(64), installerId: installer.id, expires: Date.now() + 60_000 };
+  const { client, pool } = fakePool();
+  const result = await backfillLegacyInstaller({ pool, installer: structuredClone(installer), sessions: [session], ...encryption });
+  assert.equal(result.entityCounts.sessions, 1);
+  const insert = client.queries.find(query => query.sql.includes('INSERT INTO "public"."sessions"'));
+  assert.ok(insert);
+  assert.deepEqual(insert.values[0], Buffer.from(session.hash, 'hex'));
+  assert.equal(insert.values[1], installer.id);
+  assert.ok(client.queries.some(query => query.sql.includes('AS "sessions"')));
+  assert.doesNotMatch(JSON.stringify(client.queries.map(query => query.values)), /raw-session-token/);
+
+  const changed = structuredClone(session);
+  changed.expires += 1;
+  const changedDigest = sourceHash(installer, [], [changed]);
+  const originalDigest = sourceHash(installer, [], [session]);
+  assert.notDeepEqual(changedDigest, originalDigest);
+});
+
 test('transactional backfill writes and reconciles authenticated KYC state', async () => {
   const snapshot = structuredClone(installer);
   snapshot.kyc = {
