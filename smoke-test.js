@@ -43,23 +43,16 @@ test('Today dashboard modules are shipped, publicly served, and ordered after pr
   assert.match(server, /'workspace-today\.js'/);
   assert.match(serviceWorker, /styles\.css\?v=116/);
   assert.match(html, /styles\.css\?v=116/);
-  assert.match(serviceWorker, /app\.js\?v=117/);
-  assert.match(html, /app\.js\?v=117/);
+  assert.match(serviceWorker, /app\.js\?v=118/);
+  assert.match(html, /app\.js\?v=118/);
   assert.match(serviceWorker, /startup\.js\?v=2/);
   assert.match(html, /startup\.js\?v=2/);
-  assert.match(serviceWorker, /sunwise-shell-v131/);
+  assert.match(serviceWorker, /sunwise-shell-v132/);
   assert.ok(html.indexOf('workspace-features.js') < html.indexOf('payment-match.js') && html.indexOf('payment-match.js') < html.indexOf('workspace-today.js'), 'payment matching extends the invoice screen after base features load');
   assert.match(server, /'payment-match\.js'/);
   assert.match(server, /'payment-match\.css'/);
   assert.match(serviceWorker, /payment-match\.js\?v=1/);
   assert.match(serviceWorker, /payment-match\.css\?v=1/);
-  assert.match(serviceWorker, /styles\.css\?v=116/);
-  assert.match(html, /styles\.css\?v=116/);
-  assert.match(serviceWorker, /app\.js\?v=117/);
-  assert.match(html, /app\.js\?v=117/);
-  assert.match(serviceWorker, /startup\.js\?v=2/);
-  assert.match(html, /startup\.js\?v=2/);
-  assert.match(serviceWorker, /sunwise-shell-v131/);
   assert.match(serviceWorker, /account-settings\.js\?v=12/);
   assert.match(html, /account-settings\.js\?v=12/);
   assert.match(serviceWorker, /workspace-today\.js\?v=3/);
@@ -1693,6 +1686,9 @@ test('identity gate checks the current installer or reviewer status without relo
   assert.match(gate, /data-identity-status role="status"/);
   const cases = [
     { review: { kyc: { status: 'Pending verification' } }, text: 'Your identity review is still pending.' },
+    { auto: true, review: { mode: 'in-person', kyc: { status: 'Pending verification' }, contactEmail: 'support@example.test' }, text: 'Email VOAL to arrange your ID check' },
+    { auto: true, review: { mode: 'in-person', submissionEnabled: true }, text: 'Request in-person ID check' },
+    { auto: true, review: { mode: 'in-person' }, text: 'Verify your email and business phone' },
     { review: { kyc: { status: 'Needs changes' } }, text: 'Your identity check needs changes.' },
     { review: { kyc: null }, text: 'Open Account settings to see' },
     { reviewer: true, review: { submissions: [{ status: 'Verified' }] }, text: 'Your review queue has no pending identity requests.' },
@@ -1702,13 +1698,25 @@ test('identity gate checks the current installer or reviewer status without relo
     { signedOut: true },
   ];
   for (const scenario of cases) {
-    const status = { hidden: true, textContent: '' };
+    const status = {
+      hidden: true, textContent: '',
+      append(...nodes) { this.textContent += nodes.map(node => typeof node === 'string' ? node : node.textContent).join(''); }
+    };
     const requests = [];
     const button = { isConnected: true, disabled: false, closest: () => ({ querySelector: () => status }) };
     const installer = { id: 'synthetic-installer', identityVerificationRequired: !scenario.approved, identityReviewer: !!scenario.reviewer };
     let shownAuth, enteredWorkspace;
+    const authRoot = { innerHTML: '' };
+    const appointmentLink = {};
     const context = vm.createContext({
-      activeInstaller: installer, authView: 'login', document: { addEventListener() {} },
+      activeInstaller: installer, authView: 'login',
+      clearServerWorkspaceCaches() {}, closeModal() {},
+      document: {
+        addEventListener() {},
+        body: { classList: { add() {} } },
+        querySelector: selector => selector === '#auth-root' ? authRoot : button,
+        createElement: () => appointmentLink
+      },
       showAuth: message => { shownAuth = message; },
       loadInstallerWorkspace: async account => { enteredWorkspace = account; },
       fetch: async (route, options) => {
@@ -1720,10 +1728,14 @@ test('identity gate checks the current installer or reviewer status without relo
       }
     });
     vm.runInContext(gate, context);
-    await context.refreshIdentityStatus(button);
+    if (scenario.auto) await context.showWorkspaceIdentityGate(installer);
+    else await context.refreshIdentityStatus(button);
+    if (scenario.review?.contactEmail) assert.equal(appointmentLink.href, 'mailto:support@example.test');
     assert.equal(button.disabled, false);
     assert.equal(status.hidden, false);
-    assert.deepEqual(requests, scenario.approved || scenario.signedOut ? ['/api/me'] : ['/api/me', scenario.reviewer ? '/api/admin/kyc' : '/api/account/kyc']);
+    const expected = scenario.auto ? [] : ['/api/me'];
+    if (!scenario.approved && !scenario.signedOut) expected.push(scenario.reviewer ? '/api/admin/kyc' : '/api/account/kyc');
+    assert.deepEqual(requests, expected);
     if (scenario.approved) assert.equal(enteredWorkspace, installer);
     else if (scenario.signedOut) assert.match(shownAuth, /Your session has ended/);
     else assert.ok(status.textContent.includes(scenario.text), status.textContent);
