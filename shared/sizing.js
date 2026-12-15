@@ -418,6 +418,27 @@ function sizeSystem(input, catalog, assumptions = {}) {
   if (!arr.array) warnings.push('no valid PV array layout for this inverter');
   else warnings.push(...arr.array.warnings);
 
+  let pvProtection = null;
+  if (arr.array) {
+    const selectedPanel = catalog.panels.find((panel) => panel.id === arr.array.panel);
+    if (selectedPanel && Number.isFinite(Number(selectedPanel.isc)) && Number(selectedPanel.isc) > 0) {
+      const arrayIscA = Number(selectedPanel.isc) * arr.array.parallel;
+      const pvBreaker = breakerFor(arrayIscA, assumptions);
+      pvProtection = {
+        panelId: selectedPanel.id,
+        panelIscA: Number(selectedPanel.isc),
+        seriesPanels: arr.array.series,
+        parallelStrings: arr.array.parallel,
+        arrayIscA,
+        requiredA: pvBreaker.requiredA,
+        standardA: pvBreaker.standardA,
+        minimumVoltageV: arr.array.vocColdString,
+        breakerFactor: assumptions.breakerFactor ?? DEFAULTS.breakerFactor
+      };
+      warnings.push('Preliminary PV array breaker estimate uses panel Isc × parallel strings and the stored cold-weather Voc assumption. Confirm module maximum series-fuse rating, string/MPPT layout, DC switching suitability, conductor sizing, fault current, and local requirements with a qualified engineer.');
+    }
+  }
+
   let breaker = null, cable = null;
   if (Number.isFinite(Number(input.cableLengthM)) && Number(input.cableLengthM) >= 0 && Array.isArray(catalog.cableTable) && catalog.cableTable.length) {
     const breakerDcA = invDcCurrentA;
@@ -426,7 +447,7 @@ function sizeSystem(input, catalog, assumptions = {}) {
                        breakerA: breaker.standardA, cableTable: catalog.cableTable }, assumptions);
     warnings.push('Verify battery-side breaker, cable, PV string protection and layout against local rules and the actual installation.');
   } else {
-    warnings.push('Cable run length and an engineer-approved ampacity table are not available; cable and breaker sizing are omitted from this estimate.');
+    warnings.push('Cable run length and an engineer-approved ampacity table are not available; cable and battery-side breaker sizing are omitted from this estimate.');
   }
 
   const install = catalog.rates && arr.array && bank
@@ -437,7 +458,7 @@ function sizeSystem(input, catalog, assumptions = {}) {
     ok: true, sizingVersion: SIZING_VERSION,
     assumptions: { ...DEFAULTS, ...assumptions, psh: input.psh, batteryShare },
     loads, reqInv, inverter: inv.item, reqBat, bank, targetWp, array: arr.array, arrayRejected: arr.rejected,
-    breaker, cable, install, warnings
+    breaker, pvProtection, cable, install, warnings
   };
 }
 

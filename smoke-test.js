@@ -413,7 +413,7 @@ test('quote electrical review compares panel and inverter nameplate limits and f
   assert.ok(report.warnings.some(message => message.includes('panels per string') && message.includes('Cold-weather Voc correction')));
   assert.ok(report.warnings.some(message => message.includes('series/parallel arrangement')));
   assert.ok(report.warnings.some(message => message.includes('Cable · DC cable') && message.includes('complete nameplate data')));
-  assert.ok(report.warnings.some(message => message.includes('does not calculate current, voltage drop')));
+  assert.ok(report.warnings.some(message => message.includes('does not calculate cable ampacity') && message.includes('voltage drop')));
 
   const plan = recommendPanelQuantity(catalog[2], { ...catalog[0], technicalSpecs: { ...catalog[0].technicalSpecs, maxPvInputW: 3000 } }, 1.65);
   assert.deepEqual(plan, { quantity: 4, requiredQuantity: 3, strings: 2, modulesPerString: 2, minSeries: 2, maxSeries: 2 }, 'round a 3-module requirement to two complete strings within the inverter input limit');
@@ -921,7 +921,7 @@ test('installer quote defaults prefer adequate core equipment and choose configu
   const source = fs.readFileSync(path.join(root, 'app.js'), 'utf8');
   const { planCatalogEquipment, selectQuoteDefaults } = require('./quote-review');
   assert.match(source, /planCatalogEquipment\(design,\s*db\.catalog,\s*preferredIds\)/, 'run the shared catalog planner in the quote builder');
-  assert.match(source, /selectQuoteDefaults\(defaults,\s*db\.catalog,\s*design,\s*panelArrayKw\)/, 'select add-on presets against the actual selected PV array');
+  assert.match(source, /selectQuoteDefaults\(defaults,\s*db\.catalog,\s*design,\s*panelArrayKw,\s*plan\.pvProtection\)/, 'select add-on presets against the actual selected PV array and its electrical basis');
   assert.match(source, /line\.reviewRequired = true/, 'mark automatic electrical selections for installer review');
   assert.match(source, /data-action="manage-quote-defaults"/, 'make quote defaults reachable from the inventory toolbar');
   assert.match(source, /data-action="save-quote-defaults"/, 'provide a save action for installer defaults');
@@ -939,8 +939,8 @@ test('installer quote defaults prefer adequate core equipment and choose configu
     { id: 'ac-breaker-large', category: 'Breaker', name: 'AC breaker', dimension: '32 A', price: 30, cost: 21, stock: 'In stock' },
     { id: 'dc-cable-small', category: 'Cable', name: 'DC cable', dimension: '4 mm²', price: 10, cost: 7, stock: 'In stock' },
     { id: 'dc-cable-large', category: 'Cable', name: 'DC cable', dimension: '6 mm²', price: 15, cost: 11, stock: 'In stock' },
-    { id: 'dc-breaker-small', category: 'Breaker', name: 'DC breaker', dimension: '16 A', price: 20, cost: 14, stock: 'In stock' },
-    { id: 'dc-breaker-large', category: 'Breaker', name: 'DC breaker', dimension: '32 A', price: 30, cost: 21, stock: 'In stock' },
+    { id: 'dc-breaker-small', category: 'Breaker', name: 'DC breaker', dimension: '20 A', price: 20, cost: 14, stock: 'In stock', technicalSpecs: { ratedA: 20, ratedVoltageV: 250, interruptingKa: 6, poles: 2 } },
+    { id: 'dc-breaker-large', category: 'Breaker', name: 'DC breaker', dimension: '32 A', price: 30, cost: 21, stock: 'In stock', technicalSpecs: { ratedA: 32, ratedVoltageV: 600, interruptingKa: 6, poles: 2 } },
     { id: 'bos', category: 'Balance of systems (BoS)', name: 'Pegs and screws', price: 8, cost: 5, stock: 'In stock' }
   ];
   const defaults = [
@@ -953,10 +953,14 @@ test('installer quote defaults prefer adequate core equipment and choose configu
   const design = { inverter: 1, battery: 5, pv: 1.1 };
   const equipmentPlan = planCatalogEquipment({ ...design, raw: { peak: 700, inverterTarget: 900 }, assumptions: { pf: 0.8 } }, catalog, { Inverter: ['inv-pref'] });
   assert.equal(equipmentPlan.selected.Inverter?.item.id, undefined, 'incomplete technical data cannot be treated as a compatible nameplate match');
-  const presetPlan = selectQuoteDefaults(defaults, catalog, design, 1.1);
+  const presetPlan = selectQuoteDefaults(defaults, catalog, design, 1.1, {
+    panelIscA: 14, parallelStrings: 1, arrayIscA: 14, requiredA: 17.5, standardA: 20,
+    minimumVoltageV: 200, breakerFactor: 1.25
+  });
   for (const id of ['ac-cable-small', 'ac-breaker-small', 'dc-cable-small', 'dc-breaker-small']) assert.ok(presetPlan.lines.some(entry => entry.item.id === id), `selects smallest configured size band covering ${id}`);
   assert.equal(presetPlan.lines.find(entry => entry.item.id === 'bos').quantity, 2, 'copies configured accessory quantities into the quote');
-  assert.ok(presetPlan.lines.filter(entry => entry.sizingBasis).every(entry => entry.sizingBasis.includes('Installer preset')), 'provides a sizing basis for automatically selected electrical presets');
+  assert.ok(presetPlan.lines.filter(entry => entry.sizingBasis && entry.item.category !== 'Breaker').every(entry => entry.sizingBasis.includes('Installer preset')), 'provides a sizing basis for automatically selected cable presets');
+  assert.ok(presetPlan.lines.find(entry => entry.item.id === 'dc-breaker-small').sizingBasis.includes('panel Isc'), 'records the current and voltage basis for the PV breaker');
 });
 
 test('background workspace refresh fetches while dialogs are open and applies safely afterwards', () => {

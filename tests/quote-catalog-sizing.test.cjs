@@ -35,6 +35,11 @@ test('catalog plan matches inverter nameplate and panel string limits, and sizes
   assert.equal(plan.selected['Solar panel'].item.id, 'panel-550');
   assert.equal(plan.selected['Solar panel'].quantity, 4);
   assert.ok(plan.selected['Solar panel'].sizingBasis.includes('parallel string'));
+  assert.equal(plan.pvProtection.panelIscA, 14);
+  assert.equal(plan.pvProtection.parallelStrings, 1);
+  assert.equal(plan.pvProtection.arrayIscA, 14);
+  assert.equal(plan.pvProtection.standardA, 20);
+  assert.ok(plan.pvProtection.minimumVoltageV > 200);
   assert.ok(plan.warnings.some(warning => warning.includes('saved inverter default was not used')));
 });
 
@@ -66,18 +71,34 @@ test('catalog plan excludes out-of-stock/on-order inventory from automatic selec
   assert.ok(plan.warnings.length >= 1);
 });
 
-test('quote defaults choose the smallest configured AC and PV size bands using selected array kW', () => {
+test('quote defaults size a PV DC breaker from panel current and cold voltage as well as array kW', () => {
   const presets = [
     { id: 'ac-small', category: 'Breaker', name: 'AC breaker 16 A', stock: 'In stock' },
     { id: 'ac-large', category: 'Breaker', name: 'AC breaker 32 A', stock: 'In stock' },
-    { id: 'dc-small', category: 'Breaker', name: 'DC breaker 16 A', stock: 'In stock' },
-    { id: 'dc-large', category: 'Breaker', name: 'DC breaker 32 A', stock: 'In stock' }
+    { id: 'dc-small', category: 'Breaker', name: 'DC breaker 16 A', stock: 'In stock', technicalSpecs: { ratedA: 16, ratedVoltageV: 600, interruptingKa: 6, poles: 2 } },
+    { id: 'dc-fit', category: 'Breaker', name: 'DC breaker 20 A', stock: 'In stock', technicalSpecs: { ratedA: 20, ratedVoltageV: 300, interruptingKa: 6, poles: 2 } },
+    { id: 'dc-large', category: 'Breaker', name: 'DC breaker 32 A', stock: 'In stock', technicalSpecs: { ratedA: 32, ratedVoltageV: 600, interruptingKa: 6, poles: 2 } }
   ];
   const defaults = [
     { catalogId: 'ac-small', qty: 1, maxInverterKva: 1.5 }, { catalogId: 'ac-large', qty: 1, maxInverterKva: 3 },
-    { catalogId: 'dc-small', qty: 1, maxSolarKw: 1.2 }, { catalogId: 'dc-large', qty: 1, maxSolarKw: 3 }
+    { catalogId: 'dc-small', qty: 1, maxSolarKw: 3 }, { catalogId: 'dc-fit', qty: 1, maxSolarKw: 2 },
+    { catalogId: 'dc-large', qty: 1, maxSolarKw: 3 }
   ];
-  const plan = selectQuoteDefaults(defaults, presets, { inverter: 2, pv: 1.5 }, 1.65);
-  assert.deepEqual(plan.lines.map(line => line.item.id).sort(), ['ac-large', 'dc-large']);
+  const plan = selectQuoteDefaults(defaults, presets, { inverter: 2, pv: 1.5 }, 1.65, {
+    panelIscA: 14, parallelStrings: 1, arrayIscA: 14, requiredA: 17.5, standardA: 20,
+    minimumVoltageV: 205, breakerFactor: 1.25
+  });
+  assert.deepEqual(plan.lines.map(line => line.item.id).sort(), ['ac-large', 'dc-fit']);
+  assert.ok(plan.lines.find(line => line.item.id === 'dc-fit').sizingBasis.includes('panel Isc'));
   assert.equal(plan.warnings.length, 0);
+});
+
+test('quote defaults omit a DC breaker when inventory ratings do not meet the panel array basis', () => {
+  const breaker = { id: 'dc-small', category: 'Breaker', name: 'DC breaker 16 A', stock: 'In stock', technicalSpecs: { ratedA: 16, ratedVoltageV: 150, interruptingKa: 6, poles: 2 } };
+  const plan = selectQuoteDefaults([{ catalogId: breaker.id, qty: 1, maxSolarKw: 3 }], [breaker], design, 1.65, {
+    panelIscA: 14, parallelStrings: 1, arrayIscA: 14, requiredA: 17.5, standardA: 20,
+    minimumVoltageV: 205, breakerFactor: 1.25
+  });
+  assert.equal(plan.lines.length, 0);
+  assert.ok(plan.warnings.some(warning => warning.includes('No configured DC breaker')));
 });

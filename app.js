@@ -636,7 +636,7 @@ registerAppHandlerExtension("quoteItems", next => function (design) {
     const product = db.catalog.find(item => item.id === line.catalogId);
     return sum + (product?.category === 'Solar panel' ? aCapacity(product) * (Number(line.qty) || 0) / 1000 : 0);
   }, 0) || design.pv;
-  const presetPlan = window.SunwiseQuoteReview.selectQuoteDefaults(defaults, db.catalog, design, panelArrayKw);
+  const presetPlan = window.SunwiseQuoteReview.selectQuoteDefaults(defaults, db.catalog, design, panelArrayKw, plan.pvProtection);
   lastQuoteSizingWarnings.push(...presetPlan.warnings);
   for (const entry of presetPlan.lines) {
     const line = quoteLineFromCatalog(entry.item, entry.quantity);

@@ -87,6 +87,7 @@
       };
     }
 
+    let systemPlan = null;
     if (inverterCandidate) {
       const batteryCandidates = candidates('Battery').filter(candidate => candidate.ready
         && ['lifepo4', 'agm', 'gel', 'tubular'].includes(candidate.specs.chemistry)).map(candidate => ({
@@ -129,7 +130,7 @@
           cableTable: []
         }, assumptions)
         : null;
-      let systemPlan = preferredPanel ? makeSystemPlan([preferredPanel]) : null;
+      systemPlan = preferredPanel ? makeSystemPlan([preferredPanel]) : null;
       let panelSource = systemPlan?.array && systemPlan.array.arrayWp >= Number(design.pv) * 1000
         ? panelCandidates.find(candidate => candidate.product.id === systemPlan.array.panel) : null;
       if (!panelSource) {
@@ -186,10 +187,10 @@
       }
     }
 
-    return { version: 'catalog-plan-1', selected, warnings: [...new Set(warnings)] };
+    return { version: 'catalog-plan-1', selected, pvProtection: systemPlan?.pvProtection ?? null, warnings: [...new Set(warnings)] };
   }
 
-  function selectQuoteDefaults(defaults = [], catalog = [], design = {}, panelArrayKw = Number(design.pv) || 0) {
+  function selectQuoteDefaults(defaults = [], catalog = [], design = {}, panelArrayKw = Number(design.pv) || 0, pvProtection = null) {
     const core = new Set(['Inverter', 'Battery', 'Solar panel']);
     const lines = [], warnings = [], groups = new Map();
     for (const row of defaults) {
@@ -211,18 +212,42 @@
       lines.push({ item, quantity: row.qty });
     }
     for (const candidates of groups.values()) {
-      const compatible = candidates.filter(candidate => candidate.limit >= candidate.requirement)
-        .sort((left, right) => left.limit - right.limit);
-      if (!compatible.length) {
+      const sizeBandMatches = candidates.filter(candidate => candidate.limit >= candidate.requirement);
+      if (!sizeBandMatches.length) {
         const { item, axis, requirement } = candidates[0];
         warnings.push(`No configured ${axis === 'inverter' ? 'inverter' : 'solar array'} size band for ${item.category.toLowerCase()} covers ${requirement}${axis === 'inverter' ? ' kVA' : ' kW'}.`);
         continue;
       }
+      let compatible = sizeBandMatches;
+      if (candidates[0].item.category === 'Breaker' && candidates[0].axis === 'solar') {
+        if (!(Number(pvProtection?.standardA) > 0) || !(Number(pvProtection?.minimumVoltageV) > 0)) {
+          warnings.push('A DC breaker was not selected because the chosen panel array has no complete current and cold-voltage basis. Review the panel and inverter specifications first.');
+          continue;
+        }
+        compatible = sizeBandMatches.filter(candidate => {
+          const result = catalogSpecs.normalize('Breaker', candidate.item.technicalSpecs || {});
+          candidate.ratings = result.ready ? result.specs : null;
+          return result.ready
+            && result.specs.ratedA >= Number(pvProtection.standardA)
+            && result.specs.ratedVoltageV >= Number(pvProtection.minimumVoltageV);
+        }).sort((left, right) => left.ratings.ratedA - right.ratings.ratedA
+          || left.ratings.ratedVoltageV - right.ratings.ratedVoltageV
+          || left.limit - right.limit);
+        if (!compatible.length) {
+          warnings.push(`No configured DC breaker has complete nameplate ratings and a solar size band covering ${candidates[0].requirement} kW while meeting the preliminary ${pvProtection.standardA} A / ${Math.ceil(pvProtection.minimumVoltageV)} V minimum. Add a verified PV-rated breaker or review the selection manually.`);
+          continue;
+        }
+      } else {
+        compatible.sort((left, right) => left.limit - right.limit);
+      }
       const { item, quantity, axis, limit } = compatible[0];
+      const sizingBasis = axis === 'solar' && item.category === 'Breaker'
+        ? `Preliminary PV array DC breaker screen: ${pvProtection.panelIscA} A panel Isc × ${pvProtection.parallelStrings} parallel string(s) = ${pvProtection.arrayIscA} A; ${pvProtection.breakerFactor}× gives ${pvProtection.requiredA} A, rounded up to ${pvProtection.standardA} A. Selected nameplate ${compatible[0].ratings.ratedA} A / ${compatible[0].ratings.ratedVoltageV} V; estimated cold-string Voc is ${Math.ceil(pvProtection.minimumVoltageV)} V. Confirm module maximum series-fuse rating, actual string-to-MPPT allocation, DC switching suitability, wiring, fault current, and local requirements with a qualified engineer.`
+        : `Installer preset for ${axis === 'inverter' ? `${design.inverter} kVA inverter` : `${panelArrayKw.toFixed(2)} kW selected solar array`} (configured up to ${limit} ${axis === 'inverter' ? 'kVA' : 'kW'})`;
       lines.push({
         item,
         quantity,
-        sizingBasis: `Installer preset for ${axis === 'inverter' ? `${design.inverter} kVA inverter` : `${panelArrayKw.toFixed(2)} kW selected solar array`} (configured up to ${limit} ${axis === 'inverter' ? 'kVA' : 'kW'})`
+        sizingBasis
       });
     }
     return { lines, warnings: [...new Set(warnings)] };
@@ -279,7 +304,8 @@
       if (inv?.ready && bat?.ready && Number(battery.line.qty) > 1) warnings.push('Battery quantity is estimated from kWh capacity. Confirm that the quoted quantity and its series/parallel arrangement are approved for the inverter and battery BMS.');
     }
 
-    if (electricalRows.some(row => ['Cable', 'Breaker'].includes(row.product.category))) warnings.push('Cable and breaker selections use installer-configured size bands. This check does not calculate current, voltage drop, fault level, installation derating, or protection coordination. Verify them against the actual site and applicable standards.');
+    if (electricalRows.some(row => row.product.category === 'Cable')) warnings.push('Cable selections use installer-configured size bands. This check does not calculate cable ampacity from an approved installation table, voltage drop, fault level, or installation derating. Verify them against the actual cable route and applicable standards.');
+    if (electricalRows.some(row => row.product.category === 'Breaker')) warnings.push('Breaker selections are preliminary inventory matches. Verify the correct circuit role, manufacturer limits, protection coordination, fault level, installation conditions, and applicable standards with a qualified engineer.');
     if (!inverter) warnings.push(`No in-stock inverter was selected for the ${Number(design.inverter) || 'calculated'} kVA recommendation.`);
     if (!panelRows.length) warnings.push('No catalog solar panel is linked to this quote, so PV voltage and array compatibility could not be checked.');
     return { status: warnings.length ? 'review-required' : 'no-recorded-electrical-checks', warnings: [...new Set(warnings)] };
