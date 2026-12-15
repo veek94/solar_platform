@@ -269,11 +269,61 @@ function showWorkspaceIdentityGate(installer) {
         <h1>${reviewer ? 'Installer identity review' : 'Verify your installer identity'}</h1>
         <p>${reviewer ? 'Open Account settings to review installer submissions. This reviewer account is reserved for identity reviews.' : 'Verify your email and business phone, complete your profile, and follow the identity check instructions in Account settings. Your projects will be available after a reviewer approves your check.'}</p>
         <button class="button-primary" type="button" data-action="account-settings">Account settings</button>
-        <a class="button-quiet" href="/workspace">Check status</a>
+        <button class="button-quiet" type="button" data-action="check-identity-status">Check status</button>
         <button class="button-quiet" type="button" data-action="logout">Sign out</button>
+        <p data-identity-status role="status" hidden></p>
       </section>
     </main>`;
 }
+async function refreshIdentityStatus(button) {
+  const status = button.closest('#workspace-identity-gate')?.querySelector('[data-identity-status]');
+  if (!status || button.disabled) return;
+  const requestOptions = { credentials: 'same-origin', cache: 'no-store' };
+  button.disabled = true;
+  status.hidden = false;
+  status.textContent = 'Checking verification status…';
+  try {
+    const account = await fetch('/api/me', requestOptions);
+    if (!button.isConnected) return;
+    if (account.status === 401) {
+      activeInstaller = null;
+      authView = 'login';
+      showAuth('Your session has ended. Sign in to check your verification status.');
+      return;
+    }
+    if (!account.ok) throw new Error('Could not read installer account.');
+    const installer = await account.json();
+    if (!button.isConnected) return;
+    if (!installer.identityVerificationRequired) {
+      await loadInstallerWorkspace(installer);
+      return;
+    }
+    const reviewer = installer.identityReviewer === true;
+    const response = await fetch(reviewer ? '/api/admin/kyc' : '/api/account/kyc', requestOptions);
+    if (!response.ok) throw new Error('Could not read identity status.');
+    const result = await response.json();
+    if (!button.isConnected) return;
+    if (reviewer) {
+      const count = result.submissions.filter(submission => submission.status === 'Pending verification').length;
+      status.textContent = count
+        ? (count === 1 ? '1 identity request is in your review queue.' : count + ' identity requests are in your review queue.')
+        : 'Your review queue has no pending identity requests.';
+      return;
+    }
+    const reviewStatus = result.kyc?.status;
+    if (reviewStatus === 'Pending verification') status.textContent = 'Your identity review is still pending.';
+    else if (reviewStatus === 'Needs changes') status.textContent = 'Your identity check needs changes. Open Account settings for the next step.';
+    else status.textContent = 'Open Account settings to see what is needed for your identity check.';
+  } catch {
+    if (button.isConnected) status.textContent = 'Could not check verification status. Try again.';
+  } finally {
+    button.disabled = false;
+  }
+}
+document.addEventListener('click', event => {
+  const button = event.target.closest('[data-action="check-identity-status"]');
+  if (button) refreshIdentityStatus(button);
+});
 async function checkWorkspaceIdentityBlock(response, installer) {
   if (response.status !== 403 || (await response.json().catch(() => ({}))).code !== 'workspace_identity_required') return false;
   showWorkspaceIdentityGate(installer);
