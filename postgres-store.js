@@ -209,6 +209,19 @@ class PostgresStore {
 
   async initialize() {
     await this.ensureTable();
+    const snapshot = await this.pool.query(`SELECT EXISTS (SELECT 1 FROM ${this.table} WHERE id = 1) AS present`);
+    if (snapshot.rows[0]?.present !== true) {
+      const normalizedTable = await this.pool.query(
+        'SELECT to_regclass($1) IS NOT NULL AS available',
+        [`"${this.schema}"."installers"`]
+      );
+      if (normalizedTable.rows[0]?.available === true) {
+        const normalizedRows = await this.pool.query(`SELECT EXISTS (SELECT 1 FROM "${this.schema}"."installers") AS present`);
+        if (normalizedRows.rows[0]?.present === true) {
+          throw new Error('PostgreSQL contains normalized installer data but no workspace snapshot; refusing to seed an empty workspace. Complete the reviewed relational cutover or restore the matching snapshot.');
+        }
+      }
+    }
     await this.pool.query(
       `INSERT INTO ${this.table} (id, payload) VALUES (1, $1) ON CONFLICT (id) DO NOTHING`,
       [encodeStore({ installers: [], sessions: [] }, this.key).toString('utf8')]
