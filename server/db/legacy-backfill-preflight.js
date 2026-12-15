@@ -1,7 +1,7 @@
 'use strict';
 
 const { storedPasswordKdf } = require('../security');
-const { verifyLegacyKycDocuments } = require('./legacy-installer-state');
+const { verifyLegacyKycDocuments, readInPersonIdentityReview } = require('./legacy-installer-state');
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const PASSWORD_SALT = /^[a-f0-9]{32}$/i;
@@ -135,7 +135,10 @@ function analyzeLegacyBackfill(store, { availableMediaIds, mediaInPostgres = fal
     if (installer.kyc != null) {
       counts.identitySubmissions += 1;
       const submission = installer.kyc;
-      if (!isRecord(submission) || !['Pending verification', 'Verified', 'Needs changes'].includes(submission.status)
+      if (submission?.method === 'in-person') {
+        try { readInPersonIdentityReview(submission); }
+        catch { add('identity_submission', 1, 'invalid_in_person_review'); }
+      } else if (!isRecord(submission) || !['Pending verification', 'Verified', 'Needs changes'].includes(submission.status)
         || typeof submission.documentType !== 'string' || !submission.documentType.trim() || submission.documentType.length > 80
         || !validIsoTimestamp(submission.submittedAt)
         || (submission.expiresAt != null && !validIsoTimestamp(submission.expiresAt))
