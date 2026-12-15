@@ -755,7 +755,7 @@ test('workspace startup keeps a visible loading and retry state', () => {
   const startup = fs.readFileSync(path.join(root, 'startup.js'), 'utf8');
   const worker = fs.readFileSync(path.join(root, 'service-worker.js'), 'utf8');
   assert.match(shell, /class="auth-card startup-loading"/);
-  assert.match(shell, /src="\/startup\.js"><\/script>/);
+  assert.match(shell, /src="\/startup\.js\?v=\d+"><\/script>/);
   assert.match(startup, /addEventListener\('error'/);
   assert.match(startup, /addEventListener\('unhandledrejection'/);
   assert.match(startup, /setTimeout\(showStartupError,\s*10000\)/);
@@ -763,7 +763,7 @@ test('workspace startup keeps a visible loading and retry state', () => {
   assert.match(worker, /APP_FILES[^\n]*startup\.js/);
 });
 
-test('workspace startup shows a retry if the first authenticated render fails', () => {
+test('workspace startup keeps verification available and shows a retry after a failed render', () => {
   const startup = fs.readFileSync(path.join(root, 'startup.js'), 'utf8');
   let html = '';
   let authPending = false;
@@ -771,7 +771,7 @@ test('workspace startup shows a retry if the first authenticated render fails', 
   const rootElement = {
     querySelector(selector) {
       if (selector === '.startup-error') return html.includes('startup-error') ? {} : null;
-      if (selector === '#auth-form') return html.includes('id="auth-form"') ? {} : null;
+      if (selector === '#auth-form, #workspace-identity-gate') return /id="(?:auth-form|workspace-identity-gate)"/.test(html) ? {} : null;
       if (selector === '.customer-page h1') return html.includes('class="customer-page"') && /<h1>/.test(html) ? {} : null;
       return null;
     },
@@ -790,6 +790,11 @@ test('workspace startup shows a retry if the first authenticated render fails', 
     }
   };
   vm.runInNewContext(startup, context);
+  html = '<main id="workspace-identity-gate"><h1>Verify your installer identity</h1></main>';
+  handlers.timeout();
+  assert.match(html, /Verify your installer identity/);
+  assert.doesNotMatch(html, /Workspace did not open/);
+  html = '';
   handlers.error();
   assert.match(html, /Workspace did not open/);
   assert.match(html, /href="\/workspace"/);
