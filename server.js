@@ -164,6 +164,7 @@ const loginIpWindowMs = 15 * 60 * 1000;
 // Production requires a separate opt-in so older FEATURE_ID_UPLOAD settings cannot start ID intake.
 const featureIdUpload = String(process.env.FEATURE_ID_UPLOAD || 'true').toLowerCase() !== 'false'
   && (!production || (process.env.KYC_PRODUCTION_ENABLED === 'true' && !!encryptionKey && !!kycRetentionDays && !!kycReviewerInstallerId));
+const requireWorkspaceIdentity = production && featureIdUpload && process.env.KYC_WORKSPACE_REQUIRED === 'true';
 const smsVerificationLimit = Math.min(100, Math.max(1, Number(process.env.SMS_VERIFICATION_LIMIT) || 3));
 const idUploadDailyLimit = Math.min(100, Math.max(1, Number(process.env.ID_UPLOAD_DAILY_LIMIT) || 10));
 const aiCallsHourlyLimit = Math.min(1000, Math.max(1, Number(process.env.AI_CALLS_HOURLY_LIMIT) || 30));
@@ -473,6 +474,18 @@ async function productionKycPrivacyUrl() {
 function isKycReviewer(installer) {
   if (kycReviewerInstallerId) return String(installer?.id || '') === kycReviewerInstallerId;
   return !production && !!kycReviewerEmail && String(installer?.email || '').trim().toLowerCase() === kycReviewerEmail;
+}
+function workspaceIdentityAccess(installer) {
+  if (!requireWorkspaceIdentity) return { identityVerificationRequired: false, identityReviewer: false };
+  const identityReviewer = isKycReviewer(installer);
+  const submission = installer.kyc;
+  const validApproval = submission?.status === 'Verified'
+    && Date.parse(submission.expiresAt) > Date.now()
+    && contactVerificationStatus(installer).canSubmitKyc;
+  return { identityVerificationRequired: identityReviewer || !validApproval, identityReviewer };
+}
+function rejectUnverifiedWorkspace(res) {
+  return json(res, 403, { code: 'workspace_identity_required', error: 'Complete installer identity verification to open your workspace.' });
 }
 function decryptKycDocument(installerId, slot, encrypted) {
   if (!encryptionKey || !encrypted) throw new Error('Encrypted KYC document is unavailable.');
@@ -1039,6 +1052,11 @@ async function handleWhatsAppWebhook(req, res) {
           if (data.whatsappWebhookReceipts.length > 20_000) data.whatsappWebhookReceipts.splice(0, data.whatsappWebhookReceipts.length - 20_000);
           return { installerId: installer.id, aiOptOut: true };
         }
+        if (workspaceIdentityAccess(installer).identityVerificationRequired) {
+          data.whatsappWebhookReceipts.push({ messageId: message.messageId, receivedAt: new Date(now).toISOString() });
+          if (data.whatsappWebhookReceipts.length > 20_000) data.whatsappWebhookReceipts.splice(0, data.whatsappWebhookReceipts.length - 20_000);
+          return { installerId: installer.id, identityRequired: true };
+        }
         installer.whatsappInbox = Array.isArray(installer.whatsappInbox)
           ? installer.whatsappInbox.filter(item => Date.parse(item.receivedAt || '') > now - whatsappInboxRetentionDays * 24 * 60 * 60 * 1000)
           : [];
@@ -1056,7 +1074,9 @@ async function handleWhatsAppWebhook(req, res) {
             graphApiVersion: whatsappGraphApiVersion, to: message.from,
             text: result.aiOptOut
               ? 'WhatsApp AI survey processing is now off, and saved AI drafts were removed. This does not affect your Sunwise account or phone verification. You can enable AI drafts again from Today.'
-              : 'Your message was saved to the WhatsApp inbox in Sunwise. Review it in Today before creating or changing a project or quotation.'
+              : result.identityRequired
+                ? 'Sign in to Sunwise and complete identity verification before sending a survey. Submit ID documents only in Sunwise Account settings.'
+                : 'Your message was saved to the WhatsApp inbox in Sunwise. Review it in Today before creating or changing a project or quotation.'
           });
         } catch {
           console.error(JSON.stringify({ event: 'whatsapp_receipt_reply_failed', provider: 'meta' }));
@@ -1120,6 +1140,7 @@ async function handleApi(req, res) {
     if (method === 'POST' && pathname === '/api/analytics/event') {
       const sessionInstaller = await installerFor(req);
       if (!sessionInstaller) return json(res, 401, { error: 'Sign in required.' });
+      if (workspaceIdentityAccess(sessionInstaller).identityVerificationRequired) return rejectUnverifiedWorkspace(res);
       const body = await requestJson(req, 1000);
       if (!body || Object.keys(body).length !== 1 || body.name !== 'whatsapp_share') return json(res, 400, { error: 'Choose a supported event.' });
       await updateStore(data => appendPlatformEvent(data, 'whatsapp_share', new Date().toISOString(), { installerId: sessionInstaller.id }));
@@ -1194,7 +1215,10 @@ async function handleApi(req, res) {
         data.installers.push(installer);
         addSession(data, pair.session);
         appendPlatformEvent(data, 'signup_completed', installer.createdAt, { installerId: installer.id });
-        return { installer: { id: installer.id, name, email, businessProfile: installer.businessProfile, platformMetricsAdmin: installer.id.toLowerCase() === metricsAdminInstallerId, version: installer.version, workspace: installer.workspace }, cookie: setSessionCookie(pair.token, production || !!req.socket.encrypted || req.headers['x-forwarded-proto'] === 'https') };
+        const identity = workspaceIdentityAccess(installer);
+        const profile = { id: installer.id, name, email, businessProfile: installer.businessProfile, platformMetricsAdmin: installer.id.toLowerCase() === metricsAdminInstallerId, ...identity };
+        if (!identity.identityVerificationRequired) Object.assign(profile, { version: installer.version, workspace: installer.workspace });
+        return { installer: profile, cookie: setSessionCookie(pair.token, production || !!req.socket.encrypted || req.headers['x-forwarded-proto'] === 'https') };
       });
       if (result.error) return json(res, 409, { error: result.error });
       return json(res, 201, { installer: result.installer }, { 'Set-Cookie': result.cookie });
@@ -1297,7 +1321,10 @@ async function handleApi(req, res) {
         addSession(state, pair.session);
         appendPlatformEvent(state, 'login', new Date().toISOString(), { installerId: installer.id });
       });
-      return json(res, 200, { installer: { id: installer.id, name: installer.name, email: installer.email, businessProfile: installer.businessProfile || {}, platformMetricsAdmin: installer.id.toLowerCase() === metricsAdminInstallerId, version: installer.version, workspace: installer.workspace } }, { 'Set-Cookie': setSessionCookie(pair.token, production || !!req.socket.encrypted || req.headers['x-forwarded-proto'] === 'https') });
+      const identity = workspaceIdentityAccess(installer);
+      const profile = { id: installer.id, name: installer.name, email: installer.email, businessProfile: installer.businessProfile || {}, platformMetricsAdmin: installer.id.toLowerCase() === metricsAdminInstallerId, ...identity };
+      if (!identity.identityVerificationRequired) Object.assign(profile, { version: installer.version, workspace: installer.workspace });
+      return json(res, 200, { installer: profile }, { 'Set-Cookie': setSessionCookie(pair.token, production || !!req.socket.encrypted || req.headers['x-forwarded-proto'] === 'https') });
     }
     if (method === 'POST' && pathname === '/api/logout') {
       const token = cookieValue(req, 'sunwise_session');
@@ -1344,10 +1371,12 @@ async function handleApi(req, res) {
     if (linkRoute && method === 'POST') {
       const installer = await installerFor(req);
       if (!installer) return json(res, 401, { error: 'Sign in required.' });
+      if (workspaceIdentityAccess(installer).identityVerificationRequired) return rejectUnverifiedWorkspace(res);
       const projectId = decodeURIComponent(linkRoute[1]);
       const revoke = !!linkRoute[2];
       const result = await updateStore(data => {
         const owner = data.installers.find(x => x.id === installer.id);
+        if (owner && workspaceIdentityAccess(owner).identityVerificationRequired) return { identityRequired: true };
         const project = owner?.workspace.projects.find(x => x.id === projectId);
         if (!project) return { notFound:true };
         if (revoke) {
@@ -1361,6 +1390,7 @@ async function handleApi(req, res) {
         owner.version++;
         return { token, access, version:owner.version };
       });
+      if (result.identityRequired) return rejectUnverifiedWorkspace(res);
       if (result.notFound) return json(res, 404, { error:'Project not found.' });
       const linkOrigin=publicOrigin?new URL(publicOrigin).origin:(req.headers.origin?new URL(req.headers.origin).origin:`${req.socket.encrypted || req.headers['x-forwarded-proto'] === 'https' ? 'https' : 'http'}://${req.headers.host}`);
       return json(res, 200, revoke?{access:result.access,version:result.version}:{token:result.token,url:`${linkOrigin}/customer/${result.token}`,access:result.access,version:result.version});
@@ -1429,6 +1459,10 @@ async function handleApi(req, res) {
       return json(res,200,{ok:true,status:result.status});
     }
     const installer = await installerFor(req);
+    const identityRoute = pathname === '/api/me'
+      || /^\/api\/account\/(?:verification(?:\/(?:email|phone)\/(?:request|confirm))?|profile|kyc)$/.test(pathname)
+      || /^\/api\/admin\/kyc(?:\/(?:document|review))?$/.test(pathname);
+    if (installer && !identityRoute && workspaceIdentityAccess(installer).identityVerificationRequired) return rejectUnverifiedWorkspace(res);
     if (method === 'GET' && pathname === '/api/whatsapp/inbox') {
       if (!installer) return json(res, 401, { error: 'Sign in required.' });
       const messages = Array.isArray(installer.whatsappInbox) ? installer.whatsappInbox
@@ -1516,7 +1550,7 @@ async function handleApi(req, res) {
       });
       return saved ? json(res, 200, { ok: true }) : json(res, 404, { error: 'WhatsApp message not found.' });
     }
-    if (method === 'GET' && pathname === '/api/me') return installer ? json(res, 200, { id: installer.id, name: installer.name, email: installer.email, businessProfile: installer.businessProfile || {}, contactVerification: contactVerificationStatus(installer), platformMetricsAdmin: !!metricsAdminInstallerId && installer.id.toLowerCase() === metricsAdminInstallerId }) : json(res, 401, { error: 'Sign in required.' });
+    if (method === 'GET' && pathname === '/api/me') return installer ? json(res, 200, { id: installer.id, name: installer.name, email: installer.email, businessProfile: installer.businessProfile || {}, contactVerification: contactVerificationStatus(installer), platformMetricsAdmin: !!metricsAdminInstallerId && installer.id.toLowerCase() === metricsAdminInstallerId, ...workspaceIdentityAccess(installer) }) : json(res, 401, { error: 'Sign in required.' });
     if (!installer) return json(res, 401, { error: 'Sign in required.' });
     if (method === 'GET' && pathname === '/api/account/verification') return json(res, 200, { ...contactVerificationStatus(installer), email: installer.email, phone: installer.businessProfile?.phone || '' });
     const contactVerificationRoute = pathname.match(/^\/api\/account\/verification\/(email|phone)\/(request|confirm)$/);

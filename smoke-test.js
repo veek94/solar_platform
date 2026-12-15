@@ -43,11 +43,13 @@ test('Today dashboard modules are shipped, publicly served, and ordered after pr
   assert.match(server, /'workspace-today\.js'/);
   assert.match(serviceWorker, /styles\.css\?v=115/);
   assert.match(html, /styles\.css\?v=115/);
-  assert.match(serviceWorker, /app\.js\?v=114/);
-  assert.match(html, /app\.js\?v=114/);
-  assert.match(serviceWorker, /sunwise-shell-v126/);
-  assert.match(serviceWorker, /account-settings\.js\?v=9/);
-  assert.match(html, /account-settings\.js\?v=9/);
+  assert.match(serviceWorker, /app\.js\?v=115/);
+  assert.match(html, /app\.js\?v=115/);
+  assert.match(serviceWorker, /startup\.js\?v=2/);
+  assert.match(html, /startup\.js\?v=2/);
+  assert.match(serviceWorker, /sunwise-shell-v127/);
+  assert.match(serviceWorker, /account-settings\.js\?v=10/);
+  assert.match(html, /account-settings\.js\?v=10/);
   assert.match(serviceWorker, /workspace-today\.js\?v=3/);
 });
 
@@ -753,7 +755,7 @@ test('workspace startup keeps a visible loading and retry state', () => {
   const startup = fs.readFileSync(path.join(root, 'startup.js'), 'utf8');
   const worker = fs.readFileSync(path.join(root, 'service-worker.js'), 'utf8');
   assert.match(shell, /class="auth-card startup-loading"/);
-  assert.match(shell, /src="\/startup\.js"><\/script>/);
+  assert.match(shell, /src="\/startup\.js\?v=\d+"><\/script>/);
   assert.match(startup, /addEventListener\('error'/);
   assert.match(startup, /addEventListener\('unhandledrejection'/);
   assert.match(startup, /setTimeout\(showStartupError,\s*10000\)/);
@@ -761,7 +763,7 @@ test('workspace startup keeps a visible loading and retry state', () => {
   assert.match(worker, /APP_FILES[^\n]*startup\.js/);
 });
 
-test('workspace startup shows a retry if the first authenticated render fails', () => {
+test('workspace startup keeps verification available and shows a retry after a failed render', () => {
   const startup = fs.readFileSync(path.join(root, 'startup.js'), 'utf8');
   let html = '';
   let authPending = false;
@@ -769,7 +771,7 @@ test('workspace startup shows a retry if the first authenticated render fails', 
   const rootElement = {
     querySelector(selector) {
       if (selector === '.startup-error') return html.includes('startup-error') ? {} : null;
-      if (selector === '#auth-form') return html.includes('id="auth-form"') ? {} : null;
+      if (selector === '#auth-form, #workspace-identity-gate') return /id="(?:auth-form|workspace-identity-gate)"/.test(html) ? {} : null;
       if (selector === '.customer-page h1') return html.includes('class="customer-page"') && /<h1>/.test(html) ? {} : null;
       return null;
     },
@@ -788,6 +790,11 @@ test('workspace startup shows a retry if the first authenticated render fails', 
     }
   };
   vm.runInNewContext(startup, context);
+  html = '<main id="workspace-identity-gate"><h1>Verify your installer identity</h1></main>';
+  handlers.timeout();
+  assert.match(html, /Verify your installer identity/);
+  assert.doesNotMatch(html, /Workspace did not open/);
+  html = '';
   handlers.error();
   assert.match(html, /Workspace did not open/);
   assert.match(html, /href="\/workspace"/);
@@ -1011,6 +1018,7 @@ async function startServer(extraEnv = {}, initialStore) {
       PORT: String(port),
       DATA_DIR: dataDir,
       KYC_PRODUCTION_ENABLED: '',
+      KYC_WORKSPACE_REQUIRED: '',
       KYC_RETENTION_DAYS: '',
       KYC_REVIEWER_EMAIL: '',
       KYC_REVIEWER_INSTALLER_ID: '',
@@ -1622,7 +1630,7 @@ test('government ID documents require encryption, remain private, and can be rem
 
 test('production pauses KYC APIs until production intake is explicitly enabled', async t => {
   const key = crypto.randomBytes(32).toString('base64');
-  const server = await startServer({ NODE_ENV: 'production', STORAGE_BACKEND: 'file', PUBLIC_ORIGIN: 'https://sunwise.example', DATA_ENCRYPTION_KEY: key, KYC_RETENTION_DAYS: '730', KYC_REVIEWER_INSTALLER_ID: crypto.randomUUID(), FEATURE_ID_UPLOAD: 'true' });
+  const server = await startServer({ NODE_ENV: 'production', STORAGE_BACKEND: 'file', PUBLIC_ORIGIN: 'https://sunwise.example', DATA_ENCRYPTION_KEY: key, KYC_RETENTION_DAYS: '730', KYC_REVIEWER_INSTALLER_ID: crypto.randomUUID(), FEATURE_ID_UPLOAD: 'true', KYC_WORKSPACE_REQUIRED: 'true' });
   t.after(() => stopServer(server));
   const registered = await api(server, '/api/register', { method: 'POST', body: { name: 'Paused KYC Installer', email: 'paused-kyc@example.test', password: 'Paused-kyc-password-12345' } });
   assert.equal(registered.response.status, 201);
@@ -1630,6 +1638,7 @@ test('production pauses KYC APIs until production intake is explicitly enabled',
   assert.equal((await api(server, '/api/account/kyc', { cookie })).response.status, 404);
   assert.equal((await api(server, '/api/account/kyc', { method: 'POST', cookie, body: {} })).response.status, 404);
   assert.equal((await api(server, '/api/admin/kyc', { cookie })).response.status, 404);
+  assert.equal((await api(server, '/api/workspace', { cookie })).response.status, 200);
   const accountSettings = fs.readFileSync(path.join(root, 'app.js'), 'utf8').split('\n').find(line => line.startsWith('async function openAccountSettings()')) || '';
   assert.match(accountSettings, /response\.status===404\)\{kycEnabled=false/);
   assert.match(accountSettings, /if\(!kycEnabled\)document\.querySelector\('\.account-kyc'\)\?\.remove\(\)/);
@@ -1667,6 +1676,8 @@ test('production KYC requires a published notice and an existing dedicated revie
   const verifiedAt = new Date().toISOString();
   const owner = {
     id: ownerId, name: 'Synthetic Installer', email: 'owner@example.test',
+    ...await require('./server/security').createPasswordCredential('Synthetic-account-password-15'),
+    workspace: { projects: [], catalog: [], invoices: [], customCategories: [] }, version: 1,
     businessProfile: { phone: '+2348000000100', businessName: 'Synthetic Solar', address: 'Test address' },
     contactVerification: {
       email: { address: 'owner@example.test', verifiedAt },
@@ -1687,7 +1698,7 @@ test('production KYC requires a published notice and an existing dedicated revie
   const env = {
     NODE_ENV: 'production', STORAGE_BACKEND: 'file', PUBLIC_ORIGIN: 'https://sunwise.example',
     DATA_ENCRYPTION_KEY: crypto.randomBytes(32).toString('base64'), KYC_RETENTION_DAYS: '730',
-    KYC_REVIEWER_INSTALLER_ID: reviewerId, KYC_PRODUCTION_ENABLED: 'true'
+    KYC_REVIEWER_INSTALLER_ID: reviewerId, KYC_PRODUCTION_ENABLED: 'true', KYC_WORKSPACE_REQUIRED: 'true'
   };
   const ownerCookie = 'sunwise_session=' + ownerToken, reviewerCookie = 'sunwise_session=' + reviewerToken;
   const upload = {
@@ -1709,6 +1720,27 @@ test('production KYC requires a published notice and an existing dedicated revie
   }
   const server = await startServer(env, initialStore);
   t.after(() => stopServer(server));
+  const signedIn = await api(server, '/api/login', {
+    method: 'POST', body: { email: owner.email, password: 'Synthetic-account-password-15' }
+  });
+  assert.equal(signedIn.response.status, 200);
+  assert.equal(signedIn.data.installer.identityVerificationRequired, true);
+  assert.equal(signedIn.data.installer.workspace, undefined);
+  const newInstaller = await api(server, '/api/register', {
+    method: 'POST', body: { name: 'New Synthetic Installer', email: 'new-owner@example.test', password: 'Synthetic-new-account-password-15' }
+  });
+  assert.equal(newInstaller.response.status, 201);
+  assert.equal(newInstaller.data.installer.identityVerificationRequired, true);
+  const newCookie = newInstaller.response.headers.get('set-cookie').split(';')[0];
+  assert.equal((await api(server, '/api/workspace', { cookie: newCookie })).data.code, 'workspace_identity_required');
+  const self = await api(server, '/api/me', { cookie: ownerCookie });
+  assert.equal(self.data.identityVerificationRequired, true);
+  assert.equal((await api(server, '/api/account/verification', { cookie: ownerCookie })).response.status, 200);
+  assert.equal((await api(server, '/api/workspace', { cookie: ownerCookie })).data.code, 'workspace_identity_required');
+  assert.equal((await api(server, '/api/workspace', { method: 'PUT', cookie: ownerCookie, body: {} })).data.code, 'workspace_identity_required');
+  assert.equal((await api(server, '/api/sync', { method: 'POST', cookie: ownerCookie, body: {} })).data.code, 'workspace_identity_required');
+  assert.equal((await api(server, '/api/projects/test/customer-link', { method: 'POST', cookie: ownerCookie, body: {} })).data.code, 'workspace_identity_required');
+  assert.equal((await api(server, '/api/whatsapp/inbox', { cookie: ownerCookie })).data.code, 'workspace_identity_required');
   const status = await api(server, '/api/account/kyc', { cookie: ownerCookie });
   assert.equal(status.data.privacyUrl, initialStore.config.public_business.privacyUrl);
   assert.equal(status.data.submissionEnabled, true);
@@ -1716,11 +1748,17 @@ test('production KYC requires a published notice and an existing dedicated revie
   const submitted = await api(server, '/api/account/kyc', { method: 'POST', cookie: ownerCookie, body: upload });
   assert.equal(submitted.response.status, 201);
   assert.equal(submitted.data.kyc.status, 'Pending verification');
-  assert.ok(submitted.data.kyc.expiresAt);
+  assert.equal(Date.parse(submitted.data.kyc.expiresAt) - Date.parse(submitted.data.kyc.submittedAt), 730 * 24 * 60 * 60 * 1000);
+  assert.equal((await api(server, '/api/workspace', { cookie: ownerCookie })).data.code, 'workspace_identity_required');
   assert.equal((await api(server, '/api/admin/kyc', { cookie: ownerCookie })).response.status, 403);
+  assert.equal((await api(server, '/api/me', { cookie: reviewerCookie })).data.identityReviewer, true);
+  assert.equal((await api(server, '/api/admin/kyc', { cookie: reviewerCookie })).response.status, 200);
+  assert.equal((await api(server, '/api/workspace', { cookie: reviewerCookie })).data.code, 'workspace_identity_required');
   const review = await api(server, '/api/admin/kyc/review', { method: 'POST', cookie: reviewerCookie, body: { installerId: ownerId, decision: 'Verified' } });
   assert.equal(review.response.status, 200);
   assert.equal((await api(server, '/api/account/kyc', { cookie: ownerCookie })).data.kyc.status, 'Verified');
+  assert.equal((await api(server, '/api/me', { cookie: ownerCookie })).data.identityVerificationRequired, false);
+  assert.equal((await api(server, '/api/workspace', { cookie: ownerCookie })).response.status, 200);
 });
 
 test('government ID upload is refused when encryption key is not configured', async t => {
