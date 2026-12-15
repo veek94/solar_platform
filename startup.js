@@ -3,7 +3,7 @@
 
   function isStartupReady() {
     if (!root) return false;
-    if (root.querySelector('#auth-form')) return true;
+    if (root.querySelector('#auth-form, #workspace-identity-gate')) return true;
     if (root.querySelector('.customer-page h1')) return true;
     const app = document.getElementById('app-content');
     return !!app?.firstElementChild && !document.body.classList.contains('auth-pending');
