@@ -168,7 +168,8 @@
     const summary = validation.ready ? 'Complete · verify against the datasheet' : `${validation.missing.length} required field${validation.missing.length === 1 ? '' : 's'} missing`;
     const controls = fields.map(field => {
       const value = specs[field.key] ?? '', isChemistry = field.key === 'chemistry', isControllerType = field.key === 'controllerType', isControllerText = category === 'Controller' && ['systemVoltages', 'maxPvVoc', 'pvInputWByVoltage'].includes(field.key), isTemperature = ['tcVoc', 'tcVmp'].includes(field.key);
-      const control = isChemistry
+      const choices = window.SunwiseCatalogSpecs.protectionOptions[field.key];
+      const control = choices ? '<select data-import-spec-field="'+esc(field.key)+'"><option value="">Choose</option>'+Object.entries(choices).map(([key,label])=>'<option value="'+key+'" '+(Number(value)===Number(key)?'selected':'')+'>'+label+'</option>').join('')+'</select>' : isChemistry
         ? `<select data-import-spec-field="${esc(field.key)}"><option value="">Select chemistry</option>${[['lifepo4', 'LiFePO₄'], ['agm', 'AGM'], ['gel', 'Gel'], ['tubular', 'Tubular']].map(([key, label]) => `<option value="${key}" ${String(value).toLowerCase() === key ? 'selected' : ''}>${label}</option>`).join('')}</select>`
         : isControllerType
           ? `<select data-import-spec-field="${esc(field.key)}"><option value="">Select type</option>${[['mppt', 'MPPT'], ['pwm', 'PWM']].map(([key, label]) => `<option value="${key}" ${String(value).toLowerCase() === key ? 'selected' : ''}>${label}</option>`).join('')}</select>`

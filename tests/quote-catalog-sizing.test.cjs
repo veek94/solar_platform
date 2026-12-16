@@ -75,9 +75,9 @@ test('quote defaults size a PV DC breaker from panel current and cold voltage as
   const presets = [
     { id: 'ac-small', category: 'Breaker', name: 'AC breaker 16 A', stock: 'In stock' },
     { id: 'ac-large', category: 'Breaker', name: 'AC breaker 32 A', stock: 'In stock' },
-    { id: 'dc-small', category: 'Breaker', name: 'DC breaker 16 A', stock: 'In stock', technicalSpecs: { ratedA: 16, ratedVoltageV: 600, interruptingKa: 6, poles: 2 } },
-    { id: 'dc-fit', category: 'Breaker', name: 'DC breaker 20 A', stock: 'In stock', technicalSpecs: { ratedA: 20, ratedVoltageV: 300, interruptingKa: 6, poles: 2 } },
-    { id: 'dc-large', category: 'Breaker', name: 'DC breaker 32 A', stock: 'In stock', technicalSpecs: { ratedA: 32, ratedVoltageV: 600, interruptingKa: 6, poles: 2 } }
+    { id: 'dc-small', category: 'Breaker', name: 'DC breaker 16 A', stock: 'In stock', technicalSpecs: { circuit: 3, ratedA: 16, ratedVoltageV: 600, interruptingKa: 6, poles: 2 } },
+    { id: 'dc-fit', category: 'Breaker', name: 'DC breaker 20 A', stock: 'In stock', technicalSpecs: { circuit: 3, ratedA: 20, ratedVoltageV: 300, interruptingKa: 6, poles: 2 } },
+    { id: 'dc-large', category: 'Breaker', name: 'DC breaker 32 A', stock: 'In stock', technicalSpecs: { circuit: 3, ratedA: 32, ratedVoltageV: 600, interruptingKa: 6, poles: 2 } }
   ];
   const defaults = [
     { catalogId: 'ac-small', qty: 1, maxInverterKva: 1.5 }, { catalogId: 'ac-large', qty: 1, maxInverterKva: 3 },
@@ -94,7 +94,7 @@ test('quote defaults size a PV DC breaker from panel current and cold voltage as
 });
 
 test('quote defaults omit a DC breaker when inventory ratings do not meet the panel array basis', () => {
-  const breaker = { id: 'dc-small', category: 'Breaker', name: 'DC breaker 16 A', stock: 'In stock', technicalSpecs: { ratedA: 16, ratedVoltageV: 150, interruptingKa: 6, poles: 2 } };
+  const breaker = { id: 'dc-small', category: 'Breaker', name: 'DC breaker 16 A', stock: 'In stock', technicalSpecs: { circuit: 3, ratedA: 16, ratedVoltageV: 150, interruptingKa: 6, poles: 2 } };
   const plan = selectQuoteDefaults([{ catalogId: breaker.id, qty: 1, maxSolarKw: 3 }], [breaker], design, 1.65, {
     panelIscA: 14, parallelStrings: 1, arrayIscA: 14, requiredA: 17.5, standardA: 20,
     minimumVoltageV: 205, breakerFactor: 1.25

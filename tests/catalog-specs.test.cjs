@@ -8,7 +8,7 @@ const complete = {
   Inverter: { ratedVa: 5000, surgeVa: 10000, systemV: 48, vdcMax: 500, mpptMin: 120, mpptMax: 450, nMppt: 2, maxIscPerMppt: 30, maxPvInputW: 6000 },
   Battery: { chemistry: 'lifepo4', moduleV: 48, moduleAh: 100, maxDischargeA: 100 },
   Cable: { csa: 16, ampacity: 130 },
-  Breaker: { ratedA: 32, ratedVoltageV: 240, interruptingKa: 6, poles: 2 }
+  Breaker: { circuit: 1, ratedA: 32, ratedVoltageV: 240, interruptingKa: 6, poles: 2 }
 };
 
 test('catalog sizing fields match the engineering specification', () => {

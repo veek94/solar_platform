@@ -448,14 +448,14 @@ test('quote electrical review compares panel and inverter nameplate limits and f
   const app = fs.readFileSync(path.join(root, 'app.js'), 'utf8');
   assert.match(app, /window\.SunwiseQuoteReview\.reviewQuote\(db\.catalog,\s*project\.items,\s*project\.design\)/, 'save an engineering-review snapshot when new quotes are created and edited');
   assert.match(app, /recommendPanelQuantity\(panel,\s*inverter,\s*design\.pv\)/, 'adjust the suggested panel count only when recorded specs and inverter limits permit it');
-  assert.match(app, /planCatalogEquipment\(design,\s*db\.catalog,\s*preferredIds\)/, 'use the shared catalog sizing plan when building quotation inventory lines');
+  assert.match(app, /planCatalogEquipment\(design,\s*db\.catalog\)/, 'use the shared catalog sizing plan when building quotation inventory lines');
   assert.match(app, /Electrical design review/);
   assert.match(app, /Complete nameplate specifications are missing for/);
   assert.match(app, /open-inventory-review/);
   assert.match(app, /\.modal \.detail-cards.*\.modal \.portal-hero/);
   assert.match(app, /if\(portalMode\|\|!project/ , 'do not expose installer-only technical review notes to customers');
   const server = fs.readFileSync(path.join(root, 'server.js'), 'utf8');
-  assert.match(server, /planCatalogEquipment\(project\.design,\s*result\.catalog,\s*preferredIds\)/, 'recompute the same catalog recommendation while saving workspace designs');
+  assert.match(server, /planCatalogEquipment\(project\.design,\s*result\.catalog\)/, 'recompute the same catalog recommendation while saving workspace designs');
 });
 
 test('structured equipment nameplate specifications persist in the installer inventory', async t => {
@@ -947,12 +947,12 @@ test('device workspace restoration tolerates incomplete cached data', () => {
 test('installer quote defaults prefer adequate core equipment and choose configured AC/DC size bands', () => {
   const source = fs.readFileSync(path.join(root, 'app.js'), 'utf8');
   const { planCatalogEquipment, selectQuoteDefaults } = require('./quote-review');
-  assert.match(source, /planCatalogEquipment\(design,\s*db\.catalog,\s*preferredIds\)/, 'run the shared catalog planner in the quote builder');
-  assert.match(source, /selectQuoteDefaults\(defaults,\s*db\.catalog,\s*design,\s*panelArrayKw,\s*plan\.pvProtection\)/, 'select add-on presets against the actual selected PV array and its electrical basis');
+  assert.match(source, /planCatalogEquipment\(design,\s*db\.catalog\)/, 'run the shared catalog planner in the quote builder');
+  assert.match(source, /plan\.accessories/, 'include calculated accessories in the draft');
   assert.match(source, /line\.reviewRequired = true/, 'mark automatic electrical selections for installer review');
-  assert.match(source, /data-action="manage-quote-defaults"/, 'make quote defaults reachable from the inventory toolbar');
-  assert.match(source, /data-action="save-quote-defaults"/, 'provide a save action for installer defaults');
-  assert.match(source, /button\.dataset\.action==='manage-quote-defaults'/, 'route the open action');
+  assert.match(source, /openQuoteAccessories/, 'make the accessory picker reachable');
+  assert.match(source, /protectionAnswers/, 'use project protection inputs');
+  assert.doesNotMatch(source, /manage-quote-defaults/, 'retire fixed defaults');
   assert.match(source, /quoteSizingWarnings/, 'retain visible warnings when no configured electrical size band fits');
   const catalog = [
     { id: 'inv-old', category: 'Inverter', brand: 'Old', name: 'Inverter', capacity: 1, unit: 'kVA', price: 100, cost: 70, stock: 'In stock' },
@@ -966,8 +966,8 @@ test('installer quote defaults prefer adequate core equipment and choose configu
     { id: 'ac-breaker-large', category: 'Breaker', name: 'AC breaker', dimension: '32 A', price: 30, cost: 21, stock: 'In stock' },
     { id: 'dc-cable-small', category: 'Cable', name: 'DC cable', dimension: '4 mm²', price: 10, cost: 7, stock: 'In stock' },
     { id: 'dc-cable-large', category: 'Cable', name: 'DC cable', dimension: '6 mm²', price: 15, cost: 11, stock: 'In stock' },
-    { id: 'dc-breaker-small', category: 'Breaker', name: 'DC breaker', dimension: '20 A', price: 20, cost: 14, stock: 'In stock', technicalSpecs: { ratedA: 20, ratedVoltageV: 250, interruptingKa: 6, poles: 2 } },
-    { id: 'dc-breaker-large', category: 'Breaker', name: 'DC breaker', dimension: '32 A', price: 30, cost: 21, stock: 'In stock', technicalSpecs: { ratedA: 32, ratedVoltageV: 600, interruptingKa: 6, poles: 2 } },
+    { id: 'dc-breaker-small', category: 'Breaker', name: 'DC breaker', dimension: '20 A', price: 20, cost: 14, stock: 'In stock', technicalSpecs: { circuit: 3, ratedA: 20, ratedVoltageV: 250, interruptingKa: 6, poles: 2 } },
+    { id: 'dc-breaker-large', category: 'Breaker', name: 'DC breaker', dimension: '32 A', price: 30, cost: 21, stock: 'In stock', technicalSpecs: { circuit: 3, ratedA: 32, ratedVoltageV: 600, interruptingKa: 6, poles: 2 } },
     { id: 'bos', category: 'Balance of systems (BoS)', name: 'Pegs and screws', price: 8, cost: 5, stock: 'In stock' }
   ];
   const defaults = [

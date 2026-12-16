@@ -5,6 +5,12 @@
 })(typeof globalThis === 'object' ? globalThis : this, function () {
   'use strict';
 
+  const protectionOptions = {
+    circuit:{1:'AC output',2:'Battery DC',3:'Solar PV DC'},
+    mode:{2:'Type 2',12:'Type 1+2'},
+    layout:{1:'Single phase 1+1',2:'Single phase 2+0',3:'Three phase 3+1',4:'Three phase 4+0',5:'PV floating',6:'PV grounded'},
+    poles:{1:'1 pole',2:'2 poles',3:'3 poles',4:'4 poles'}
+  };
   const schemas = Object.freeze({
     'Solar panel': [
       ['wp', 'Rated power (Wp)', 'W'],
@@ -42,7 +48,14 @@
       ['csa', 'Conductor cross-section', 'mm²'],
       ['ampacity', 'Allowable current (from approved design table)', 'A']
     ],
+    SPD: [
+      ['circuit','Circuit',''],['mode','Surge protection type',''],['layout','Connection',''],
+      ['uc','Maximum continuous voltage Uc / Ucpv','V'],['up','Protection level Up','kV'],
+      ['discharge','Nominal discharge In per mode','kA'],['impulse','Iimp per mode (Type 1+2 only)','kA'],
+      ['fault','Short circuit rating Isccr / Iscpv','kA']
+    ],
     Breaker: [
+      ['circuit','Circuit at these nameplate ratings',''],
       ['ratedA', 'Rated current', 'A'],
       ['ratedVoltageV', 'Rated voltage', 'V'],
       ['interruptingKa', 'Interrupting rating', 'kA'],
@@ -62,6 +75,7 @@
     const fields = fieldsFor(category), specs = {}, missing = [], invalid = [];
     const compat = aliases[category] || {};
     for (const { key } of fields) {
+      if (key==='impulse' && Number(input.mode)===2) continue;
       const raw = input[key] ?? input[compat[key]];
       if (raw == null || String(raw).trim() === '') { missing.push(key); continue; }
       if (key === 'chemistry') {
@@ -89,10 +103,12 @@
       if (key === 'tcVoc' || key === 'tcVmp') {
         if (value >= 0 || value < -0.1) { invalid.push(key); continue; }
       } else if (value <= 0) { invalid.push(key); continue; }
+      if (protectionOptions[key] && !Object.hasOwn(protectionOptions[key],value)) { invalid.push(key); continue; }
       if (key === 'nMppt' && !Number.isInteger(value)) { invalid.push(key); continue; }
       if (key === 'poles' && !Number.isInteger(value)) { invalid.push(key); continue; }
       specs[key] = value;
     }
+    if (category==='SPD' && (specs.circuit===2 || (specs.layout && specs.circuit && (specs.circuit===3)!==(specs.layout>=5)))) invalid.push('circuit');
     if (category === 'Solar panel' && specs.voc != null && specs.vmp != null && specs.vmp >= specs.voc) invalid.push('vmp');
     if (category === 'Inverter') {
       if (specs.surgeVa != null && specs.ratedVa != null && specs.surgeVa < specs.ratedVa) invalid.push('surgeVa');
@@ -102,5 +118,5 @@
     return { specs, missing, invalid: [...new Set(invalid)], ready: fields.length > 0 && missing.length === 0 && invalid.length === 0 };
   }
 
-  return { categories: () => Object.keys(schemas), fieldsFor, normalize };
+  return { protectionOptions, categories: () => Object.keys(schemas), fieldsFor, normalize };
 });

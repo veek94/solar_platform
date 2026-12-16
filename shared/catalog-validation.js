@@ -7,6 +7,7 @@
 
   function sizingCategory(category = '') {
     const value = String(category).trim().toLowerCase().replace(/[^a-z]/g, '');
+    if (value.includes('spd') || value.includes('surgeprotec')) return 'SPD';
     if (value.includes('panel') || value.includes('photovoltaic')) return 'Solar panel';
     if (value.includes('inverter')) return 'Inverter';
     if (value.includes('battery')) return 'Battery';

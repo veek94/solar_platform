@@ -263,6 +263,8 @@
       saveAssumptions(project, form);
       if (project.surveyMode === 'aggregate' && project.aggregateLoad) project.design = calculateAggregateLoadDesign(project.aggregateLoad, project.psh, project.designParams, contextFor(form));
       else project.design = calculateDesign(project.appliances, project.psh, project.designParams, contextFor(form));
+      project.design.installation = installationInputsFromForm(form);
+      project.quoteSizingWarnings = window.SunwiseQuoteReview.planCatalogEquipment(project.design, db.catalog).warnings;
       saveState();
       detailTab = 'survey';
       renderProjectModal(project);
