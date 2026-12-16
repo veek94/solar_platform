@@ -3,7 +3,8 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { createCipheriv } = require('node:crypto');
-const { backfillLegacyInstaller, expectedBackfillCounts, sourceHash, verifyLegacyBackfill } = require('../server/db/legacy-backfill');
+const { backfillLegacyInstaller: backfillLegacyInstallerCore, expectedBackfillCounts, sourceHash, verifyLegacyBackfill } = require('../server/db/legacy-backfill');
+const { encodeStore } = require('../store-crypto');
 
 const installer = {
   id: '2a8db0b4-d301-41d8-a42e-cc86095c24ce',
@@ -26,8 +27,11 @@ const installer = {
   }
 };
 
+const encryption = { fieldKeys: { 1: Buffer.alloc(32, 7) }, activeKid: 1 };
+const dataKey = Buffer.alloc(32, 11);
+
 class FakeClient {
-  constructor({ priorHash = null, failOn = '', countMismatchFor = '', financialInvariantFailure = '', storedMedia = [] } = {}) {
+  constructor({ priorHash = null, failOn = '', countMismatchFor = '', financialInvariantFailure = '', storedMedia = [], currentStore = { installers: [installer], sessions: [] }, currentSnapshotPayload = null, missingSnapshot = false } = {}) {
     this.queries = [];
     this.priorHash = priorHash;
     this.failOn = failOn;
@@ -37,11 +41,14 @@ class FakeClient {
     this.countMismatchFor = countMismatchFor;
     this.financialInvariantFailure = financialInvariantFailure;
     this.storedMedia = structuredClone(storedMedia);
+    this.currentSnapshotPayload = currentSnapshotPayload || encodeStore(currentStore, dataKey).toString('utf8');
+    this.missingSnapshot = missingSnapshot;
     if (this.storedMedia.length) this.insertedCounts.sunwise_project_media = this.storedMedia.length;
   }
   async query(sql, values = []) {
     this.queries.push({ sql, values });
     if (this.failOn && sql.includes(this.failOn)) throw new Error('simulated database failure');
+    if (sql.includes('sunwise_workspace_state')) return this.missingSnapshot ? { rows: [], rowCount: 0 } : { rows: [{ payload: this.currentSnapshotPayload }], rowCount: 1 };
     if (sql.includes('SELECT source_sha256')) return { rows: this.priorHash ? [{ source_sha256: this.priorHash }] : [], rowCount: this.priorHash ? 1 : 0 };
     if (sql.includes('FROM "public"."sunwise_project_media"') && sql.includes('FOR UPDATE')) return { rows: structuredClone(this.storedMedia), rowCount: this.storedMedia.length };
     if (sql.includes('FROM "public"."sunwise_project_media"') && sql.includes('id = ANY')) {
@@ -76,8 +83,9 @@ function fakePool(options) {
   return { client, pool: { async connect() { return client; } } };
 }
 
-const encryption = { fieldKeys: { 1: Buffer.alloc(32, 7) }, activeKid: 1 };
-const dataKey = Buffer.alloc(32, 11);
+async function backfillLegacyInstaller(options) {
+  return backfillLegacyInstallerCore({ dataEncryptionKey: dataKey.toString('base64'), ...options });
+}
 
 function encryptedIdentityDocument(installerId, slot = 'front') {
   const iv = Buffer.alloc(12, slot === 'front' ? 3 : 4);
@@ -105,6 +113,8 @@ test('transactional backfill writes dependencies in order and records a retry re
   assert.equal(client.markerInserted, true);
   assert.equal(client.released, true);
   assert.equal(client.queries.at(-1).sql, 'COMMIT');
+  assert.ok(client.queries.some(query => query.sql.includes('sunwise_workspace_state') && query.sql.endsWith('FOR SHARE')));
+  assert.ok(client.queries.some(query => query.sql.includes('LOCK TABLE "sunwise_test"."sunwise_project_media" IN SHARE MODE')));
   assert.equal(client.queries.filter(query => /^\/\* (quote-version-totals|invoice-stage-totals|paid-invoice-balances) \*\//.test(query.sql)).length, 3);
   const writes = client.queries.filter(query => query.sql.includes('INSERT INTO "sunwise_test".') && !query.sql.includes('legacy_entity_ids') && !query.sql.includes('legacy_backfills'));
   const tableOrder = writes.map(query => query.sql.match(/INSERT INTO "sunwise_test"\."([a-z_]+)"/)?.[1]).filter(Boolean);
@@ -114,6 +124,37 @@ test('transactional backfill writes dependencies in order and records a retry re
   ]);
   const payloads = JSON.stringify(client.queries.map(query => query.values));
   assert.doesNotMatch(payloads, /One Example Road|\+2348012345678|\+2348098765432|customer@example\.test/);
+});
+
+test('transactional backfill refuses a stale source snapshot before writing normalized rows', async () => {
+  const current = structuredClone(installer);
+  current.workspace.projects[0].status = 'Installation in progress';
+  const { client, pool } = fakePool({ currentStore: { installers: [current], sessions: [] } });
+  await assert.rejects(
+    backfillLegacyInstaller({ pool, installer: structuredClone(installer), ...encryption }),
+    /source backup has changed since it was taken/
+  );
+  assert.equal(client.markerInserted, false);
+  assert.equal(client.queries.some(query => query.sql.includes('INSERT INTO')), false);
+  assert.equal(client.queries.at(-1).sql, 'ROLLBACK');
+  assert.equal(client.released, true);
+});
+
+test('transactional backfill refuses a missing or unauthenticated active snapshot before writing', async t => {
+  await t.test('missing snapshot', async () => {
+    const { client, pool } = fakePool({ missingSnapshot: true });
+    await assert.rejects(backfillLegacyInstaller({ pool, installer: structuredClone(installer), ...encryption }), /active PostgreSQL workspace snapshot is missing/);
+    assert.equal(client.markerInserted, false);
+    assert.equal(client.queries.some(query => query.sql.includes('INSERT INTO')), false);
+    assert.equal(client.queries.at(-1).sql, 'ROLLBACK');
+  });
+  await t.test('unauthenticated snapshot', async () => {
+    const { client, pool } = fakePool({ currentSnapshotPayload: JSON.stringify({ version: 1, ciphertext: 'invalid' }) });
+    await assert.rejects(backfillLegacyInstaller({ pool, installer: structuredClone(installer), ...encryption }), /could not be authenticated/);
+    assert.equal(client.markerInserted, false);
+    assert.equal(client.queries.some(query => query.sql.includes('INSERT INTO')), false);
+    assert.equal(client.queries.at(-1).sql, 'ROLLBACK');
+  });
 });
 
 test('read-only cutover verification matches the source receipt, row counts, and financial invariants', async () => {
@@ -167,7 +208,10 @@ test('PostgreSQL media backfill preserves active snapshot media and creates a no
     id: 'journal-entry-1', stage: 'Installation complete', note: 'System installed and checked.',
     createdAt: '2026-12-02T10:00:00.000Z', photos: [{ id: photoId, name: 'Installed system.png', contentType: 'image/png' }]
   }];
-  const { client, pool } = fakePool({ storedMedia: [{ photoId, projectId: 'project-1', payload }] });
+  const { client, pool } = fakePool({
+    storedMedia: [{ photoId, projectId: 'project-1', payload }],
+    currentStore: { installers: [snapshot], sessions: [] }
+  });
   const result = await backfillLegacyInstaller({
     pool, installer: snapshot, ...encryption, dataEncryptionKey: dataKey.toString('base64'), mediaInPostgres: true,
     mediaRecords: [{ photoId, projectId: 'project-1', payload }]
@@ -195,7 +239,7 @@ test('PostgreSQL media backfill preserves active snapshot media and creates a no
 
 test('transactional backfill preserves and reconciles installer sessions by hash', async () => {
   const session = { hash: 'c'.repeat(64), installerId: installer.id, expires: Date.now() + 60_000 };
-  const { client, pool } = fakePool();
+  const { client, pool } = fakePool({ currentStore: { installers: [installer], sessions: [session] } });
   const result = await backfillLegacyInstaller({ pool, installer: structuredClone(installer), sessions: [session], ...encryption });
   assert.equal(result.entityCounts.sessions, 1);
   const insert = client.queries.find(query => query.sql.includes('INSERT INTO "public"."sessions"'));
@@ -218,7 +262,7 @@ test('transactional backfill omits expired sessions and reconciles only active s
     { hash: 'd'.repeat(64), installerId: installer.id, expires: now - 1 },
     { hash: 'e'.repeat(64), installerId: installer.id, expires: now + 60_000 }
   ];
-  const { client, pool } = fakePool();
+  const { client, pool } = fakePool({ currentStore: { installers: [installer], sessions } });
   const result = await backfillLegacyInstaller({ pool, installer: structuredClone(installer), sessions, ...encryption });
   assert.equal(result.entityCounts.sessions, 1);
   const inserts = client.queries.filter(query => query.sql.includes('INSERT INTO "public"."sessions"'));
@@ -233,7 +277,7 @@ test('transactional backfill writes and reconciles authenticated KYC state', asy
     status: 'Pending verification', documentType: 'National ID (NIN)', submittedAt: '2026-12-03T10:00:00.000Z',
     documents: [encryptedIdentityDocument(snapshot.id)]
   };
-  const { client, pool } = fakePool();
+  const { client, pool } = fakePool({ currentStore: { installers: [snapshot], sessions: [] } });
   const result = await backfillLegacyInstaller({
     pool, installer: snapshot, ...encryption, schema: 'sunwise_test', dataEncryptionKey: dataKey.toString('base64')
   });

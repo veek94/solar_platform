@@ -11,7 +11,7 @@ const { derivedLegacyKey, deterministicLegacyUuid, resolveLegacyEntityId } = req
 const { analyzeLegacyBackfill } = require('./legacy-backfill-preflight');
 const { decryptField } = require('../security');
 const { validatePhotoPayload } = require('./legacy-media');
-const { loadEncryptionKey } = require('../../store-crypto');
+const { decodeStore, loadEncryptionKey } = require('../../store-crypto');
 
 function quoteIdentifier(value) {
   if (typeof value !== 'string' || !/^[A-Za-z_][A-Za-z0-9_]{0,62}$/.test(value)) throw new Error('DATABASE_SCHEMA must be a valid PostgreSQL schema name.');
@@ -36,6 +36,35 @@ function sourceHash(installer, mediaRecords = [], sessions = []) {
     .map(session => ({ hash: String(session.hash || '').toLowerCase(), expires: session.expires }))
     .sort((a, b) => a.hash.localeCompare(b.hash));
   return createHash('sha256').update(stableJson({ installer, mediaDigests, sessionState })).digest();
+}
+
+async function assertSourceMatchesCurrentSnapshot(client, schema, installer, sessions, dataEncryptionKey) {
+  const key = loadEncryptionKey(dataEncryptionKey || '');
+  if (!key) throw new Error('DATA_ENCRYPTION_KEY is required to compare the backfill source with the active workspace snapshot.');
+  const current = await client.query(
+    `SELECT payload FROM ${schema}."sunwise_workspace_state" WHERE id = 1 FOR SHARE`
+  );
+  if (!current.rows.length) {
+    throw new Error('The active PostgreSQL workspace snapshot is missing; seed or restore the matching snapshot before relational backfill.');
+  }
+
+  let currentStore;
+  try { currentStore = decodeStore(current.rows[0].payload, key, { requireEncryption: true }); }
+  catch { throw new Error('The active PostgreSQL workspace snapshot could not be authenticated; stop and reconcile before relational backfill.'); }
+  if (!Array.isArray(currentStore?.installers) || !Array.isArray(currentStore?.sessions)) {
+    throw new Error('The active PostgreSQL workspace snapshot is invalid; stop and reconcile before relational backfill.');
+  }
+
+  const installerId = String(installer.id).toLowerCase();
+  const matches = currentStore.installers.filter(entry => String(entry?.id || '').toLowerCase() === installerId);
+  if (matches.length !== 1) {
+    throw new Error('The source backup installer does not match the active PostgreSQL workspace snapshot; take a fresh consistent backup.');
+  }
+  const currentSessions = currentStore.sessions.filter(session => String(session?.installerId || '').toLowerCase() === installerId);
+  const sourceSessions = sessions.filter(session => String(session?.installerId || '').toLowerCase() === installerId);
+  if (!sourceHash(installer, [], sourceSessions).equals(sourceHash(matches[0], [], currentSessions))) {
+    throw new Error('The source backup has changed since it was taken; take a fresh consistent backup and rerun preflight before relational backfill.');
+  }
 }
 
 function uniqueMediaRecords(records = []) {
@@ -452,6 +481,8 @@ async function backfillLegacyInstaller({ pool, installer, sessions = [], fieldKe
   try {
     await client.query('BEGIN');
     await client.query('SELECT pg_advisory_xact_lock(hashtext($1))', [`sunwise-legacy-backfill:${schema}:${installer.id}`]);
+    await assertSourceMatchesCurrentSnapshot(client, schemaIdentifier, installer, installerSessions, dataEncryptionKey);
+    await client.query(`LOCK TABLE ${schemaIdentifier}."sunwise_project_media" IN SHARE MODE`);
     const photoReferences = installer.workspace.projects.flatMap(project => (project.journal || []).flatMap(entry => (entry.photos || []).map(photo => ({ projectId: project.id, photoId: photo.id }))));
     let storedMedia = [];
     {
