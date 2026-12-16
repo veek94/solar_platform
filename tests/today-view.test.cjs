@@ -46,7 +46,7 @@ test('Today render adds accepted-quote and invoice actions with reviewable Whats
     fetch: async () => ({ ok: true, json: async () => ({
       receiveConfigured: true, replyConfigured: true, aiConfigured: true, aiConsentAccepted: true,
       messages: [
-        { id: 'wamid.survey-message-one', message: 'Two freezers on backup', receivedAt: '2026-12-16T10:00:00.000Z', status: 'new', surveyDraft: null },
+        { id: 'wamid.survey-message-one', message: 'Two freezers on backup', receivedAt: '2026-12-16T10:00:00.000Z', status: 'new', acknowledgementStatus: 'delivered', surveyDraft: null },
         { id: 'wamid.survey-message-two', message: 'Each freezer is 300 watts', receivedAt: '2026-12-16T10:01:00.000Z', status: 'new', surveyDraft: null }
       ]
     }) }),
@@ -68,6 +68,7 @@ test('Today render adds accepted-quote and invoice actions with reviewable Whats
   assert.equal(crumb.textContent, 'Today');
   assert.equal(badge.textContent, '2');
   await new Promise(resolve => setImmediate(resolve));
+  assert.match(inboxSlot.innerHTML, /Sunwise reply delivered/);
   assert.match(inboxSlot.innerHTML, /Build a survey from several messages/);
   assert.match(inboxSlot.innerHTML, /data-wa-select-id="wamid\.survey-message-one"/);
   assert.match(inboxSlot.innerHTML, /data-wa-select-id="wamid\.survey-message-two"/);

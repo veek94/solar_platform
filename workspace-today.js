@@ -64,7 +64,15 @@
       const selectMarkup = consent ? `<label class="today-wa-select"><input type="checkbox" data-wa-select-id="${esc(item.id)}" ${selectedWhatsAppMessageIds.has(item.id) ? 'checked' : ''}><span>Include in survey draft</span></label>` : '';
       const prepare = consent && !survey ? `<button type="button" class="button-secondary" data-action="prepare-whatsapp-survey" data-id="${esc(item.id)}">Prepare survey draft with AI</button>` : '';
       const markReviewed = item.status === 'reviewed' ? '' : `<button type="button" class="button-quiet" data-action="review-whatsapp-message" data-id="${esc(item.id)}">Mark reviewed</button>`;
-      return `<article class="today-whatsapp-message"><div class="today-whatsapp-message-head"><strong>${item.status === 'reviewed' ? 'Reviewed' : 'Needs review'}</strong><small>${esc(when)}</small></div><p>${esc(item.message)}</p>${selectMarkup}<div class="today-wa-message-actions">${prepare}${markReviewed}</div>${surveyMarkup}</article>`;
+      const acknowledgementLabels = {
+        accepted: 'Sunwise reply accepted by WhatsApp', sent: 'Sunwise reply sent',
+        delivered: 'Sunwise reply delivered', read: 'Sunwise reply read',
+        failed: 'Sunwise reply could not be sent'
+      };
+      const acknowledgement = acknowledgementLabels[item.acknowledgementStatus];
+      const acknowledgementMarkup = acknowledgement
+        ? `<small class="today-wa-delivery-status delivery-${esc(item.acknowledgementStatus)}" role="status">${esc(acknowledgement)}</small>` : '';
+      return `<article class="today-whatsapp-message"><div class="today-whatsapp-message-head"><strong>${item.status === 'reviewed' ? 'Reviewed' : 'Needs review'}</strong><small>${esc(when)}</small></div><p>${esc(item.message)}</p>${acknowledgementMarkup}${selectMarkup}<div class="today-wa-message-actions">${prepare}${markReviewed}</div>${surveyMarkup}</article>`;
     }).join('')}`;
   }
 

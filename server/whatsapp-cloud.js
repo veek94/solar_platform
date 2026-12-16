@@ -70,6 +70,38 @@ function parseIncomingTextMessages(payload) {
   return messages;
 }
 
+function parseWhatsAppMessageStatuses(payload) {
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload) || payload.object !== 'whatsapp_business_account' || !Array.isArray(payload.entry)) return [];
+  const statuses = [];
+  const allowedStatuses = new Set(['sent', 'delivered', 'read', 'failed']);
+  for (const entry of payload.entry) {
+    if (!entry || !Array.isArray(entry.changes)) continue;
+    for (const change of entry.changes) {
+      const value = change?.value;
+      if (change?.field !== 'messages' || !value || !Array.isArray(value.statuses)) continue;
+      const phoneNumberId = typeof value.metadata?.phone_number_id === 'string' ? value.metadata.phone_number_id : '';
+      if (!/^\d{5,30}$/.test(phoneNumberId)) continue;
+      for (const status of value.statuses) {
+        if (!status || typeof status.id !== 'string' || !/^[A-Za-z0-9._-]{8,200}$/.test(status.id)
+          || !allowedStatuses.has(status.status) || typeof status.timestamp !== 'string' || !/^\d{1,12}$/.test(status.timestamp)) continue;
+        const timestamp = Number(status.timestamp);
+        if (!Number.isSafeInteger(timestamp) || timestamp <= 0) continue;
+        statuses.push({ messageId: status.id, phoneNumberId, status: status.status, timestamp });
+      }
+    }
+  }
+  return statuses;
+}
+
+function advanceWhatsAppDeliveryStatus(currentStatus, incomingStatus) {
+  const ranks = { accepted: 0, sent: 1, delivered: 2, read: 3 };
+  if (!['sent', 'delivered', 'read', 'failed'].includes(incomingStatus)) return currentStatus || null;
+  if (currentStatus === 'failed') return 'failed';
+  if (incomingStatus === 'failed') return (ranks[currentStatus] ?? -1) >= ranks.delivered ? currentStatus : 'failed';
+  if (ranks[incomingStatus] < (ranks[currentStatus] ?? -1)) return currentStatus || null;
+  return incomingStatus;
+}
+
 function textMessagePayload(to, text) {
   const recipient = normalizeWhatsAppPhone(to);
   if (!recipient) throw new Error('WhatsApp recipient number is invalid.');
@@ -108,6 +140,8 @@ module.exports = {
   whatsappAiOptOutCommand,
   findVerifiedInstallerByWhatsAppPhone,
   parseIncomingTextMessages,
+  parseWhatsAppMessageStatuses,
+  advanceWhatsAppDeliveryStatus,
   textMessagePayload,
   sendTextMessage
 };

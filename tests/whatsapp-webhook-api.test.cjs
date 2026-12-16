@@ -39,7 +39,23 @@ async function waitForServer(url, child) {
 test('WhatsApp webhook verifies Meta callbacks, saves only verified senders once, and exposes review state to owner', async () => {
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sunwise-whatsapp-api-'));
   const port = await freePort();
+  const url = `http://127.0.0.1:${port}`;
+  const appSecret = 'test-meta-app-secret';
   let providerRequest;
+  let outboundReplyId = '';
+  let outboundReplyCount = 0;
+  let sendEarlyDeliveryCallback = false;
+  let failNextWhatsAppReply = false;
+  const makeStatusPayload = (messageId, status, timestamp = Math.floor(Date.now() / 1000), phoneNumberId = '1234567890') => Buffer.from(JSON.stringify({
+    object: 'whatsapp_business_account',
+    entry: [{ changes: [{ field: 'messages', value: {
+      metadata: { phone_number_id: phoneNumberId },
+      statuses: [{ id: messageId, status, timestamp: String(timestamp) }]
+    } }] }]
+  }));
+  const postWebhook = (raw, signature = createHmac('sha256', appSecret).update(raw).digest('hex')) => fetch(`${url}/api/webhooks/whatsapp`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Hub-Signature-256': `sha256=${signature}` }, body: raw
+  });
   const generatedDraft = {
     customerName: 'Amina Yusuf', customerPhone: null, projectName: null, address: null,
     city: 'Lagos', state: 'Lagos',
@@ -56,11 +72,37 @@ test('WhatsApp webhook verifies Meta callbacks, saves only verified senders once
     });
   });
   const aiPort = await listen(aiMock);
-  const url = `http://127.0.0.1:${port}`;
+  const whatsappMock = http.createServer((req, res) => {
+    let requestBody = '';
+    req.setEncoding('utf8');
+    req.on('data', chunk => { requestBody += chunk; });
+    req.on('end', () => {
+      void (async () => {
+        outboundReplyCount++;
+        outboundReplyId = `wamid.outbound-receipt-${outboundReplyCount}`;
+        if (sendEarlyDeliveryCallback) {
+          sendEarlyDeliveryCallback = false;
+          const callback = await postWebhook(makeStatusPayload(outboundReplyId, 'delivered'));
+          assert.equal(callback.status, 200, 'Meta delivery status can arrive before the send API response is persisted');
+        }
+        if (failNextWhatsAppReply) {
+          failNextWhatsAppReply = false;
+          res.writeHead(503, { 'Content-Type': 'application/json' });
+          return res.end(JSON.stringify({ error: { message: 'temporary failure' } }));
+        }
+        assert.ok(JSON.parse(requestBody).text.body);
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ messages: [{ id: outboundReplyId }] }));
+      })().catch(error => {
+        res.writeHead(500, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: error.message }));
+      });
+    });
+  });
+  const whatsappPort = await listen(whatsappMock);
   const encryptionKey = randomBytes(32);
   const sessionToken = randomBytes(32).toString('base64url');
   const installerId = 'e2d9f88f-1035-4d57-bfa1-0264997d2be1';
-  const appSecret = 'test-meta-app-secret';
   const verifiedPhone = '+2348031234567';
   fs.writeFileSync(path.join(dataDir, 'store.json'), encodeStore({
     installers: [{
@@ -79,7 +121,8 @@ test('WhatsApp webhook verifies Meta callbacks, saves only verified senders once
       DATA_ENCRYPTION_KEY: encryptionKey.toString('base64'), PUBLIC_ORIGIN: '',
       OPENAI_API_KEY: 'test-openai-key', OPENAI_TEST_ENDPOINT: `http://127.0.0.1:${aiPort}/v1/responses`,
       WHATSAPP_VERIFY_TOKEN: 'test-verify-token', WHATSAPP_APP_SECRET: appSecret,
-      WHATSAPP_PHONE_NUMBER_ID: '1234567890', WHATSAPP_ACCESS_TOKEN: '', WHATSAPP_GRAPH_API_VERSION: ''
+      WHATSAPP_PHONE_NUMBER_ID: '1234567890', WHATSAPP_ACCESS_TOKEN: 'test-meta-token', WHATSAPP_GRAPH_API_VERSION: 'v99.0',
+      WHATSAPP_TEST_ENDPOINT: `http://127.0.0.1:${whatsappPort}/messages`
     },
     stdio: ['ignore', 'pipe', 'pipe']
   });
@@ -108,10 +151,6 @@ test('WhatsApp webhook verifies Meta callbacks, saves only verified senders once
         messages: [{ id: messageId, from, timestamp: String(Math.floor(Date.now() / 1000)), type: 'text', text: { body } }]
       } }] }]
     }));
-    const postWebhook = (raw, signature = createHmac('sha256', appSecret).update(raw).digest('hex')) => fetch(`${url}/api/webhooks/whatsapp`, {
-      method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Hub-Signature-256': `sha256=${signature}` }, body: raw
-    });
-
     const raw = makePayload('wamid.first-message-001');
     assert.equal((await postWebhook(raw, '00'.repeat(32))).status, 401);
     const valid = await postWebhook(raw);
@@ -124,11 +163,28 @@ test('WhatsApp webhook verifies Meta callbacks, saves only verified senders once
     assert.equal(inboxResponse.status, 200);
     let inbox = await inboxResponse.json();
     assert.equal(inbox.receiveConfigured, true);
-    assert.equal(inbox.replyConfigured, false);
+    assert.equal(inbox.replyConfigured, true);
     assert.equal(inbox.messages.length, 1);
     assert.equal(inbox.messages[0].message, 'Two freezers, one TV and three lamps');
     assert.equal(inbox.messages[0].status, 'new');
+    assert.equal(inbox.messages[0].acknowledgementStatus, 'accepted');
+    assert.equal(typeof outboundReplyId, 'string');
     assert.equal(Object.hasOwn(inbox.messages[0], 'from'), false);
+
+    const deliveredAt = Math.floor(Date.now() / 1000);
+    assert.equal((await postWebhook(makeStatusPayload(outboundReplyId, 'delivered', deliveredAt))).status, 200);
+    inboxResponse = await fetch(`${url}/api/whatsapp/inbox`, { headers: cookie });
+    inbox = await inboxResponse.json();
+    assert.equal(inbox.messages[0].acknowledgementStatus, 'delivered');
+    assert.equal(inbox.messages[0].acknowledgementStatusAt, new Date(deliveredAt * 1000).toISOString());
+    assert.equal((await postWebhook(makeStatusPayload(outboundReplyId, 'sent', deliveredAt - 30))).status, 200, 'out-of-order status callbacks are acknowledged');
+    inboxResponse = await fetch(`${url}/api/whatsapp/inbox`, { headers: cookie });
+    inbox = await inboxResponse.json();
+    assert.equal(inbox.messages[0].acknowledgementStatus, 'delivered', 'older callbacks cannot regress delivery state');
+    assert.equal((await postWebhook(makeStatusPayload(outboundReplyId, 'read', deliveredAt + 1, '8888888888'))).status, 200);
+    inboxResponse = await fetch(`${url}/api/whatsapp/inbox`, { headers: cookie });
+    inbox = await inboxResponse.json();
+    assert.equal(inbox.messages[0].acknowledgementStatus, 'delivered', 'callbacks for another phone number are ignored');
 
     const requestHeaders = { ...cookie, Origin: url, 'Content-Type': 'application/json' };
     const preparePath = `${url}/api/whatsapp/inbox/wamid.first-message-001/prepare-survey`;
@@ -148,8 +204,12 @@ test('WhatsApp webhook verifies Meta callbacks, saves only verified senders once
     assert.equal(providerRequest.headers.authorization, 'Bearer test-openai-key');
     assert.equal(providerRequest.body.store, false);
     assert.match(JSON.stringify(providerRequest.body.input), /Two freezers, one TV and three lamps/);
+    sendEarlyDeliveryCallback = true;
     const secondMessage = await postWebhook(makePayload('wamid.second-message-002', verifiedPhone.slice(1), '1234567890', 'The freezer is 300 watts, used 8 hours daily and 4 hours on backup.'));
     assert.equal(secondMessage.status, 200);
+    inboxResponse = await fetch(`${url}/api/whatsapp/inbox`, { headers: cookie });
+    inbox = await inboxResponse.json();
+    assert.equal(inbox.messages.find(item => item.id === 'wamid.second-message-002').acknowledgementStatus, 'delivered', 'early delivery callbacks are applied after the outbound ID is linked');
     const invalidBatch = await fetch(preparePath, { method: 'POST', headers: requestHeaders, body: JSON.stringify({ messageIds: ['wamid.first-message-001', 'wamid.missing-message'] }) });
     assert.equal(invalidBatch.status, 404, 'messages outside this installer inbox cannot be included');
     const batchResponse = await fetch(preparePath, {
@@ -207,9 +267,17 @@ test('WhatsApp webhook verifies Meta callbacks, saves only verified senders once
     inbox = await inboxResponse.json();
     assert.equal(inbox.messages.find(item => item.id === 'wamid.first-message-001').status, 'reviewed');
     assert.equal((await fetch(`${url}/api/whatsapp/inbox`, { headers: { Cookie: 'sunwise_session=wrong' } })).status, 401);
+
+    failNextWhatsAppReply = true;
+    const failedReply = await postWebhook(makePayload('wamid.failed-reply-001', verifiedPhone.slice(1), '1234567890', 'A new survey message'));
+    assert.equal(failedReply.status, 200);
+    inboxResponse = await fetch(`${url}/api/whatsapp/inbox`, { headers: cookie });
+    inbox = await inboxResponse.json();
+    assert.equal(inbox.messages.find(item => item.id === 'wamid.failed-reply-001').acknowledgementStatus, 'failed', 'failed acknowledgement sends are visible in the inbox');
   } finally {
     child.kill();
     fs.rmSync(dataDir, { recursive: true, force: true });
     await new Promise(resolve => aiMock.close(resolve));
+    await new Promise(resolve => whatsappMock.close(resolve));
   }
 });

@@ -22,6 +22,7 @@ const { applySurveyCreate, applySurveyPhoto } = require('./server/commands/sync-
 const { schemaForCategory: datasheetSchemaForCategory, citationsFromResponse, normalizeProposal: normalizeDatasheetProposal } = require('./server/datasheet-lookup');
 const {
   webhookChallenge, validWebhookSignature, parseIncomingTextMessages,
+  parseWhatsAppMessageStatuses, advanceWhatsAppDeliveryStatus,
   findVerifiedInstallerByWhatsAppPhone, whatsappAiOptOutCommand, sendTextMessage
 } = require('./server/whatsapp-cloud');
 const {
@@ -71,6 +72,17 @@ const whatsappAppSecret = (process.env.WHATSAPP_APP_SECRET || '').trim();
 const whatsappAccessToken = (process.env.WHATSAPP_ACCESS_TOKEN || '').trim();
 const whatsappPhoneNumberId = (process.env.WHATSAPP_PHONE_NUMBER_ID || '').trim();
 const whatsappGraphApiVersion = (process.env.WHATSAPP_GRAPH_API_VERSION || '').trim();
+const whatsappTestEndpoint = process.env.NODE_ENV === 'test' ? process.env.WHATSAPP_TEST_ENDPOINT || '' : '';
+const whatsappEndpointOverride = (() => {
+  if (!whatsappTestEndpoint) return '';
+  try {
+    const url = new URL(whatsappTestEndpoint);
+    return ['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname) ? url.toString() : '';
+  } catch { return ''; }
+})();
+const whatsappFetchImpl = whatsappEndpointOverride
+  ? (_url, options) => fetch(whatsappEndpointOverride, options)
+  : fetch;
 const whatsappReceiveConfigured = !!whatsappVerifyToken && !!whatsappAppSecret && /^\d{5,30}$/.test(whatsappPhoneNumberId);
 const whatsappReplyConfigured = !!whatsappAccessToken && !!whatsappGraphApiVersion && /^\d{5,30}$/.test(whatsappPhoneNumberId);
 const whatsappInboxRetentionDays = 90;
@@ -1089,6 +1101,38 @@ async function handleWhatsAppWebhook(req, res) {
     let payload;
     try { payload = JSON.parse(rawBody.toString('utf8')); }
     catch { return json(res, 400, { error: 'Webhook payload must be valid JSON.' }); }
+    const statuses = parseWhatsAppMessageStatuses(payload).filter(status => status.phoneNumberId === whatsappPhoneNumberId);
+    for (const status of statuses) {
+      const statusAt = new Date(status.timestamp * 1000).toISOString();
+      await updateStore(data => {
+        const now = Date.now();
+        data.whatsappDeliveryReceipts = Array.isArray(data.whatsappDeliveryReceipts)
+          ? data.whatsappDeliveryReceipts.filter(receipt => Date.parse(receipt.receivedAt || '') > now - 7 * 24 * 60 * 60 * 1000)
+          : [];
+        let matched = false;
+        for (const account of data.installers || []) {
+          for (const item of Array.isArray(account.whatsappInbox) ? account.whatsappInbox : []) {
+            if (item.acknowledgementMessageId !== status.messageId) continue;
+            matched = true;
+            const currentStatus = item.acknowledgementStatus;
+            const currentAt = Date.parse(item.acknowledgementStatusAt || '');
+            if (currentStatus !== 'accepted' && Number.isFinite(currentAt) && Date.parse(statusAt) < currentAt) continue;
+            const nextStatus = advanceWhatsAppDeliveryStatus(currentStatus, status.status);
+            if (!nextStatus || (nextStatus === currentStatus && status.status !== currentStatus)) continue;
+            if (nextStatus === currentStatus && Number.isFinite(currentAt) && Date.parse(statusAt) <= currentAt) continue;
+            item.acknowledgementStatus = nextStatus;
+            item.acknowledgementStatusAt = statusAt;
+          }
+        }
+        if (!matched) {
+          data.whatsappDeliveryReceipts.push({
+            messageId: status.messageId, phoneNumberId: status.phoneNumberId,
+            status: status.status, statusAt, receivedAt: new Date(now).toISOString()
+          });
+          if (data.whatsappDeliveryReceipts.length > 20_000) data.whatsappDeliveryReceipts.splice(0, data.whatsappDeliveryReceipts.length - 20_000);
+        }
+      });
+    }
     const messages = parseIncomingTextMessages(payload).filter(message => message.phoneNumberId === whatsappPhoneNumberId);
     for (const message of messages) {
       const receivedAt = new Date(message.timestamp * 1000).toISOString();
@@ -1125,13 +1169,15 @@ async function handleWhatsAppWebhook(req, res) {
         if (installer.whatsappInbox.length > 100) installer.whatsappInbox.splice(0, installer.whatsappInbox.length - 100);
         data.whatsappWebhookReceipts.push({ messageId: message.messageId, receivedAt: new Date(now).toISOString() });
         if (data.whatsappWebhookReceipts.length > 20_000) data.whatsappWebhookReceipts.splice(0, data.whatsappWebhookReceipts.length - 20_000);
-        return { installerId: installer.id };
+        return { installerId: installer.id, inboxMessageId: message.messageId };
       });
       if (result.installerId && whatsappReplyConfigured) {
+        let sent;
         try {
-          await sendTextMessage({
+          sent = await sendTextMessage({
             phoneNumberId: whatsappPhoneNumberId, accessToken: whatsappAccessToken,
             graphApiVersion: whatsappGraphApiVersion, to: message.from,
+            fetchImpl: whatsappFetchImpl,
             text: result.aiOptOut
               ? 'WhatsApp AI survey processing is now off, and saved AI drafts were removed. This does not affect your Sunwise account or phone verification. You can enable AI drafts again from Today.'
               : result.identityRequired
@@ -1139,7 +1185,51 @@ async function handleWhatsAppWebhook(req, res) {
                 : 'Your message was saved to the WhatsApp inbox in Sunwise. Review it in Today before creating or changing a project or quotation.'
           });
         } catch {
+          if (result.inboxMessageId) {
+            try {
+              await updateStore(data => {
+                const account = (data.installers || []).find(item => item.id === result.installerId);
+                const inboxItem = (account?.whatsappInbox || []).find(item => item.id === result.inboxMessageId);
+                if (!inboxItem || inboxItem.acknowledgementMessageId) return;
+                inboxItem.acknowledgementStatus = 'failed';
+                inboxItem.acknowledgementStatusAt = new Date().toISOString();
+              });
+            } catch {}
+          }
           console.error(JSON.stringify({ event: 'whatsapp_receipt_reply_failed', provider: 'meta' }));
+          continue;
+        }
+        if (result.inboxMessageId) {
+          try {
+            await updateStore(data => {
+              const account = (data.installers || []).find(item => item.id === result.installerId);
+              const inboxItem = (account?.whatsappInbox || []).find(item => item.id === result.inboxMessageId);
+              if (!inboxItem) return;
+              const now = new Date().toISOString();
+              inboxItem.acknowledgementMessageId = sent.messageId;
+              inboxItem.acknowledgementStatus = 'accepted';
+              inboxItem.acknowledgementStatusAt = now;
+              data.whatsappDeliveryReceipts = Array.isArray(data.whatsappDeliveryReceipts)
+                ? data.whatsappDeliveryReceipts.filter(receipt => Date.parse(receipt.receivedAt || '') > Date.now() - 7 * 24 * 60 * 60 * 1000)
+                : [];
+              const earlyStatuses = data.whatsappDeliveryReceipts
+                .filter(receipt => receipt.messageId === sent.messageId && receipt.phoneNumberId === whatsappPhoneNumberId)
+                .sort((left, right) => Date.parse(left.statusAt) - Date.parse(right.statusAt));
+              for (const receipt of earlyStatuses) {
+                const nextStatus = advanceWhatsAppDeliveryStatus(inboxItem.acknowledgementStatus, receipt.status);
+                const priorAt = Date.parse(inboxItem.acknowledgementStatusAt || '');
+                const receiptAt = Date.parse(receipt.statusAt || '');
+                if (!nextStatus || (nextStatus === inboxItem.acknowledgementStatus && receipt.status !== inboxItem.acknowledgementStatus)) continue;
+                if (inboxItem.acknowledgementStatus !== 'accepted' && Number.isFinite(priorAt) && receiptAt < priorAt) continue;
+                if (nextStatus === inboxItem.acknowledgementStatus && Number.isFinite(priorAt) && receiptAt <= priorAt) continue;
+                inboxItem.acknowledgementStatus = nextStatus;
+                inboxItem.acknowledgementStatusAt = receipt.statusAt;
+              }
+              data.whatsappDeliveryReceipts = data.whatsappDeliveryReceipts.filter(receipt => receipt.messageId !== sent.messageId);
+            });
+          } catch {
+            console.error(JSON.stringify({ event: 'whatsapp_receipt_status_persist_failed', provider: 'meta' }));
+          }
         }
       }
     }
@@ -1593,6 +1683,8 @@ async function handleApi(req, res) {
       const messages = Array.isArray(installer.whatsappInbox) ? installer.whatsappInbox
         .filter(item => Date.parse(item.receivedAt || '') > Date.now() - whatsappInboxRetentionDays * 24 * 60 * 60 * 1000).slice(-100).reverse().map(item => ({
         id: item.id, message: item.message, receivedAt: item.receivedAt, status: item.status === 'reviewed' ? 'reviewed' : 'new',
+        acknowledgementStatus: ['accepted', 'sent', 'delivered', 'read', 'failed'].includes(item.acknowledgementStatus) ? item.acknowledgementStatus : null,
+        acknowledgementStatusAt: typeof item.acknowledgementStatusAt === 'string' && Number.isFinite(Date.parse(item.acknowledgementStatusAt)) ? item.acknowledgementStatusAt : null,
         surveyDraft: item.surveyDraft ? {
           draft: item.surveyDraft.draft || null,
           missing: Array.isArray(item.surveyDraft.missing) ? item.surveyDraft.missing : [],

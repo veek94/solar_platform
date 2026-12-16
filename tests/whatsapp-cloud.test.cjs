@@ -9,6 +9,8 @@ const {
   normalizeWhatsAppPhone,
   findVerifiedInstallerByWhatsAppPhone,
   parseIncomingTextMessages,
+  parseWhatsAppMessageStatuses,
+  advanceWhatsAppDeliveryStatus,
   textMessagePayload,
   sendTextMessage
 } = require('../server/whatsapp-cloud');
@@ -65,6 +67,37 @@ test('incoming WhatsApp parser extracts text only and accepts Meta wamid identif
     text: 'Two freezers and one TV', timestamp: 1797278400
   }]);
   assert.deepEqual(parseIncomingTextMessages({ object: 'page', entry: [] }), []);
+});
+
+test('WhatsApp status parser accepts only signed-account message delivery events with safe identifiers', () => {
+  const payload = {
+    object: 'whatsapp_business_account',
+    entry: [{ changes: [{ field: 'messages', value: {
+      metadata: { phone_number_id: '1234567890' },
+      statuses: [
+        { id: 'wamid.outbound-001', status: 'delivered', timestamp: '1797278400' },
+        { id: 'bad', status: 'read', timestamp: '1797278400' },
+        { id: 'wamid.bad-status', status: 'queued', timestamp: '1797278400' },
+        { id: 'wamid.bad-time', status: 'sent', timestamp: '-1' }
+      ]
+    } }] }]
+  };
+  assert.deepEqual(parseWhatsAppMessageStatuses(payload), [{
+    messageId: 'wamid.outbound-001', phoneNumberId: '1234567890', status: 'delivered', timestamp: 1797278400
+  }]);
+  assert.deepEqual(parseWhatsAppMessageStatuses({ object: 'page', entry: payload.entry }), []);
+  assert.deepEqual(parseWhatsAppMessageStatuses({ ...payload, entry: [{ changes: [{ field: 'messages', value: {
+    metadata: { phone_number_id: 'not-numeric' }, statuses: payload.entry[0].changes[0].value.statuses
+  } }] }] }), []);
+});
+
+test('WhatsApp delivery status progression resists regressions and late failures', () => {
+  assert.equal(advanceWhatsAppDeliveryStatus(null, 'sent'), 'sent');
+  assert.equal(advanceWhatsAppDeliveryStatus('accepted', 'delivered'), 'delivered');
+  assert.equal(advanceWhatsAppDeliveryStatus('delivered', 'sent'), 'delivered');
+  assert.equal(advanceWhatsAppDeliveryStatus('read', 'failed'), 'read');
+  assert.equal(advanceWhatsAppDeliveryStatus('failed', 'delivered'), 'failed');
+  assert.equal(advanceWhatsAppDeliveryStatus('accepted', 'failed'), 'failed');
 });
 
 test('WhatsApp outbound message builds the Cloud API payload without exposing credentials', async () => {
