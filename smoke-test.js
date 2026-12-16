@@ -1277,7 +1277,7 @@ test('catalog image import sends a Responses API vision request and gives a usab
   assert.equal(capturedRequest.body.max_output_tokens, 8000);
   assert.equal(capturedRequest.body.input[0].content[1].type, 'input_image');
   assert.match(capturedRequest.body.input[0].content[1].image_url, /^data:image\/jpeg;base64,/);
-  assert.match(capturedRequest.body.input[0].content[0].text, /purchaseCost when the heading says Price.*Price \(NGN\/pc\)/i, 'the model is instructed to map supplier price columns to purchase cost');
+  assert.match(capturedRequest.body.input[0].content[0].text, /use purchaseCost for supplier\/unit cost and sellingPrice only for explicit retail\/MSRP\/selling prices; never copy one price into both/i, 'the model is instructed to map supplier price columns to purchase cost without duplicating it as a selling price');
 
   providerResponseMode = 'wrapped';
   response = await api(server, '/api/catalog/import-preview', { method: 'POST', cookie, body });
