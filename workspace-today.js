@@ -116,6 +116,7 @@
     if (enable || revoke) {
       const button = enable || revoke;
       button.disabled = true;
+      const finish = SunwiseFeedback.beginButton(button, 'Saving preference…');
       try {
         const response = await fetch('/api/whatsapp/ai-consent', {
           method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' },
@@ -126,9 +127,8 @@
         toast(enable ? 'WhatsApp AI survey draft consent enabled.' : 'WhatsApp AI consent revoked and saved drafts removed.');
         await refreshWhatsAppInbox();
       } catch (error) {
-        button.disabled = false;
         toast(error.message || 'Could not update WhatsApp AI consent.', true);
-      }
+      } finally { finish(); if (button.isConnected) button.disabled = false; }
       return;
     }
     if (prepare || prepareBatch) {
@@ -136,7 +136,7 @@
       const messageIds = prepareBatch ? whatsappInboxMessageOrder.filter(id => selectedWhatsAppMessageIds.has(id)) : [prepare.dataset.id];
       if (!messageIds.length) return toast('Select at least one WhatsApp message first.', true);
       button.disabled = true;
-      button.textContent = 'Preparing draft…';
+      const finish = SunwiseFeedback.beginButton(button, 'Preparing draft…');
       try {
         const response = await fetch(`/api/whatsapp/inbox/${encodeURIComponent(messageIds[0])}/prepare-survey`, {
           method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(prepareBatch ? { messageIds } : {})
@@ -147,9 +147,10 @@
         toast('AI survey draft is ready for review.');
         await refreshWhatsAppInbox();
       } catch (error) {
-        button.disabled = false;
-        button.textContent = prepareBatch ? 'Prepare selected messages as one survey' : 'Prepare survey draft with AI';
         toast(error.message || 'Could not prepare a survey draft.', true);
+      } finally {
+        finish();
+        if (button.isConnected) button.disabled = false;
       }
       return;
     }
@@ -195,6 +196,7 @@
     const button = event.target.closest('[data-action="review-whatsapp-message"]');
     if (!button) return;
     button.disabled = true;
+    const finish = SunwiseFeedback.beginButton(button, 'Marking as reviewed…');
     try {
       const response = await fetch(`/api/whatsapp/inbox/${encodeURIComponent(button.dataset.id)}/review`, {
         method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: '{}'
@@ -203,9 +205,8 @@
       toast('WhatsApp message marked as reviewed.');
       await refreshWhatsAppInbox();
     } catch (error) {
-      button.disabled = false;
       toast(error.message || 'Could not update message status.', true);
-    }
+    } finally { finish(); if (button.isConnected) button.disabled = false; }
   });
 
   document.addEventListener('change', event => {

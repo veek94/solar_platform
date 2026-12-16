@@ -120,7 +120,8 @@
     const note = String(form.elements.note.value || '').trim();
     if (!project || !apiMode) { toast('Sign in to your synced workspace to save project photos.', true); return; }
     if (files.length < 1 || files.length > 4 || note.length < 4) { toast('Add a project note and choose 1 to 4 photos for this stage.', true); return; }
-    const button = form.querySelector('[type="submit"]'); button.disabled = true; button.textContent = 'Preparing secure upload…';
+    const button = form.querySelector('[type="submit"]'); button.disabled = true;
+    const finish = SunwiseFeedback.beginButton(button, 'Uploading photos…');
     const uploaded = [];
     try {
       for (const file of files) {
@@ -145,7 +146,7 @@
     } catch (error) {
       for (const photo of uploaded) await fetch(`/api/projects/${encodeURIComponent(project.id)}/journal-media/${encodeURIComponent(photo.id)}`, { method: 'DELETE', credentials: 'same-origin' }).catch(() => {});
       toast(error.message || 'Could not save this journal entry.', true);
-    } finally { if (button.isConnected) { button.disabled = false; button.textContent = 'Save journal entry'; } }
+    } finally { finish(); if (button.isConnected) button.disabled = false; }
   });
 
   async function openCatalogImportModal() {
@@ -213,12 +214,14 @@
       event.preventDefault(); const form = event.target, file = form.elements.file.files?.[0];
       if (!file || !form.elements.consent.checked) { toast('Choose a supplier file and confirm the AI data notice.', true); return; }
       if (file.size > 8 * 1024 * 1024) { toast('Choose a file no larger than 8 MB.', true); return; }
-      const button = document.querySelector('#modal-root button[form="catalog-import-form"]'); if (button) { button.disabled = true; button.textContent = 'Extracting catalog… (up to 75 seconds)'; }
+      const button = document.querySelector('#modal-root button[form="catalog-import-form"]'); if (button) button.disabled = true;
+      const finish = SunwiseFeedback.beginButton(button, 'Extracting catalog…');
       try {
         const response = await fetch('/api/catalog/import-preview', { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: file.name, contentType: file.type, data: await fileBase64(file), consent: true }) });
         const result = await response.json(); if (!response.ok) throw new Error(result.error || 'Could not prepare the catalog import.');
         showModal('Review catalog import', `${result.items.length} item${result.items.length === 1 ? '' : 's'} extracted from ${result.sourceName}. Review before saving.`, importPreviewBody(result.items, result.sourceName), '<button class="button-quiet" data-action="close-modal">Cancel</button><button class="button-primary" type="submit" form="catalog-import-review-form">Save selected items</button>', true);
-      } catch (error) { toast(error.message || 'Could not prepare the catalog import.', true); if (button) { button.disabled = false; button.textContent = 'Prepare import preview'; } }
+      } catch (error) { toast(error.message || 'Could not prepare the catalog import.', true); }
+      finally { finish(); if (button?.isConnected) button.disabled = false; }
     }
     if (event.target.id === 'catalog-import-review-form') {
       event.preventDefault(); const form = event.target, cards = [...form.querySelectorAll('.catalog-import-row')], selected = [];
@@ -251,7 +254,7 @@
       const existingCategories = allEquipmentCategories().map(value => value.toLowerCase());
       for (const item of selected) if (!existingCategories.includes(item.category.toLowerCase())) db.customCategories = [...normalizeCustomCategories(db.customCategories), item.category];
       db.catalog.push(...selected.map(item => ({ id: `eq-${crypto.randomUUID()}`, ...item })));
-      saveState(); closeModal(); setView('catalog'); toast(`${selected.length} catalog item${selected.length === 1 ? '' : 's'} added. Prices and details remain editable.`);
+      saveState(`${selected.length} catalog item${selected.length === 1 ? '' : 's'} added.`); closeModal(); setView('catalog');
     }
   });
 
@@ -337,13 +340,14 @@
     if (!copilotConsentAccepted) { toast('Accept the AI data agreement before chatting.', true); return; }
     const prompt = String(form.elements.prompt.value || '').trim(); if (!prompt) return;
     copilotMessages.push({ role: 'user', content: prompt, createdAt: new Date().toISOString() }); renderCopilotThread();
-    const input = form.elements.prompt, button = form.querySelector('button[type="submit"]'); input.value = ''; input.disabled = true; button.disabled = true; button.textContent = 'Working…';
+    const input = form.elements.prompt, button = form.querySelector('button[type="submit"]'); input.value = ''; input.disabled = true; button.disabled = true;
+    const finish = SunwiseFeedback.beginButton(button, 'Working…');
     try {
       const response = await fetch('/api/copilot', { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ prompt, projectId: copilotProjectId || null, currentView }) });
       const result = await response.json(); if (!response.ok) throw new Error(result.error || 'The copilot could not answer.');
       copilotMessages = Array.isArray(result.messages) ? result.messages : [...copilotMessages, { role: 'assistant', content: result.answer, actions: result.actions || [] }]; renderCopilotThread();
     } catch (error) { copilotMessages.push({ role: 'assistant', content: error.message || 'The copilot could not answer. Please try again.' }); renderCopilotThread(); }
-    finally { if (input.isConnected) { input.disabled = false; button.disabled = false; button.textContent = 'Ask Sunwise'; input.focus(); } }
+    finally { finish(); if (input.isConnected) { input.disabled = false; button.disabled = false; input.focus(); } }
   });
 
   async function kycReviewerStatus() {
@@ -373,7 +377,7 @@
   });
 
   async function openKycReviewQueue() {
-    showModal('Installer identity review', 'Check the installer’s identity yourself before you record a decision.', '<div id="kyc-review-queue" class="kyc-review-queue"><p class="muted">Loading submissions…</p></div>', '<button class="button-quiet" data-action="close-modal">Close</button>', true);
+    showModal('Installer identity review', 'Check the installer’s identity yourself before you record a decision.', '<div id="kyc-review-queue" class="kyc-review-queue"><p class="muted" data-feedback="progress" role="status">Loading submissions…</p></div>', '<button class="button-quiet" data-action="close-modal">Close</button>', true);
     const root = el('#kyc-review-queue');
     try {
       const response = await fetch('/api/admin/kyc', { credentials: 'same-origin', cache: 'no-store' }), result = await response.json();
@@ -400,7 +404,7 @@
           </form>
         </article>`;
       }).join('');
-    } catch (error) { root.innerHTML = `<p class="notice">${esc(error.message || 'Could not load submissions.')}</p>`; }
+    } catch (error) { root.innerHTML = `<p class="notice" data-feedback="failure" role="alert">${esc(error.message || 'Could not load submissions.')}</p>`; }
   }
   document.addEventListener('click', event => {
     if (event.target.closest('[data-action="open-kyc-review"]')) openKycReviewQueue();
@@ -418,12 +422,14 @@
       ? 'Confirm that you checked the original ID in person and verified the installer?'
       : 'Confirm that you personally checked the identity document and verified the installer?';
     if (decision === 'Verified' && !confirm(confirmation)) return;
-    const button = form.querySelector('button[type="submit"]'); if (button) { button.disabled = true; button.textContent = 'Saving…'; }
+    const button = form.querySelector('button[type="submit"]'); if (button) button.disabled = true;
+    const finish = SunwiseFeedback.beginButton(button, 'Saving decision…');
     try {
       const response = await fetch('/api/admin/kyc/review', { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
       const result = await response.json(); if (!response.ok) throw new Error(result.error || 'Could not save review.');
       toast(`Identity review saved: ${result.status}.`); openKycReviewQueue();
-    } catch (error) { toast(error.message || 'Could not save review.', true); if (button) { button.disabled = false; button.textContent = 'Save review decision'; } }
+    } catch (error) { toast(error.message || 'Could not save review.', true); }
+    finally { finish(); if (button?.isConnected) button.disabled = false; }
   });
   document.addEventListener('change', event => {
     if (event.target.matches('.kyc-review-form select[name="decision"]')) {

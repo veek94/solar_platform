@@ -37,25 +37,25 @@ test('Today dashboard modules are shipped, publicly served, and ordered after pr
   const serviceWorker = fs.readFileSync(path.join(root, 'service-worker.js'), 'utf8');
   assert.match(html, /data-view="today"[\s\S]*?id="today-count"/);
   assert.match(html, /\/shared\/today-queue\.js\?v=1/);
-  assert.match(html, /\/workspace-today\.js\?v=3/);
+  assert.match(html, /\/workspace-today\.js\?v=4/);
   assert.ok(html.indexOf('workspace-features.js') < html.indexOf('workspace-today.js'), 'WhatsApp project actions extend the fully rendered project link card');
   assert.match(server, /'shared\/today-queue\.js'/);
   assert.match(server, /'workspace-today\.js'/);
   assert.match(serviceWorker, /styles\.css\?v=116/);
   assert.match(html, /styles\.css\?v=116/);
-  assert.match(serviceWorker, /app\.js\?v=118/);
-  assert.match(html, /app\.js\?v=118/);
+  assert.match(serviceWorker, /app\.js\?v=119/);
+  assert.match(html, /app\.js\?v=119/);
   assert.match(serviceWorker, /startup\.js\?v=2/);
   assert.match(html, /startup\.js\?v=2/);
-  assert.match(serviceWorker, /sunwise-shell-v132/);
+  assert.match(serviceWorker, /sunwise-shell-v133/);
   assert.ok(html.indexOf('workspace-features.js') < html.indexOf('payment-match.js') && html.indexOf('payment-match.js') < html.indexOf('workspace-today.js'), 'payment matching extends the invoice screen after base features load');
   assert.match(server, /'payment-match\.js'/);
   assert.match(server, /'payment-match\.css'/);
-  assert.match(serviceWorker, /payment-match\.js\?v=1/);
+  assert.match(serviceWorker, /payment-match\.js\?v=2/);
   assert.match(serviceWorker, /payment-match\.css\?v=1/);
-  assert.match(serviceWorker, /account-settings\.js\?v=12/);
-  assert.match(html, /account-settings\.js\?v=12/);
-  assert.match(serviceWorker, /workspace-today\.js\?v=3/);
+  assert.match(serviceWorker, /account-settings\.js\?v=13/);
+  assert.match(html, /account-settings\.js\?v=13/);
+  assert.match(serviceWorker, /workspace-today\.js\?v=4/);
 });
 
 test('nested dialogs expose a back action that restores the prior dialog', () => {
@@ -241,7 +241,7 @@ test('installation progress waits for the workspace save before confirming succe
   assert.match(handler, /const saved=await saveState\(\)/, 'do not announce success before persistence finishes');
   assert.match(handler, /if\(!saved\)\{project\.installationProgress=prior;project\.status=priorStatus/, 'restore the previous stage and status when persistence fails');
   assert.match(handler, /project\.status=stage==='Completed'\?'Completed':'In progress'/, 'keep the project status in sync with its saved stage');
-  assert.match(app.split('\n').find(line => line.startsWith('function saveState()')) || '', /return syncQueue/, 'expose completion of queued workspace saves');
+  assert.match(app.slice(app.indexOf('function saveState('), app.indexOf('function saveState(') + 4900), /return syncQueue/, 'expose completion of queued workspace saves');
 });
 
 test('installer sessions stay bounded and the oldest session is revoked first', async t => {
@@ -1206,7 +1206,7 @@ test('AI features fail closed when no provider key is configured and load only i
   response = await api(server, '/api/catalog/import-preview', { method: 'POST', cookie, body: { consent: true, name: 'supplier.xlsx', contentType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', data: 'UEsDBA==' } });
   assert.equal(response.response.status, 503);
   const html = await (await fetch(`${server.base}/workspace`)).text();
-  assert.match(html, /workspace-features\.js\?v=9/);
+  assert.match(html, /workspace-features\.js\?v=10/);
   for (const route of ['/workspace-features.js', '/api/copilot/status']) {
     const result = route.startsWith('/api/') ? await api(server, route, { cookie }) : { response: await fetch(`${server.base}${route}`) };
     assert.equal(result.response.status, 200, `${route} must be available`);
@@ -1679,6 +1679,41 @@ test('account settings show verified contacts without an error when identity int
   }
 });
 
+test('workspace save feedback waits for a confirmed result', async () => {
+  const app = fs.readFileSync(path.join(root, 'app.js'), 'utf8');
+  const html = fs.readFileSync(path.join(root, 'index.html'), 'utf8');
+  const worker = fs.readFileSync(path.join(root, 'service-worker.js'), 'utf8');
+  const css = fs.readFileSync(path.join(root, 'action-feedback.css'), 'utf8');
+  assert.ok(html.indexOf('/action-feedback.js?v=1') > 0 && html.indexOf('/action-feedback.js?v=1') < html.indexOf('/app.js?v=119'));
+  assert.match(worker, /action-feedback\.css\?v=1.*action-feedback\.js\?v=1/);
+  assert.match(css, /prefers-reduced-motion: no-preference/);
+  const start = app.indexOf('function setWorkspaceSyncStatus(');
+  const save = app.slice(start, app.indexOf("window.addEventListener('beforeunload'", start));
+  for (const ok of [true, false]) {
+    const notices = [], statuses = [];
+    let finishCount = 0, respond;
+    const response = new Promise(resolve => { respond = resolve; });
+    const context = vm.createContext({
+      apiMode: true, apiVersion: 1, activeInstaller: {}, syncPending: 0, syncFailed: false,
+      syncQueue: Promise.resolve(), db: {}, document: { querySelector: () => ({}) },
+      SunwiseFeedback: { beginNotice: () => () => { finishCount++; }, setStatus: (element, message, state) => statuses.push(state) },
+      checkWorkspaceIdentityBlock: async () => false,
+      fetch: async () => response, toast: (message, error) => notices.push({message, error: !!error})
+    });
+    vm.runInContext(save, context);
+    const result = context.saveState('Survey saved.');
+    assert.deepEqual(statuses, ['progress']);
+    assert.deepEqual(notices, []);
+    respond({ ok, status: ok ? 200 : 503, json: async () => ({ version: 2 }) });
+    assert.equal(await result, ok);
+    assert.equal(finishCount, 1);
+    assert.deepEqual(statuses, ['progress', ok ? 'success' : 'failure']);
+    assert.equal(notices.length, 1);
+    assert.equal(notices[0].error, !ok);
+    if (ok) assert.equal(notices[0].message, 'Survey saved.');
+  }
+});
+
 test('identity gate checks the current installer or reviewer status without reloading', async () => {
   const source = fs.readFileSync(path.join(root, 'app.js'), 'utf8');
   const gate = source.slice(source.indexOf('function showWorkspaceIdentityGate('), source.indexOf('async function checkWorkspaceIdentityBlock('));
@@ -1711,6 +1746,7 @@ test('identity gate checks the current installer or reviewer status without relo
     const context = vm.createContext({
       activeInstaller: installer, authView: 'login',
       clearServerWorkspaceCaches() {}, closeModal() {},
+      SunwiseFeedback: { beginButton: () => () => {} },
       document: {
         addEventListener() {},
         body: { classList: { add() {} } },

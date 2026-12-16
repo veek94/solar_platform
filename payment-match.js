@@ -89,8 +89,9 @@
     if (!file || !form.elements.consent.checked) { toast('Choose a screenshot and confirm the one-time AI processing notice.', true); return; }
     const submit = document.querySelector('.modal-foot button[form="transfer-match-form"]');
     const results = document.querySelector('#transfer-match-results');
-    if (submit) { submit.disabled = true; submit.textContent = 'Preparing review…'; }
-    if (results) results.innerHTML = '<p class="muted">Reading the screenshot and checking open invoices…</p>';
+    if (submit) submit.disabled = true;
+    const finish = SunwiseFeedback.beginButton(submit, 'Preparing review…');
+    if (results) results.innerHTML = '<p class="muted" data-feedback="progress" role="status">Reading the screenshot and checking open invoices…</p>';
     try {
       const image = await compactScreenshot(file);
       const response = await fetch('/api/payments/transfer-match/proposal', {
@@ -100,10 +101,12 @@
       const result = await response.json();
       if (!response.ok) throw new Error(result.error || 'Could not prepare a transfer review.');
       if (results) results.innerHTML = transferResultMarkup(result);
+      toast('Transfer review is ready.');
     } catch (error) {
-      if (results) results.innerHTML = `<p class="notice">${escapeHtml(error.message || 'Could not prepare a transfer review.')}</p>`;
+      if (results) results.innerHTML = `<p class="notice" data-feedback="failure" role="alert">${escapeHtml(error.message || 'Could not prepare a transfer review.')}</p>`;
     } finally {
-      if (submit?.isConnected) { submit.disabled = false; submit.textContent = 'Prepare review'; }
+      finish();
+      if (submit?.isConnected) submit.disabled = false;
     }
   });
 })();

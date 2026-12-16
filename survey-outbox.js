@@ -12,7 +12,8 @@
   function status(text, kind = '') {
     const node = document.querySelector('.sync-status');
     if (!node) return;
-    node.innerHTML = `<i${kind ? ` class="${kind}"` : ''}></i> ${esc(text)}`;
+    const state = kind === 'is-error' ? 'failure' : kind === 'syncing' ? 'progress' : kind ? 'info' : 'success';
+    SunwiseFeedback.setStatus(node, text, state);
   }
 
   function renderQueueBanner(commands, blocked = false) {
@@ -102,6 +103,7 @@
     if (!form || button.disabled || form.dataset.offlineSubmitting === 'true' || !form.reportValidity()) return;
     form.dataset.offlineSubmitting = 'true';
     button.disabled = true;
+    const finish = SunwiseFeedback.beginButton(button, 'Saving survey…');
     try {
       const fileInput = form.querySelector('[data-offline-survey-photos]');
       const files = [...(fileInput?.files || [])];
@@ -131,11 +133,12 @@
       status('Saved on phone · waiting to sync', 'is-offline');
       await requestBackgroundSync();
       if (navigator.onLine) await flushQueue();
-      else toast('Survey saved on this phone. It will sync when your connection returns.');
+      else toast('Survey saved on this phone. It will sync when your connection returns.', false, 'info');
     } catch (error) {
       toast(error.message || 'The survey could not be saved for offline sync.', true);
       status('Offline survey not saved', 'is-error');
     } finally {
+      finish();
       delete form.dataset.offlineSubmitting;
       button.disabled = false;
     }
@@ -161,6 +164,7 @@
         renderQueueBanner([]);
         return;
       }
+      status('Syncing offline surveys…', 'syncing');
       const result = await core.flush(activeInstaller.id);
       if (Number.isSafeInteger(result.version)) apiVersion = result.version;
       replaceServerProjects(result.results);

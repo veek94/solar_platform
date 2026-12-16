@@ -59,7 +59,7 @@
 
   async function loadMetrics() {
     if (!fromInput.value || !throughInput.value) {
-      status.textContent = 'Choose both dates.';
+      SunwiseFeedback.setStatus(status, 'Choose both dates.', 'failure');
       status.classList.add('error');
       return;
     }
@@ -68,7 +68,8 @@
     const params = new URLSearchParams({ from: fromInput.value, to: endExclusive.toISOString().slice(0, 10) });
     refresh.disabled = true;
     status.classList.remove('error');
-    status.textContent = 'Loading aggregate metrics…';
+    const finish = SunwiseFeedback.beginButton(refresh);
+    SunwiseFeedback.setStatus(status, 'Loading aggregate metrics…', 'progress');
     try {
       const response = await fetch(`/api/admin/metrics?${params}`, { credentials: 'same-origin', headers: { Accept: 'application/json' } });
       const data = await response.json();
@@ -78,16 +79,17 @@
         throw new Error(data.error || 'Metrics could not be loaded.');
       }
       render(data.metrics);
-      status.textContent = `Showing ${data.window.from} through ${throughInput.value} · ${data.window.days} days`;
+      SunwiseFeedback.setStatus(status, `Showing ${data.window.from} through ${throughInput.value} · ${data.window.days} days`, 'success');
     } catch (error) {
       grid.replaceChildren();
       const message = document.createElement('p');
       message.className = 'empty-state';
       message.textContent = error.message;
       grid.append(message);
-      status.textContent = 'Metrics unavailable';
+      SunwiseFeedback.setStatus(status, 'Metrics unavailable', 'failure');
       status.classList.add('error');
     } finally {
+      finish();
       refresh.disabled = false;
     }
   }

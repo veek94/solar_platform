@@ -122,6 +122,7 @@ document.addEventListener('click', async event => {
   const button = event.target.closest('[data-action="request-in-person-kyc"]');
   if (!button || button.disabled) return;
   button.disabled = true;
+  const finish = SunwiseFeedback.beginButton(button, 'Requesting ID check…');
   try {
     const response = await fetch('/api/account/kyc/request', { method: 'POST', credentials: 'same-origin' });
     const result = await response.json();
@@ -131,6 +132,7 @@ document.addEventListener('click', async event => {
   } catch (error) {
     toast(error.message || 'Could not request an in-person identity check.', true);
   } finally {
+    finish();
     button.disabled = false;
   }
 });
@@ -180,11 +182,11 @@ function profileDraftMatchesAccount(draft) {
     && draft.address === String(profile.address || '').trim()
     && draft.serviceArea === String(profile.serviceArea || '').trim();
 }
-function setProfileSaveStatus(message, isError = false) {
+function setProfileSaveStatus(message, state) {
   const status = document.querySelector('[data-profile-save-status]');
   if (!status) return;
-  status.textContent = message;
-  status.classList.toggle('is-error', isError);
+  SunwiseFeedback.setStatus(status, message, state);
+  status.classList.toggle('is-error', state === 'failure');
 }
 window.saveInstallerProfileDraft = function saveInstallerProfileDraft(form) {
   if (profileAutosaveTimer) clearTimeout(profileAutosaveTimer);
@@ -197,7 +199,7 @@ window.saveInstallerProfileDraft = function saveInstallerProfileDraft(form) {
       if (revision === profileDraftRevision) setProfileSaveStatus('Saved automatically.');
       return activeInstaller;
     }
-    setProfileSaveStatus('Saving profile…');
+    setProfileSaveStatus('Saving profile…', 'progress');
     const response = await fetch('/api/account/profile', {
       method: 'PUT', credentials: 'same-origin', cache: 'no-store',
       headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(draft)
@@ -212,10 +214,10 @@ window.saveInstallerProfileDraft = function saveInstallerProfileDraft(form) {
       detailsBadge.classList.toggle('is-verified', complete);
       detailsBadge.classList.toggle('is-pending', !complete);
     }
-    if (revision === profileDraftRevision) setProfileSaveStatus('Saved automatically.');
+    if (revision === profileDraftRevision) setProfileSaveStatus('Saved automatically.', 'success');
     return activeInstaller;
   }).catch(error => {
-    setProfileSaveStatus(error.message || 'Could not save your profile.', true);
+    setProfileSaveStatus(error.message || 'Could not save your profile.', 'failure');
     throw error;
   });
   return profileSaveQueue;
@@ -271,12 +273,13 @@ document.addEventListener('click', event => {
     const form = document.getElementById('installer-profile-form');
     if (!form) return;
     finishButton.disabled = true;
+    const finish = SunwiseFeedback.beginButton(finishButton, 'Saving details…');
     window.saveInstallerProfileDraft(form).then(() => {
       businessDetailsSnapshot = Object.fromEntries(businessDetailFieldNames.map(name => [name, String(form.elements.namedItem(name)?.value || '')]));
       businessDetailsEditing = false;
       updateBusinessDetailsLock(true);
-      setProfileSaveStatus('Business details saved.');
-    }).catch(() => {}).finally(() => { finishButton.disabled = false; });
+      setProfileSaveStatus('Business details saved.', 'success');
+    }).catch(() => {}).finally(() => { finish(); finishButton.disabled = false; });
   }
 });
 
