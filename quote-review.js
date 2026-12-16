@@ -44,6 +44,125 @@
     return ids.map(id => candidates.find(candidate => candidate.product.id === id)).find(Boolean) || null;
   }
 
+  function inventoryCables(catalog, role) {
+    const rolePattern = role === 'ac' ? /\bac cable\b/ : role === 'battery' ? /\b(?:battery|dc|pv|solar) cable\b/ : /\b(?:pv|solar|dc) cable\b/;
+    return catalog.filter(item => item?.category === 'Cable' && item.stock !== 'On order' && /^(?:1\s*)?(?:m|metres?|meters?)$/i.test(String(item.unit || '').trim()) && rolePattern.test(String(item.name || '').toLowerCase()))
+      .map(item => ({ item, specs: catalogSpecs.normalize('Cable', item.technicalSpecs || {}).specs, ready: catalogSpecs.normalize('Cable', item.technicalSpecs || {}).ready }))
+      .filter(candidate => candidate.ready);
+  }
+
+  function chooseCable(candidates, { currentA, lengthM, systemV, breakerA, assumptions }) {
+    if (!candidates.length || !(Number(lengthM) > 0) || !(Number(systemV) > 0)) return null;
+    const cableTable = candidates.map(candidate => ({ csa: candidate.specs.csa, ampacity: candidate.specs.ampacity }));
+    const design = sizing.cableFor({ currentA, lengthOneWayM: lengthM, systemV, breakerA, cableTable }, assumptions);
+    if (!design.chosen) return { design, item: null };
+    const matches = candidates.filter(candidate => candidate.specs.csa === design.chosen.csa && candidate.specs.ampacity >= breakerA)
+      .sort((left, right) => (Number(left.item.price) || 0) - (Number(right.item.price) || 0));
+    return { design, item: matches[0]?.item || null };
+  }
+
+  function chooseBreaker(catalog, role, requiredA, requiredV) {
+    const rolePattern = role === 'pv' ? /\b(?:pv|dc) breaker\b/ : role === 'battery' ? /\b(?:battery|dc) breaker\b/ : /\bac breaker\b/;
+    return catalog.filter(item => item?.category === 'Breaker' && item.stock !== 'On order' && rolePattern.test(String(item.name || '').toLowerCase()))
+      .map(item => ({ item, result: catalogSpecs.normalize('Breaker', item.technicalSpecs || {}) }))
+      .filter(candidate => candidate.result.ready && candidate.result.specs.poles >= 2 && candidate.result.specs.ratedA >= requiredA && candidate.result.specs.ratedVoltageV >= requiredV)
+      .sort((left, right) => left.result.specs.ratedA - right.result.specs.ratedA || (Number(left.item.price) || 0) - (Number(right.item.price) || 0))[0]?.item || null;
+  }
+
+  function chooseSpd(catalog, role, minimumVoltageV) {
+    const rolePattern = role === 'ac' ? /\bac spd\b/ : /\b(?:dc|pv) spd\b/;
+    return catalog.filter(item => item?.stock !== 'On order' && rolePattern.test(String(item.name || '').toLowerCase()))
+      .map(item => ({ item, voltage: Number(item.technicalSpecs?.ratedVoltageV ?? item.technicalSpecs?.maxContinuousVoltageV) }))
+      .filter(candidate => Number.isFinite(candidate.voltage) && candidate.voltage >= minimumVoltageV)
+      .sort((left, right) => left.voltage - right.voltage || (Number(left.item.price) || 0) - (Number(right.item.price) || 0))[0] || null;
+  }
+
+  function planAutomaticAccessories({ catalog, design, selected, systemPlan, inverterCandidate, warnings }) {
+    const lines = [], installation = design.installation || {};
+    if (!(Number(installation.batteryCableRunM) > 0)) warnings.push('Measure the battery-to-inverter cable route so Sunwise can add a sized cable.');
+    if (!(Number(installation.pvCableRunM) > 0)) warnings.push('Measure the solar-array-to-inverter cable route to add a sized PV cable.');
+    if (!(Number(installation.acCableRunM) > 0)) warnings.push('Measure the inverter-to-distribution-board cable route to add a sized AC cable and breaker.');
+    const assumptions = Object.fromEntries(['breakerFactor', 'dcVoltDropMax', 'copperResistivity']
+      .filter(key => Number.isFinite(Number(design.assumptions?.[key])))
+      .map(key => [key, Number(design.assumptions[key])]));
+    const addCable = (role, routeLength, currentA, voltageV, breakerA, label) => {
+      if (!(Number(routeLength) > 0)) return;
+      const candidates = inventoryCables(catalog, role);
+      const choice = chooseCable(candidates, { currentA, lengthM: Number(routeLength), systemV: voltageV, breakerA, assumptions });
+      if (!choice?.item) {
+        warnings.push(`No in-stock ${role.toUpperCase()} cable with a complete approved ampacity record meets the ${Number(routeLength)} m ${label} run. Add verified cable data or review this cable manually.`);
+        return;
+      }
+      const quantity = Math.ceil(Number(routeLength) * 2 * 1.1);
+      lines.push({ item: choice.item, quantity, sizingBasis: `${label} cable: ${Number(routeLength)} m one-way route, two conductors plus 10% allowance; ${currentA.toFixed(1)} A design current, ${voltageV.toFixed(0)} V, ${breakerA} A protection. Recorded ${choice.design.chosen.csa} mm² / ${choice.design.chosen.ampacity} A cable passes the stored ampacity and voltage-drop screen. Verify installation derating and termination limits.` });
+    };
+
+    if (inverterCandidate) {
+      const batteryVoltageV = inverterCandidate.specs.systemV;
+      const efficiency = Number(systemPlan?.reqBat?.eff) || Number(assumptions.inverterEfficiency) || Number(sizing.DEFAULTS?.inverterEfficiency) || 0.94;
+      const powerFactor = Number(assumptions.pf) || Number(sizing.DEFAULTS?.pf) || 0.8;
+      const batteryCurrentA = (inverterCandidate.specs.ratedVa * powerFactor) / (efficiency * batteryVoltageV);
+      const batteryProtection = sizing.breakerFor(batteryCurrentA, assumptions);
+      const batteryCableRunM = Number(installation.batteryCableRunM);
+      if (batteryCableRunM > 0) {
+        const choice = chooseCable(inventoryCables(catalog, 'battery'), {
+          currentA: batteryCurrentA, lengthM: batteryCableRunM, systemV: batteryVoltageV,
+          breakerA: batteryProtection.standardA, assumptions
+        });
+        if (choice?.item) {
+          lines.push({ item: choice.item, quantity: Math.ceil(batteryCableRunM * 2 * 1.1), sizingBasis: `Battery-to-inverter cable: ${batteryCableRunM} m one-way route, two conductors plus 10% allowance; selected ${choice.design.chosen.csa} mm² / ${choice.design.chosen.ampacity} A using the stored ampacity and voltage-drop screen. Verify installation derating and termination limits.` });
+        } else warnings.push('No in-stock battery/DC cable meets the preliminary ampacity and voltage-drop screen for this route.');
+      }
+      const batteryBreaker = chooseBreaker(catalog, 'battery', batteryProtection.standardA, batteryVoltageV);
+      if (batteryBreaker) lines.push({ item: batteryBreaker, quantity: 1, sizingBasis: `Preliminary battery-side breaker screen: ${batteryProtection.standardA} A at a ${batteryVoltageV} V DC bus, based on the inverter nameplate and recorded efficiency assumption. Confirm interrupt rating, BMS limits, fault current, and manufacturer requirements.` });
+      else warnings.push('No in-stock battery/DC breaker with recorded ratings meets the preliminary battery current and voltage.');
+    }
+
+    const panel = selected['Solar panel']?.item;
+    const panelSpecs = panel && catalogSpecs.normalize('Solar panel', { ...(panel.technicalSpecs || {}), wp: panel.technicalSpecs?.wp ?? panel.capacity });
+    const pv = systemPlan?.array && panelSpecs?.ready ? panelSpecs.specs : null;
+    const protection = systemPlan?.pvProtection;
+    if (pv && protection) {
+      if (Number(installation.pvCableRunM) > 0) {
+        const currentA = pv.isc * protection.parallelStrings;
+        const voltageV = pv.vmp * systemPlan.array.series;
+        const pvBreakerA = sizing.breakerFor(currentA, assumptions).standardA;
+        addCable('pv', installation.pvCableRunM, currentA, voltageV, pvBreakerA, 'PV array-to-inverter');
+      }
+      const pvBreaker = chooseBreaker(catalog, 'pv', protection.standardA, protection.minimumVoltageV);
+      if (pvBreaker) lines.push({ item: pvBreaker, quantity: 1, sizingBasis: `Preliminary PV DC breaker screen: ${protection.requiredA} A required, rounded to ${protection.standardA} A; cold-string voltage estimate ${Math.ceil(protection.minimumVoltageV)} V. Confirm string fusing and fault-current ratings.` });
+      else warnings.push('No in-stock PV/DC breaker with recorded current and voltage ratings meets the estimated array requirements.');
+      const pvSpd = chooseSpd(catalog, 'dc', protection.minimumVoltageV);
+      if (pvSpd) lines.push({ item: pvSpd.item, quantity: 1, sizingBasis: `Preliminary PV surge-protection voltage screen: ${pvSpd.voltage} V item rating meets the estimated ${Math.ceil(protection.minimumVoltageV)} V cold-string voltage. Confirm SPD type, continuous operating voltage, discharge ratings, and placement.` });
+      else if (catalog.some(item => item?.stock !== 'On order' && /\b(?:dc|pv) spd\b/i.test(String(item.name || '')))) warnings.push('No in-stock PV/DC SPD has a recorded voltage rating high enough for the estimated cold-string voltage.');
+    }
+
+    if (Number(installation.acCableRunM) > 0) {
+      const voltageV = Number(installation.acOutputVoltageV), phaseCount = Number(installation.acPhaseCount);
+      if (!inverterCandidate || !(voltageV > 0) || phaseCount !== 1) {
+        warnings.push('To size the AC cable, enter the inverter nameplate voltage and use the supported single-phase configuration. Three-phase cable sizing is not available yet.');
+      } else {
+        const currentA = inverterCandidate.specs.ratedVa / voltageV;
+        const breaker = sizing.breakerFor(currentA, assumptions);
+        addCable('ac', installation.acCableRunM, currentA, voltageV, breaker.standardA, 'Inverter-to-distribution-board');
+        const acBreaker = chooseBreaker(catalog, 'ac', breaker.standardA, voltageV);
+        if (acBreaker) lines.push({ item: acBreaker, quantity: 1, sizingBasis: `Preliminary single-phase AC breaker screen: ${breaker.standardA} A at ${voltageV} V from the recorded inverter VA rating. Confirm conductor coordination, fault level, and protective-device requirements.` });
+        else warnings.push('No in-stock AC breaker with recorded ratings meets the preliminary inverter output current and voltage.');
+      }
+    }
+
+    const acSpdAvailable = catalog.some(item => item?.stock !== 'On order' && /\bac spd\b/i.test(String(item.name || '')));
+    if (acSpdAvailable && Number(installation.acOutputVoltageV) > 0 && Number(installation.acPhaseCount) === 1) {
+      const acSpd = chooseSpd(catalog, 'ac', Number(installation.acOutputVoltageV));
+      if (acSpd) lines.push({ item: acSpd.item, quantity: 1, sizingBasis: `Preliminary AC surge-protection voltage screen: ${acSpd.voltage} V item rating meets the entered ${Number(installation.acOutputVoltageV)} V output. Confirm SPD type, continuous operating voltage, discharge ratings, and placement.` });
+      else warnings.push('No in-stock AC SPD has a recorded voltage rating that meets the entered inverter output voltage.');
+    } else if (acSpdAvailable) warnings.push('Enter the inverter AC output voltage and phase before Sunwise can screen the AC SPD in inventory.');
+    if (catalog.some(item => item?.stock !== 'On order' && ['Mounting hardware', 'Balance of systems (BoS)', 'Trunking pipe', 'Protection box', 'Connector'].includes(item.category))) {
+      warnings.push('Mounting, connector, earthing, and enclosure quantities still need site-specific rules. Sunwise has not guessed those quantities; review and add the required inventory lines.');
+    }
+    return lines;
+  }
+
   function planCatalogEquipment(design = {}, catalog = [], preferredIds = {}) {
     const warnings = [];
     const selected = {};
@@ -109,6 +228,8 @@
       const assumptions = Object.fromEntries(['pf', 'headroom', 'inverterEfficiency', 'performanceRatio', 'roundTripEfficiency', 'dod', 'ageingMargin', 'tempColdC', 'tempCellHotC', 'breakerFactor', 'dcVoltDropMax', 'copperResistivity']
         .filter(key => Number.isFinite(Number(design.assumptions?.[key])))
         .map(key => [key, Number(design.assumptions[key])]));
+      const batteryCableCandidates = inventoryCables(available, 'battery');
+      const batteryCableRunM = Number(design.installation?.batteryCableRunM);
       const input = {
         loads,
         psh: Number(design.assumptions?.psh),
@@ -118,7 +239,8 @@
         minimumInverterVA: requiredVA,
         minimumSurgeVA: requiredSurgeVA,
         minimumBatteryWh: Number(design.battery) * 1000,
-        minimumPvWp: Number(design.pv) * 1000
+        minimumPvWp: Number(design.pv) * 1000,
+        ...(Number.isFinite(batteryCableRunM) && batteryCableRunM > 0 ? { cableLengthM: batteryCableRunM } : {})
       };
       const hasLoads = Object.values(loads).every(value => Number.isFinite(value) && value >= 0);
       let batteryPool = preferredBattery ? [preferredBattery] : chemistryBatteries;
@@ -127,7 +249,7 @@
           inverters: [{ ...inverterCandidate.specs, id: inverterCandidate.product.id, costKobo: Math.round((Number(inverterCandidate.product.cost) || 0) * 100) }],
           batteries: batteryPool.map(candidate => candidate.sizing),
           panels: panels.map(candidate => candidate.sizing),
-          cableTable: []
+          cableTable: batteryCableCandidates.map(candidate => ({ csa: candidate.specs.csa, ampacity: candidate.specs.ampacity }))
         }, assumptions)
         : null;
       systemPlan = preferredPanel ? makeSystemPlan([preferredPanel]) : null;
@@ -187,7 +309,8 @@
       }
     }
 
-    return { version: 'catalog-plan-1', selected, pvProtection: systemPlan?.pvProtection ?? null, warnings: [...new Set(warnings)] };
+    const accessories = planAutomaticAccessories({ catalog: available, design, selected, systemPlan, inverterCandidate, warnings });
+    return { version: 'catalog-plan-1', selected, accessories, pvProtection: systemPlan?.pvProtection ?? null, warnings: [...new Set(warnings)] };
   }
 
   function selectQuoteDefaults(defaults = [], catalog = [], design = {}, panelArrayKw = Number(design.pv) || 0, pvProtection = null) {
@@ -304,7 +427,7 @@
       if (inv?.ready && bat?.ready && Number(battery.line.qty) > 1) warnings.push('Battery quantity is estimated from kWh capacity. Confirm that the quoted quantity and its series/parallel arrangement are approved for the inverter and battery BMS.');
     }
 
-    if (electricalRows.some(row => row.product.category === 'Cable')) warnings.push('Cable selections use installer-configured size bands. This check does not calculate cable ampacity from an approved installation table, voltage drop, fault level, or installation derating. Verify them against the actual cable route and applicable standards.');
+    if (electricalRows.some(row => row.product.category === 'Cable')) warnings.push('Cable choices use the entered route length and recorded cable ampacity. Confirm installation method, temperature derating, voltage drop, fault level, and local requirements before issue.');
     if (electricalRows.some(row => row.product.category === 'Breaker')) warnings.push('Breaker selections are preliminary inventory matches. Verify the correct circuit role, manufacturer limits, protection coordination, fault level, installation conditions, and applicable standards with a qualified engineer.');
     if (!inverter) warnings.push(`No in-stock inverter was selected for the ${Number(design.inverter) || 'calculated'} kVA recommendation.`);
     if (!panelRows.length) warnings.push('No catalog solar panel is linked to this quote, so PV voltage and array compatibility could not be checked.');

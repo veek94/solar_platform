@@ -156,7 +156,7 @@
       const status = await fetch('/api/copilot/status', { credentials: 'same-origin', cache: 'no-store' }).then(response => response.json());
       if (!status.configured) { toast('Catalog import is unavailable until the workspace owner configures AI access.', true); return; }
     } catch { toast('Could not check AI availability. Please try again when the workspace is online.', true); return; }
-    showModal('Import inventory from a file', 'Read a manufacturer catalogue, match existing products, and review changes before saving.', `<form id="catalog-import-form"><label class="form-field"><span>Supplier file</span><input type="file" name="file" accept=".pdf,.jpg,.jpeg,.png,.webp,.xlsx,.docx,.csv,application/pdf,image/jpeg,image/png,image/webp" required><small>PDF, JPG, PNG, WebP, Excel (.xlsx), Word (.docx), or CSV · maximum 24 MB</small></label><label class="ai-data-consent"><input type="checkbox" name="consent" required><span>I approve sending this supplier file and its extracted text to the configured AI provider to prepare an import preview. Catalog details such as purchase prices are confidential; review the privacy terms before continuing.</span></label><p class="notice">Every row starts unselected. Choose what to apply after checking the model, source page, and specifications. Matched products change technical specifications only; name, price, internal cost, warranty, and stock stay as they are.</p></form>`, '<button class="button-quiet" data-action="close-modal">Cancel</button><button class="button-primary" type="submit" form="catalog-import-form">Prepare import preview</button>', true);
+    showModal('Import price list and datasheet', 'Upload both documents together. Sunwise will match exact product models, combine cited specifications and prices, and let you review every proposed update.', `<form id="catalog-import-form"><label class="form-field"><span>Price list (optional)</span><input type="file" name="priceFile" accept=".pdf,.jpg,.jpeg,.png,.webp,.xlsx,.docx,.csv,application/pdf,image/jpeg,image/png,image/webp"><small>PDF, JPG, PNG, WebP, Excel (.xlsx), Word (.docx), or CSV</small></label><label class="form-field"><span>Technical datasheet (optional)</span><input type="file" name="datasheetFile" accept=".pdf,.jpg,.jpeg,.png,.webp,.xlsx,.docx,.csv,application/pdf,image/jpeg,image/png,image/webp"><small>Upload the document that contains product specifications</small></label><small class="auth-hint">Choose at least one file. Both files together can be up to 24 MB.</small><label class="ai-data-consent"><input type="checkbox" name="consent" required><span>I approve sending these supplier files and their extracted text to the configured AI provider to prepare an import preview. Catalog details such as purchase prices are confidential; review the privacy terms before continuing.</span></label><p class="notice">Every row starts unselected. Sunwise will only combine rows when the product model is an exact match. Review the source page, technical values, and prices before applying changes.</p></form>`, '<button class="button-quiet" data-action="close-modal">Cancel</button><button class="button-primary" type="submit" form="catalog-import-form">Prepare import preview</button>', true);
   }
   async function fileBase64(file) {
     return new Promise((resolve, reject) => { const reader = new FileReader(); reader.onload = () => resolve(String(reader.result).split(',')[1] || ''); reader.onerror = () => reject(new Error('Could not read the selected file.')); reader.readAsDataURL(file); });
@@ -197,20 +197,24 @@
     const host = card.querySelector('[data-import-specs]');
     if (host) host.innerHTML = importTechnicalSpecsMarkup(canonicalCategory, specs, categorySelect?.name || '');
   }
-  function importPreviewBody(items, sourceName) {
+  function importPreviewBody(items, sourceNames) {
     const categories = [...new Set([...allEquipmentCategories(), ...items.map(item => item.category).filter(Boolean)])];
-    return `<p class="muted catalog-import-source">Source file: ${esc(sourceName)}. Review the source page and each suggested match. New electrical products need complete datasheet fields; matched items can receive partial technical updates while keeping existing values for fields the document does not state.</p><form id="catalog-import-review-form" data-source-name="${esc(sourceName)}"><div class="catalog-import-rows">${items.map((item, index) => {
+    const sourceLabel = (Array.isArray(sourceNames) ? sourceNames.map(source => typeof source === 'string' ? source : source.name) : [sourceNames]).filter(Boolean).join(' · ');
+    return `<p class="muted catalog-import-source">Source files: ${esc(sourceLabel)}. Review the source page and each suggested match. New electrical products need complete datasheet fields; matched items can receive partial technical updates and separately selected price updates.</p><form id="catalog-import-review-form" data-source-name="${esc(sourceLabel)}"><div class="catalog-import-rows">${items.map((item, index) => {
       const existing = item.duplicateId ? db.catalog.find(entry => entry.id === item.duplicateId) : null;
       const category = window.SunwiseCatalogValidation?.sizingCategory(existing?.category || item.category) || (existing?.category || item.category);
-      const canUpdate = Boolean(existing && (window.SunwiseCatalogSpecs?.fieldsFor(category) || []).length);
+      const hasCitedPrice = Boolean(item.priceSourceText);
+      const hasCitedSpecs = Boolean(item.datasheetSourceText && Object.keys(item.technicalSpecs || {}).length);
+      const canUpdate = Boolean(existing && (hasCitedSpecs || hasCitedPrice && (item.sellingPrice != null || item.purchaseCost != null)));
       const extractedSpecs = { ...(existing?.technicalSpecs || {}), ...(item.technicalSpecs || {}) };
       if (category === 'Solar panel' && extractedSpecs.wp == null && Number(existing?.capacity ?? item.capacity) > 0) extractedSpecs.wp = existing?.capacity ?? item.capacity;
       const existingLabel = existing ? [existing.brand, existing.name, existing.dimension, existing.spec, existing.capacity && existing.unit ? `${existing.capacity} ${existing.unit}` : ''].filter(Boolean).join(' · ') : '';
       const identity = canUpdate
-        ? `<div class="catalog-import-match"><strong>Matched inventory item</strong><p>${esc(existingLabel)}</p><small>${esc(item.matchReason || 'Check the model, voltage, and power rating before selecting this update.')}</small><p>Only technical specifications will change. Name, prices, warranty, and stock will stay as they are.</p></div>`
+        ? `<div class="catalog-import-match"><strong>Matched inventory item</strong><p>${esc(existingLabel)}</p><small>${esc(item.matchReason || 'Check the exact model or SKU before selecting this update.')}</small><p>Name, warranty, and stock stay as they are. Choose separately whether to apply each price change.</p>${hasCitedPrice && item.sellingPrice != null ? `<label class="catalog-import-price-update"><input type="checkbox" data-import-price-update="sellingPrice"><span>Update selling price to ₦<input type="number" min="0" step="1" data-import-price-value="sellingPrice" value="${item.sellingPrice}"><small>Price source: ${esc(item.priceSourceText)}</small></span></label>` : ''}${hasCitedPrice && item.purchaseCost != null ? `<label class="catalog-import-price-update"><input type="checkbox" data-import-price-update="purchaseCost"><span>Update purchase cost to ₦<input type="number" min="0" step="1" data-import-price-value="purchaseCost" value="${item.purchaseCost}"><small>Price source: ${esc(item.priceSourceText)}</small></span></label>` : ''}</div>`
         : `<div class="catalog-import-fields"><label>Category<select name="category-${index}" data-import-category>${categories.map(option => `<option ${option.toLowerCase() === item.category.toLowerCase() ? 'selected' : ''}>${esc(option)}</option>`).join('')}<option value="__custom__">Add custom category…</option></select></label><label>Brand<input name="brand-${index}" maxlength="80" value="${esc(item.brand)}"></label><label>Model / item name<input name="name-${index}" required maxlength="120" value="${esc(item.name)}"></label><label>Dimension / spec<input name="spec-${index}" maxlength="160" value="${esc(item.spec)}"></label><label>Capacity<input name="capacity-${index}" type="number" min="0" step="any" value="${item.capacity ?? ''}"></label><label>Unit<input name="unit-${index}" maxlength="20" value="${esc(item.unit)}"></label><label>Warranty (years)<input name="warranty-${index}" type="number" min="0" max="100" step="any" value="${item.warrantyYears ?? ''}"></label><label>Purchase cost (₦)<input name="cost-${index}" type="number" min="0" step="1" value="${item.purchaseCost ?? ''}"></label><label>Selling price (₦)<input name="price-${index}" type="number" min="0" step="1" value="${item.sellingPrice ?? ''}"></label></div>`;
       const checkboxText = canUpdate ? `Update matched item ${index + 1}` : item.duplicateId ? `Possible duplicate ${index + 1} — skipped` : `Add new item ${index + 1}`;
-      return `<article class="catalog-import-row" data-import-spec-category="${esc(category)}" data-update-id="${canUpdate ? esc(existing.id) : ''}" data-source-spec-fields="${esc(Object.keys(item.technicalSpecs || {}).join(','))}"><header><label><input type="checkbox" name="include-${index}" ${item.duplicateId && !canUpdate ? 'disabled' : ''}><strong>${checkboxText}</strong></label><span class="catalog-confidence ${item.confidence < 0.65 ? 'low' : ''}">${Math.round(item.confidence * 100)}% confidence</span></header>${identity}${canUpdate || (window.SunwiseCatalogSpecs?.fieldsFor(category) || []).length ? `<div data-import-specs>${importTechnicalSpecsMarkup(category, extractedSpecs, index)}</div>` : ''}<p class="catalog-import-citation"><strong>Source:</strong> ${esc(item.sourceText || 'Source location not identified. Verify against the original file.')}</p>${item.duplicateId && !canUpdate ? `<p class="notice">Possible match: ${esc(existingLabel || item.name)}. This category has no structured technical fields in Sunwise, so it cannot be safely updated here. It is skipped to avoid adding a duplicate.</p>` : ''}</article>`;
+      const citations = [item.priceSourceText ? `Price list: ${item.priceSourceText}` : '', item.datasheetSourceText ? `Datasheet: ${item.datasheetSourceText}` : '', item.sourceText || 'Source location not identified. Verify against the original files.'].filter(Boolean);
+      return `<article class="catalog-import-row" data-import-spec-category="${esc(category)}" data-update-id="${canUpdate ? esc(existing.id) : ''}" data-source-spec-fields="${esc(Object.keys(item.technicalSpecs || {}).join(','))}" data-price-source-text="${esc(item.priceSourceText || '')}" data-datasheet-source-text="${esc(item.datasheetSourceText || '')}"><header><label><input type="checkbox" name="include-${index}" ${item.duplicateId && !canUpdate ? 'disabled' : ''}><strong>${checkboxText}</strong></label><span class="catalog-confidence ${item.confidence < 0.65 ? 'low' : ''}">${Math.round(item.confidence * 100)}% confidence</span></header>${identity}${canUpdate || (window.SunwiseCatalogSpecs?.fieldsFor(category) || []).length ? `<div data-import-specs>${importTechnicalSpecsMarkup(category, extractedSpecs, index)}</div>` : ''}<p class="catalog-import-citation"><strong>Sources:</strong> ${citations.map(esc).join(' · ')}</p>${item.duplicateId && !canUpdate ? `<p class="notice">Possible match: ${esc(existingLabel || item.name)}. Sunwise could not safely update this existing item. It is skipped to avoid adding a duplicate.</p>` : ''}</article>`;
     }).join('') || '<div class="empty-state">No catalog items were confidently extracted. Try a clearer source file.</div>'}</div></form>`;
   }
   document.addEventListener('sunwise:open-catalog-import', openCatalogImportModal);
@@ -221,15 +225,17 @@
   });
   document.addEventListener('submit', async event => {
     if (event.target.id === 'catalog-import-form') {
-      event.preventDefault(); const form = event.target, file = form.elements.file.files?.[0];
-      if (!file || !form.elements.consent.checked) { toast('Choose a supplier file and confirm the AI data notice.', true); return; }
-      if (file.size > 24 * 1024 * 1024) { toast('Choose a file no larger than 24 MB.', true); return; }
+      event.preventDefault(); const form = event.target, priceFile = form.elements.priceFile.files?.[0], datasheetFile = form.elements.datasheetFile.files?.[0];
+      const files = [priceFile && { role: 'prices', file: priceFile }, datasheetFile && { role: 'datasheet', file: datasheetFile }].filter(Boolean);
+      if (!files.length || !form.elements.consent.checked) { toast('Choose at least one file and confirm the AI data notice.', true); return; }
+      if (files.reduce((sum, entry) => sum + entry.file.size, 0) > 24 * 1024 * 1024) { toast('Choose files with a combined size no larger than 24 MB.', true); return; }
       const button = document.querySelector('#modal-root button[form="catalog-import-form"]'); if (button) button.disabled = true;
       const finish = SunwiseFeedback.beginButton(button, 'Extracting catalog…');
       try {
-        const response = await fetch('/api/catalog/import-preview', { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: file.name, contentType: file.type, data: await fileBase64(file), consent: true }) });
+        const response = await fetch('/api/catalog/import-preview', { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ files: await Promise.all(files.map(async entry => ({ role: entry.role, name: entry.file.name, contentType: entry.file.type, data: await fileBase64(entry.file) }))), consent: true }) });
         const result = await response.json(); if (!response.ok) throw new Error(result.error || 'Could not prepare the catalog import.');
-        showModal('Review catalog import', `${result.items.length} item${result.items.length === 1 ? '' : 's'} extracted from ${result.sourceName}. Review each source and match before applying.`, importPreviewBody(result.items, result.sourceName), '<button class="button-quiet" data-action="close-modal">Cancel</button><button class="button-primary" type="submit" form="catalog-import-review-form">Apply selected changes</button>', true);
+        const sourceNames = result.sourceNames || [result.sourceName];
+        showModal('Review catalog import', `${result.items.length} item${result.items.length === 1 ? '' : 's'} extracted from ${sourceNames.map(source => typeof source === 'string' ? source : source.name).join(' and ')}. Check each exact match and its source before applying.`, importPreviewBody(result.items, sourceNames), '<button class="button-quiet" data-action="close-modal">Cancel</button><button class="button-primary" type="submit" form="catalog-import-review-form">Apply selected changes</button>', true);
       } catch (error) { toast(error.message || 'Could not prepare the catalog import.', true); }
       finally { finish(); if (button?.isConnected) button.disabled = false; }
     }
@@ -256,16 +262,27 @@
           const existingCategory = window.SunwiseCatalogValidation?.sizingCategory(existing?.category) || existing?.category;
           if (!existing || existingCategory !== canonicalCategory) { toast('The matched inventory item changed. Close this preview and prepare it again.', true); return; }
           const sourceFields = String(row.dataset.sourceSpecFields || '').split(',').filter(Boolean);
-          if (!sourceFields.length) { toast('The catalogue did not provide technical values for this matched item.', true); return; }
-          const mergedSpecs = { ...(existing.technicalSpecs || {}), ...technicalSpecs };
-          const partialValidation = window.SunwiseCatalogSpecs.normalize(canonicalCategory, mergedSpecs);
-          if (partialValidation.invalid.length) {
-            const details = row.querySelector('.catalog-import-specs'); if (details) details.open = true;
-            const field = partialValidation.invalid[0];
-            row.querySelector(`[data-import-spec-field="${CSS.escape(field)}"]`)?.focus();
-            toast(`${existing.name}: correct the highlighted datasheet value before applying this update.`, true); return;
+          const priceUpdates = {};
+          for (const [field, property] of [['sellingPrice', 'price'], ['purchaseCost', 'cost']]) {
+            if (!row.querySelector(`[data-import-price-update="${field}"]`)?.checked) continue;
+            const raw = String(row.querySelector(`[data-import-price-value="${field}"]`)?.value || '').trim(), value = Number(raw);
+            if (!raw || !Number.isFinite(value) || value < 0 || !row.dataset.priceSourceText) { toast(`${existing.name}: check the price and its source before applying it.`, true); return; }
+            priceUpdates[property] = value;
           }
-          updates.push({ id: existing.id, technicalSpecs: partialValidation.specs, sourceText: row.querySelector('.catalog-import-citation')?.textContent || '' });
+          if (!sourceFields.length && !Object.keys(priceUpdates).length) { toast('Select a cited price update or choose an item with datasheet values.', true); return; }
+          let validatedSpecs = null;
+          if (sourceFields.length) {
+            const mergedSpecs = { ...(existing.technicalSpecs || {}), ...technicalSpecs };
+            const partialValidation = window.SunwiseCatalogSpecs.normalize(canonicalCategory, mergedSpecs);
+            if (partialValidation.invalid.length) {
+              const details = row.querySelector('.catalog-import-specs'); if (details) details.open = true;
+              const field = partialValidation.invalid[0];
+              row.querySelector(`[data-import-spec-field="${CSS.escape(field)}"]`)?.focus();
+              toast(`${existing.name}: correct the highlighted datasheet value before applying this update.`, true); return;
+            }
+            validatedSpecs = partialValidation.specs;
+          }
+          updates.push({ id: existing.id, technicalSpecs: validatedSpecs, ...priceUpdates, datasheetSourceText: row.dataset.datasheetSourceText || '', priceSourceText: row.dataset.priceSourceText || '' });
           continue;
         }
         const validation = window.SunwiseCatalogValidation.validateCatalogItem({ category: canonicalCategory, technicalSpecs });
@@ -276,7 +293,7 @@
           const issue = validation.missing.length ? `Missing: ${validation.missing.join(', ')}.` : `Invalid: ${validation.invalid.join(', ')}.`;
           toast(`${name}: complete valid datasheet specifications before saving this ${canonicalCategory}. ${issue}`, true); return;
         }
-        selected.push({ category: canonicalCategory, brand: read('brand'), name, spec: read('spec'), capacity: read('capacity') ? Number(read('capacity')) : null, unit: read('unit'), warrantyYears: read('warranty') ? Number(read('warranty')) : null, cost: read('cost') ? Number(read('cost')) : 0, price: read('price') ? Number(read('price')) : 0, technicalSpecs: validation.specs, stock: 'In stock', icon: '▦', importSource: form.dataset.sourceName });
+        selected.push({ category: canonicalCategory, brand: read('brand'), name, spec: read('spec'), capacity: read('capacity') ? Number(read('capacity')) : null, unit: read('unit'), warrantyYears: read('warranty') ? Number(read('warranty')) : null, cost: read('cost') ? Number(read('cost')) : 0, price: read('price') ? Number(read('price')) : 0, technicalSpecs: validation.specs, stock: 'In stock', icon: '▦', importSource: form.dataset.sourceName, datasheetSourceText: row.dataset.datasheetSourceText || '', priceSourceText: row.dataset.priceSourceText || '' });
       }
       if (!selected.length && !updates.length) { toast('Select at least one item to add or update.', true); return; }
       const existingCategories = allEquipmentCategories().map(value => value.toLowerCase());
@@ -284,9 +301,11 @@
       for (const update of updates) {
         const existing = db.catalog.find(item => item.id === update.id);
         if (!existing) continue;
-        existing.technicalSpecs = { ...(existing.technicalSpecs || {}), ...update.technicalSpecs };
-        existing.datasheetSource = form.dataset.sourceName;
-        existing.datasheetSourceText = update.sourceText;
+        if (update.technicalSpecs) existing.technicalSpecs = { ...(existing.technicalSpecs || {}), ...update.technicalSpecs };
+        if (update.price !== undefined) existing.price = update.price;
+        if (update.cost !== undefined) existing.cost = update.cost;
+        if (update.datasheetSourceText) { existing.datasheetSource = form.dataset.sourceName; existing.datasheetSourceText = update.datasheetSourceText; }
+        if (update.priceSourceText) { existing.priceSource = form.dataset.sourceName; existing.priceSourceText = update.priceSourceText; }
       }
       db.catalog.push(...selected.map(item => ({ id: `eq-${crypto.randomUUID()}`, ...item })));
       const summary = [updates.length ? `${updates.length} item${updates.length === 1 ? '' : 's'} updated` : '', selected.length ? `${selected.length} new item${selected.length === 1 ? '' : 's'} added` : ''].filter(Boolean).join(' and ');

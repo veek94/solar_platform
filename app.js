@@ -99,7 +99,7 @@ function updateEquipmentTechnicalSpecsStatus(form){const category=form?.elements
 
 registerAppHandlerExtension("addEquipmentModal", next => function(id='',presetCategory=''){const item=db.catalog.find(entry=>entry.id===id)||null;next(id,presetCategory);const form=document.getElementById('equipment-form');if(!form)return;form._technicalSpecDraft={...(item?.technicalSpecs?{[item.category]:{...item.technicalSpecs}}:{})};form.querySelector('.notice')?.insertAdjacentHTML('beforebegin','<div data-technical-specs></div>');renderEquipmentTechnicalSpecs(form,form.elements.category.value)});
 
-registerAppHandlerExtension("saveEquipment", next => function(form){const category=form.elements.category.value,specs=readEquipmentTechnicalSpecs(form,category),normalized=window.SunwiseCatalogSpecs.normalize(equipmentTechnicalCategory(category),specs);if(normalized.invalid.length){toast('One or more technical values are invalid. Check the manufacturer datasheet and category requirements.',true);return}if(normalized.missing.length){const disclosure=form.querySelector('.equipment-technical-specs');if(disclosure)disclosure.open=true;const first=normalized.missing[0],field=form.querySelector(`[data-technical-spec-field="${CSS.escape(first)}"]`);field?.focus();const label=equipmentTechnicalFields(category).find(item=>item.key===first)?.label||first;toast(`Complete the required ${category} datasheet fields before saving. ${label} is missing.`,true);return}const id=form.elements.equipmentId?.value;next(form);if(document.getElementById('equipment-form'))return;const saved=id?db.catalog.find(item=>item.id===id):db.catalog.at(-1);if(!saved)return;saved.technicalSpecs=normalized.specs;saveState();render()});
+registerAppHandlerExtension("saveEquipment", next => function(form){const category=form.elements.category.value,specs=readEquipmentTechnicalSpecs(form,category),canonical=equipmentTechnicalCategory(category),normalized=window.SunwiseCatalogSpecs.normalize(canonical,specs),partialCable=canonical==='Cable'&&Number(normalized.specs.csa)>0&&!normalized.invalid.length;if(normalized.invalid.length){toast('One or more technical values are invalid. Check the manufacturer datasheet and category requirements.',true);return}if(normalized.missing.length&&!partialCable){const disclosure=form.querySelector('.equipment-technical-specs');if(disclosure)disclosure.open=true;const first=normalized.missing[0],field=form.querySelector(`[data-technical-spec-field="${CSS.escape(first)}"]`);field?.focus();const label=equipmentTechnicalFields(category).find(item=>item.key===first)?.label||first;toast(`Complete the required ${category} datasheet fields before saving. ${label} is missing.`,true);return}const id=form.elements.equipmentId?.value;next(form);if(document.getElementById('equipment-form'))return;const saved=id?db.catalog.find(item=>item.id===id):db.catalog.at(-1);if(!saved)return;saved.technicalSpecs=normalized.specs;saveState();render()});
 
 registerAppHandlerExtension("equipmentCard", next => function(item){const html=next(item),category=legacyEquipmentCategoryMap[item.category]||item.category,canonical=equipmentTechnicalCategory(category);if(!equipmentTechnicalFields(canonical).length)return html;const result=window.SunwiseCatalogSpecs.normalize(canonical,item.technicalSpecs||{}),status=result.ready?'Specs complete · review before use':'Sizing data incomplete',lookup=!result.ready&&canonical!=='Controller'?'<div class="equipment-datasheet-action"><button class="small-action" type="button" data-action="open-datasheet-lookup" data-id="'+esc(item.id)+'">Find datasheet</button></div>':'';return html.replace('<div class="equipment-footer">','<div class="equipment-sizing-status '+(result.ready?'is-ready':'is-incomplete')+'">'+esc(status)+'</div>'+lookup+'<div class="equipment-footer">')});
 document.addEventListener('change',event=>{if(event.target.id==='equipment-category'){const form=event.target.form;renderEquipmentTechnicalSpecs(form,event.target.value)}});
@@ -286,7 +286,33 @@ document.addEventListener('click',e=>{const view=e.target.closest('[data-view]')
 document.addEventListener('submit',e=>{if(e.target.id==='new-project-form'){e.preventDefault();createProject(e.target)}if(e.target.id==='payment-form'){e.preventDefault();recordPayment(e.target)}if(e.target.id==='equipment-form'){e.preventDefault();saveEquipment(e.target)}});
 document.addEventListener('input',e=>{if(e.target.closest('#new-project-form'))updateSizing();if(e.target.id==='project-search'){projectQuery=e.target.value;const pos=e.target.selectionStart;render();const input=document.querySelector('#project-search');input.focus();input.setSelectionRange(pos,pos)}if(e.target.id==='catalog-search')filterCatalog()});
 document.addEventListener('change',e=>{if(e.target.id==='project-filter'){const v=e.target.value;document.querySelectorAll('.data-table tbody tr').forEach(r=>r.style.display=!v||r.textContent.includes(v)?'':'none')}if(e.target.id==='catalog-filter')filterCatalog()});
-function filterCatalog(){const q=(document.querySelector('#catalog-search')?.value||'').toLowerCase(),cat=document.querySelector('#catalog-filter')?.value||'';document.querySelectorAll('.equipment-card').forEach(c=>c.style.display=(!q||c.dataset.search.includes(q))&&(!cat||c.dataset.category===cat)?'':'none')}
+function filterCatalog(){
+  const grid=document.getElementById('catalog-grid');
+  if(!grid)return;
+  const normalize=value=>String(value||'').trim().toLowerCase().replace(/\s+/g,' ');
+  const q=normalize(document.getElementById('catalog-search')?.value);
+  const cat=normalize(document.getElementById('catalog-filter')?.value);
+  const cards=grid.querySelectorAll('.equipment-card');
+  let visible=0;
+  for(const card of cards){
+    const actual=normalize(card.dataset.category);
+    const family=normalize(equipmentTechnicalCategory(actual));
+    const matches=!cat||actual===cat||(cat===family&&!/charger|accessor|rack|stand|box|connector|lug|clip|mount/.test(actual));
+    const show=matches&&normalize(card.dataset.search+' '+actual).includes(q);
+    card.style.display=show?'':'none';
+    if(show)visible++;
+  }
+  const count=document.getElementById('catalog-count');
+  if(count)count.textContent=(cat||q?visible+' of ':'')+cards.length+(cards.length===1?' item':' items');
+  grid.querySelector('[data-no-results]')?.remove();
+  if(cards.length&&!visible)grid.insertAdjacentHTML('beforeend','<div class="empty-state" data-no-results>No inventory items match. <button type="button" class="button-secondary" data-clear-inventory>Clear filters</button></div>');
+}
+document.addEventListener('click',event=>{
+  if(!event.target.closest('[data-clear-inventory]'))return;
+  document.getElementById('catalog-filter').value='';
+  document.getElementById('catalog-search').value='';
+  filterCatalog();
+});
 document.querySelectorAll('.nav-item').forEach(n=>n.addEventListener('click',()=>{if(n.dataset.view)setView(n.dataset.view)}));
 document.querySelector('#menu-toggle').addEventListener('click',e=>{const sidebar=document.querySelector('#sidebar'),open=sidebar.classList.toggle('open');document.body.classList.toggle('mobile-nav-open',open);e.currentTarget.setAttribute('aria-expanded',String(open));e.currentTarget.setAttribute('aria-label',open?'Close menu':'Open menu')});
 document.addEventListener('click',event=>{const sidebar=document.querySelector('#sidebar'),toggle=document.querySelector('#menu-toggle');if(!sidebar?.classList.contains('open')||event.target.closest('#menu-toggle'))return;if(event.target.closest('#sidebar .nav-item')||!sidebar.contains(event.target)){sidebar.classList.remove('open');document.body.classList.remove('mobile-nav-open');toggle?.setAttribute('aria-expanded','false');toggle?.setAttribute('aria-label','Open menu')}});
@@ -528,7 +554,7 @@ registerAppHandlerExtension("renderProjectModal", next => function(p){next(p);if
 function acceptQuoteBase(id){const p=findProject(id);if(!p)return;if(activeInvoices().some(i=>i.projectId===id)){portalMode=false;detailTab='overview';renderProjectModal(p);toast('This project already has an invoice. Use Revise invoice to make changes.',true);return}p.status='In progress';p.updated='Today';saveState();closeModal();invoiceChoiceModal(p)}
 
 registerAppHandlerExtension("renderProjectModal", next => function(p){next(p);if(activeInvoices().some(i=>i.projectId===p.id))document.querySelectorAll('.modal [data-action="accept-quote"]').forEach(button=>button.remove())});
-function editQuoteModal(id, proposedItems=null, expectedRevision=null){const p=findProject(id);if(!p)return;if(activeInvoices().some(i=>i.projectId===id)){toast('This project has an issued invoice. Revise that invoice to change components or prices.',true);return}const items=Array.isArray(proposedItems)?proposedItems:p.items,baseRevision=expectedRevision??(Number(p.quoteRevision)||1),prepared=Array.isArray(proposedItems);showModal('Edit quotation',prepared?'Review Sunwise’s prepared draft. Nothing is saved until you submit this form.':'Choose catalog components, adjust quantities and prices, and enter model-specific warranty terms.',`<form id="quote-edit-form"><div class="quote-edit-legend"><span>Catalog component</span><span>Description</span><span>Qty</span><span>Selling/unit (₦)</span><span>Private cost/unit</span><span>Warranty (years)</span><span></span></div><div class="quote-edit-lines">${items.map(quoteEditRow).join('')}</div><div class="quote-add-actions"><button type="button" class="add-appliance" data-action="add-quote-line">＋ Add component or cost line</button><button type="button" class="button-quiet" data-action="add-quote-logistics">＋ Add logistics</button><button type="button" class="button-quiet" data-action="add-quote-workmanship">＋ Add workmanship</button></div><div class="invoice-edit-total">Customer quotation total <strong id="quote-edit-total">${money(items.reduce((sum,item)=>sum+(Number(item.qty)||0)*(Number(item.price)||0),0))}</strong></div>${prepared?'<div class="notice">AI-prepared draft: verify item choice, quantity, selling price, cost, warranty and system sizing before saving. Saving updates the quote and retains its previous revision.</div>':''}<div class="notice">Enter warranty terms from the exact product documentation. Enter 0 if no warranty is offered. The customer invoice will show each component’s warranty and appliance backup schedule.</div><input type="hidden" name="projectId" value="${esc(p.id)}"><input type="hidden" name="expectedQuoteRevision" value="${baseRevision}"></form>`,`<button class="button-quiet" data-action="close-modal">Cancel</button><button class="button-primary" type="submit" form="quote-edit-form">Save revised quotation</button>`,true);updateQuoteEditor()}
+function editQuoteModal(id, proposedItems=null, expectedRevision=null){const p=findProject(id);if(!p)return;if(activeInvoices().some(i=>i.projectId===id)){toast('This project has an issued invoice. Revise that invoice to change components or prices.',true);return}const items=Array.isArray(proposedItems)?proposedItems:p.items,baseRevision=expectedRevision??(Number(p.quoteRevision)||1),prepared=Array.isArray(proposedItems);showModal('Edit quotation',prepared?'Review Sunwise’s prepared draft. Nothing is saved until you submit this form.':'Choose catalog components, adjust quantities and prices, and enter model-specific warranty terms.',`<form id="quote-edit-form"><div class="quote-edit-legend"><span>Catalog component</span><span>Description</span><span>Qty</span><span>Selling/unit (₦)</span><span>Private cost/unit</span><span>Warranty (years)</span><span></span></div><div class="quote-edit-lines">${items.map(quoteEditRow).join('')}</div><div class="quote-add-actions"><button type="button" class="add-appliance" data-action="add-quote-line">＋ Add component or cost line</button><button type="button" class="button-quiet" data-action="add-quote-logistics">＋ Add logistics</button><button type="button" class="button-quiet" data-action="add-quote-workmanship">＋ Add workmanship</button></div><div class="invoice-edit-total">Customer quotation total <strong id="quote-edit-total">${money(items.reduce((sum,item)=>sum+(Number(item.qty)||0)*(Number(item.price)||0),0))}</strong></div>${prepared?'<div class="notice">Prepared draft: verify item choice, quantity, selling price, cost, warranty and system sizing before saving. Saving updates the quote and retains its previous revision.</div>':''}<div class="notice">Enter warranty terms from the exact product documentation. Enter 0 if no warranty is offered. The customer invoice will show each component’s warranty and appliance backup schedule.</div><input type="hidden" name="projectId" value="${esc(p.id)}"><input type="hidden" name="expectedQuoteRevision" value="${baseRevision}"></form>`,`<button class="button-quiet" data-action="close-modal">Cancel</button><button class="button-primary" type="submit" form="quote-edit-form">Save revised quotation</button>`,true);updateQuoteEditor()}
 function handleQuoteProductChangeLegacy333(select){const row=select.closest('.quote-edit-row'),product=db.catalog.find(x=>x.id===select.value);if(!row)return;if(product){row.querySelector('[name=quote-label]').value=`${product.brand} ${product.name}${product.dimension?' · '+product.dimension:''}`;row.querySelector('[name=quote-price]').value=product.price;row.querySelector('[name=quote-cost]').value=product.cost;row.querySelector('[name=quote-warranty]').value=product.warrantyYears??'';row.querySelector('[name=quote-category]').value=product.category;const p=findProject(document.querySelector('[name=projectId]')?.value);if(p&&product.category==='Battery')row.querySelector('[name=quote-qty]').value=Math.max(1,Math.ceil(p.design.battery/product.capacity));else if(p&&product.category==='Solar panel')row.querySelector('[name=quote-qty]').value=Math.max(1,Math.ceil(p.design.pv*1000/product.capacity));else if(product.category==='Inverter')row.querySelector('[name=quote-qty]').value=1}else{row.querySelector('[name=quote-category]').value='Custom'}updateQuoteEditor()}
 function equipmentCardLegacy257(e){return `<article class="equipment-card" data-category="${esc(e.category)}" data-search="${esc((e.brand+' '+e.name).toLowerCase())}"><div class="equipment-top"><div class="equipment-category">${esc(e.category)}</div><span class="equipment-mark">${esc(e.icon||'▦')}</span></div><h3>${esc(e.brand)} ${esc(e.name)}</h3><div class="equipment-spec">${esc(e.spec||'')} · ${e.capacity?esc(e.capacity+' '+e.unit):''} · Warranty ${e.warrantyYears===null||e.warrantyYears===undefined?'not set':`${esc(e.warrantyYears)} years`}</div><div class="equipment-footer"><div class="equipment-price"><small>Selling price · internal cost ${money(e.cost)}</small><strong>${money(e.price)}</strong></div><span class="equipment-stock">${esc(e.stock||'In stock')}</span></div></article>`}
 document.addEventListener('change',e=>{if(e.target.name==='quote-product')handleQuoteProductChange(e.target)});
@@ -715,7 +741,7 @@ function equipmentCardBase(e){const category=legacyEquipmentCategoryMap[e.catego
 document.addEventListener('input',e=>{if(e.target.id==='equipment-name')updateEquipmentTypeSelection()});document.addEventListener('change',e=>{if(e.target.id==='equipment-category')updateEquipmentCategoryFields(true);if(e.target.id==='equipment-component-type')updateEquipmentTypeSelection();if(e.target.id==='equipment-dimension'){const c=document.getElementById('equipment-dimension-custom');if(c){c.hidden=e.target.value!=='Other';c.required=e.target.value==='Other';if(e.target.value!=='Other')c.value=''}}if(e.target.id==='capacity-unit'){const c=document.getElementById('capacity-unit-custom');if(c){c.hidden=e.target.value!=='Other';c.required=e.target.value==='Other'}}});
 
 
-function catalogViewBase(){const cats=[...new Set([...equipmentCategories,...normalizeCustomCategories(db.customCategories)])];return pageHead('YOUR BUSINESS','Inventory','Manage products, installation materials, logistics, and workmanship in one catalog. Purchase costs stay visible only in this workspace.','<div class="inline-actions"><button class="button-secondary" type="button" data-action="open-catalog-import">↑ Import from file</button><button class="button-primary" id="open-equipment-form">＋ Add inventory item</button></div>')+'<div class="section-toolbar"><label class="search-box">⌕ <input id="catalog-search" placeholder="Search brand or model"></label><select class="filter-select" id="catalog-filter"><option value="">All categories</option>'+cats.map(c=>'<option>'+esc(c)+'</option>').join('')+'</select><button class="button-quiet" data-action="add-catalog-category">＋ Add category</button><span class="spacer"></span><span class="muted" style="font-size:10px">'+db.catalog.length+' items</span></div><div class="catalog-grid" id="catalog-grid">'+(db.catalog.map(equipmentCard).join('')||'<div class="empty-state">Your catalog is empty. Add your first product or installation item.</div>')+'</div>'}
+function catalogViewBase(){const cats=[...new Set([...equipmentCategories,...normalizeCustomCategories(db.customCategories),...db.catalog.map(item=>legacyEquipmentCategoryMap[item.category]||item.category).filter(Boolean)])];return pageHead('YOUR BUSINESS','Inventory','Manage products, installation materials, logistics, and workmanship in one catalog. Purchase costs stay visible only in this workspace.','<div class="inline-actions"><button class="button-secondary" type="button" data-action="open-catalog-import">↑ Import from file</button><button class="button-primary" id="open-equipment-form">＋ Add inventory item</button></div>')+'<div class="section-toolbar"><label class="search-box">⌕ <input id="catalog-search" placeholder="Search brand or model"></label><select class="filter-select" id="catalog-filter"><option value="">All categories</option>'+cats.map(c=>'<option>'+esc(c)+'</option>').join('')+'</select><button class="button-quiet" data-action="add-catalog-category">＋ Add category</button><span class="spacer"></span><span id="catalog-count" aria-live="polite" class="muted" style="font-size:10px">'+db.catalog.length+' items</span></div><div class="catalog-grid" id="catalog-grid">'+(db.catalog.map(equipmentCard).join('')||'<div class="empty-state">Your catalog is empty. Add your first product or installation item.</div>')+'</div>'}
 document.addEventListener('click',e=>{if(e.target.closest('[data-action="open-catalog-import"]'))document.dispatchEvent(new Event('sunwise:open-catalog-import'))});
 
 function addCatalogCategoryModal(){showModal('Add category','Create a category name for this installer account. This adds a category only; it does not add inventory items or prices.','<form id="custom-category-form"><div class="form-field"><label for="custom-category-name">Category name</label><input id="custom-category-name" name="categoryName" maxlength="50" minlength="2" required placeholder="e.g. Monitoring"></div></form>','<button class="button-quiet" data-action="close-modal">Cancel</button><button class="button-primary" type="submit" form="custom-category-form">Save category</button>')}
@@ -769,22 +795,26 @@ registerAppHandlerExtension("renderCustomerPortal", next => function(data,error=
 registerAppHandlerExtension("issueFullInvoice", next => function(id){const project=findProject(id);next(id);const invoice=db.invoices.find(item=>item.projectId===id);if(project?.surveyMode==='aggregate'&&invoice){invoice.surveyMode='aggregate';invoice.aggregateLoad={...project.aggregateLoad};saveState()}});
 registerAppHandlerExtension("saveStagedInvoice", next => function(form){const projectId=new FormData(form).get('projectId'),project=findProject(projectId);next(form);const invoice=db.invoices.find(item=>item.projectId===projectId);if(project?.surveyMode==='aggregate'&&invoice){invoice.surveyMode='aggregate';invoice.aggregateLoad={...project.aggregateLoad};saveState()}});
 
-// Installer-selected items are copied into new quotes as editable project lines.
-function normalizedQuoteDefaults(){return Array.isArray(db.quoteDefaults)?db.quoteDefaults.filter(row=>row&&typeof row.catalogId==='string').map(row=>({catalogId:row.catalogId,qty:Math.max(1,Math.min(999,Math.round(Number(row.qty)||1))),maxInverterKva:Math.max(0,Number(row.maxInverterKva)||0),maxSolarKw:Math.max(0,Number(row.maxSolarKw)||0)})).filter(row=>db.catalog.some(item=>item.id===row.catalogId)):[]}
-
-registerAppHandlerExtension("catalogView", next => function(){return next().replace('<div class="section-toolbar">','<div class="section-toolbar"><button class="button-secondary" type="button" data-action="manage-quote-defaults">＋ Quote defaults</button>')});
-function quoteDefaultsModal(){const selected=new Map(normalizedQuoteDefaults().map(row=>[row.catalogId,row]));if(!db.catalog.length){toast('Add inventory item to your inventory before setting quote defaults.',true);return}const rows=db.catalog.map(item=>{const saved=selected.get(item.id),checked=!!saved,qty=saved?.qty||1,core=['Inverter','Battery','Solar panel'].includes(item.category),name=String(item.name||'').toLowerCase(),axis=item.category==='Cable'||item.category==='Breaker'?(/\bac\b/.test(name)?'inverter':/\bdc\b/.test(name)?'solar':''):'';const spec=[item.brand,item.name,item.dimension,item.capacity?`${item.capacity} ${item.unit||''}`:''].filter(Boolean).join(' · ');return `<div class="quote-default-option"><label class="quote-default-main"><input type="checkbox" data-default-id="${esc(item.id)}" ${checked?'checked':''}><span class="quote-default-copy"><strong>${esc(spec||item.name||'Catalog item')}</strong><small>${esc(item.category)} · ${money(item.price)}${core?' · Preferred model when it meets the calculated system size':''}</small></span></label>${axis?`<label class="quote-default-limit">Use this ${item.category==='Cable'?'cable':'breaker'} for projects up to ${axis==='inverter'?'inverter size (kVA)':'solar array size (kW)'}<input type="number" min="0.1" max="1000" step="0.1" value="${axis==='inverter'?(saved?.maxInverterKva||''):(saved?.maxSolarKw||'')}" data-default-limit="${esc(item.id)}" data-limit-axis="${axis}" placeholder="Required for automatic selection" ${checked?'':'disabled'}></label>`:''}<label class="quote-default-qty"><small>Default quantity</small><input type="number" min="1" max="999" step="1" value="${qty}" data-default-qty="${esc(item.id)}" aria-label="Default quantity for ${esc(item.name)}" ${core||!checked?'disabled':''}></label></div>`}).join('');showModal('Default quote inventory','Choose the items to include automatically in every new quotation. You can still change or remove them in the project.',`<div class="quote-default-list">${rows}</div><div class="notice">For cable and breaker variants, enter the largest system size you have configured that variant for. Sunwise will choose the smallest matching installer preset using inverter size for AC items and solar array size for DC items. These are preliminary suggestions: verify panel string layout, voltage, cable route, installation method, protection coordination and local requirements before installation.</div>`,`<button class="button-quiet" data-action="close-modal">Cancel</button><button class="button-primary" data-action="save-quote-defaults">Save quote defaults</button>`,true)}
-function saveQuoteDefaults(){const modal=document.querySelector('#modal-root .modal');if(!modal)return;const defaults=[...modal.querySelectorAll('[data-default-id]:checked')].map(input=>{const id=input.dataset.defaultId,axis=modal.querySelector(`[data-default-limit="${CSS.escape(id)}"]`),limit=Number(axis?.value)||0;return{catalogId:id,qty:Math.max(1,Math.min(999,Math.round(Number(modal.querySelector(`[data-default-qty="${CSS.escape(id)}"]`)?.value)||1))),maxInverterKva:axis?.dataset.limitAxis==='inverter'?limit:0,maxSolarKw:axis?.dataset.limitAxis==='solar'?limit:0}});const missing=defaults.filter(row=>{const item=db.catalog.find(entry=>entry.id===row.catalogId),name=String(item?.name||'').toLowerCase(),ac=item?.category==='Cable'?/\bac cable\b/.test(name):item?.category==='Breaker'?/\bac breaker\b/.test(name):false,dc=item?.category==='Cable'?/\bdc cable\b/.test(name):item?.category==='Breaker'?/\bdc breaker\b/.test(name):false;return ac?row.maxInverterKva<=0:dc?row.maxSolarKw<=0:false});if(missing.length){toast('Enter an inverter limit for AC items and a solar array limit for DC items.',true);return}db.quoteDefaults=defaults;saveState(`${defaults.length} default ${defaults.length===1?'item':'items'} saved for new quotations.`);closeModal()}
 function quoteLineFromCatalog(item,qty){return{catalogId:item.id,label:[item.brand,item.name,item.dimension].filter(Boolean).join(' ').trim(),qty,price:Number(item.price)||0,cost:Number(item.cost)||0}}
 
+function installationInputsFromForm(form){
+  const readNumber=name=>{const raw=String(form?.elements[name]?.value||'').trim();if(!raw)return null;const value=Number(raw);return Number.isFinite(value)&&value>0?value:null};
+  const acCableRunM=readNumber('acCableRunM'),acOutputVoltageV=readNumber('acOutputVoltageV');
+  return{batteryCableRunM:readNumber('batteryCableRunM'),pvCableRunM:readNumber('pvCableRunM'),acCableRunM,acOutputVoltageV,acPhaseCount:Number(form?.elements.acPhaseCount?.value)||null};
+}
+
+registerAppHandlerExtension('newProjectModal',next=>function(...args){
+  const result=next(...args),form=document.getElementById('new-project-form'),preview=form?.querySelector('#sizing-preview');
+  if(!form||!preview||form.querySelector('.installation-inputs'))return result;
+  preview.insertAdjacentHTML('beforebegin',`<section class="installation-inputs"><h3>Installation details for the quote</h3><p>Measure these cable routes at the site. Sunwise will add a matching in-stock cable or breaker only when its sizing data is complete. Leave unknown lengths blank; it will flag the missing item instead of guessing.</p><div class="form-grid"><label class="form-field"><span>Battery to inverter cable route (metres)</span><input name="batteryCableRunM" type="number" min="1" max="500" step="0.5" placeholder="Measure on site"></label><label class="form-field"><span>Solar array to inverter cable route (metres)</span><input name="pvCableRunM" type="number" min="1" max="500" step="0.5" placeholder="Measure on site"></label><label class="form-field"><span>Inverter to distribution board route (metres)</span><input name="acCableRunM" type="number" min="1" max="500" step="0.5" placeholder="Measure on site"></label><label class="form-field"><span>AC output voltage from inverter nameplate (V)</span><input name="acOutputVoltageV" type="number" min="50" max="1000" step="1" placeholder="e.g. 230"></label><label class="form-field"><span>AC output phases</span><select name="acPhaseCount"><option value="">Select from nameplate</option><option value="1">Single phase</option><option value="3">Three phase</option></select></label></div><small>For cable sizing, Sunwise also needs complete cable cross-section and approved ampacity data in Inventory. Breakers and cable choices remain preliminary and need installer review.</small></section>`);
+  return result;
+});
+
 registerAppHandlerExtension("quoteItems", next => function (design) {
-  const items = next(design), defaults = normalizedQuoteDefaults(), coreCategories = ['Inverter', 'Battery', 'Solar panel'];
-  const preferredIds = Object.fromEntries(coreCategories.map(category => [category, defaults
-    .map(row => db.catalog.find(item => item.id === row.catalogId))
-    .filter(item => item?.category === category && item.stock !== 'On order')
-    .map(item => item.id)]));
-  const plan = window.SunwiseQuoteReview.planCatalogEquipment(design, db.catalog, preferredIds);
-  lastQuoteSizingWarnings.push(...plan.warnings);
+  const form = document.getElementById('new-project-form');
+  design.installation = installationInputsFromForm(form);
+  const items = next(design), coreCategories = ['Inverter', 'Battery', 'Solar panel'];
+  const plan = window.SunwiseQuoteReview.planCatalogEquipment(design, db.catalog);
   const lineCategory = line => {
     const product = db.catalog.find(item => item.id === line.catalogId)
       || db.catalog.find(item => coreCategories.includes(item.category) && String(line.label || '').startsWith(`${item.brand || ''} ${item.name || ''}`.trim()));
@@ -805,30 +835,12 @@ registerAppHandlerExtension("quoteItems", next => function (design) {
       existing.sizingBasis = 'Fallback inventory match only: complete, compatible datasheet specifications are required for automatic electrical matching.';
       existing.reviewRequired = true;
     }
-    const preferred = preferredIds[category].map(id => db.catalog.find(item => item.id === id))
-      .find(item => item?.category === category && (category === 'Battery' ? aCapacity(item) > 0 : aCapacity(item) >= (category === 'Inverter' ? design.inverter : 1)));
-    if (!preferred) continue;
-    for (let index = items.length - 1; index >= 0; index--) if (lineCategory(items[index]) === category) items.splice(index, 1);
-    const quantity = category === 'Battery' ? Math.max(1, Math.ceil(design.battery / aCapacity(preferred)))
-      : category === 'Solar panel' ? Math.max(1, Math.ceil(design.pv * 1000 / aCapacity(preferred))) : 1;
-    const line = quoteLineFromCatalog(preferred, quantity);
-    line.sizingBasis = 'Fallback inventory match only: complete, compatible datasheet specifications are required for automatic electrical matching.';
-    line.reviewRequired = true;
-    items.push(line);
   }
-
-  const panelArrayKw = items.reduce((sum, line) => {
-    const product = db.catalog.find(item => item.id === line.catalogId);
-    return sum + (product?.category === 'Solar panel' ? aCapacity(product) * (Number(line.qty) || 0) / 1000 : 0);
-  }, 0) || design.pv;
-  const presetPlan = window.SunwiseQuoteReview.selectQuoteDefaults(defaults, db.catalog, design, panelArrayKw, plan.pvProtection);
-  lastQuoteSizingWarnings.push(...presetPlan.warnings);
-  for (const entry of presetPlan.lines) {
+  lastQuoteSizingWarnings.push(...(plan.warnings || []));
+  for (const entry of plan.accessories || []) {
     const line = quoteLineFromCatalog(entry.item, entry.quantity);
-    if (entry.sizingBasis) {
-      line.sizingBasis = entry.sizingBasis;
-      line.reviewRequired = true;
-    }
+    line.sizingBasis = entry.sizingBasis;
+    line.reviewRequired = true;
     items.push(line);
   }
   return items;
@@ -836,12 +848,10 @@ registerAppHandlerExtension("quoteItems", next => function (design) {
 let lastQuoteSizingWarnings=[];
 
 registerAppHandlerExtension("createProject", next => function(form){const existing=new Set(db.projects.map(project=>project.id));lastQuoteSizingWarnings=[];next(form);const project=db.projects.find(entry=>!existing.has(entry.id));if(project&&lastQuoteSizingWarnings.length){project.quoteSizingWarnings=[...lastQuoteSizingWarnings];saveState()}});
-document.addEventListener('click',event=>{const button=event.target.closest('[data-action]');if(!button)return;if(button.dataset.action==='manage-quote-defaults'){event.preventDefault();quoteDefaultsModal()}if(button.dataset.action==='save-quote-defaults'){event.preventDefault();saveQuoteDefaults()}});
-document.addEventListener('change',event=>{const input=event.target.closest('[data-default-id]');if(!input)return;const id=input.dataset.defaultId,qty=document.querySelector(`#modal-root [data-default-qty="${CSS.escape(id)}"]`),limit=document.querySelector(`#modal-root [data-default-limit="${CSS.escape(id)}"]`);if(qty&&!['Inverter','Battery','Solar panel'].includes(db.catalog.find(item=>item.id===id)?.category))qty.disabled=!input.checked;if(limit)limit.disabled=!input.checked});
 
 registerAppHandlerExtension("saveEditedQuote", next => function(form){const id=new FormData(form).get('projectId'),project=findProject(id),metadata=new Map((project?.items||[]).filter(item=>item.reviewRequired&&item.catalogId).map(item=>[item.catalogId,{sizingBasis:item.sizingBasis,reviewRequired:true}]));next(form);if(!project||!metadata.size)return;for(const item of project.items){const saved=metadata.get(item.catalogId);if(saved)Object.assign(item,saved)}saveState();renderProjectModal(project)});
 
-registerAppHandlerExtension("renderProjectModal", next => function(project){const result=next(project);if(!portalMode&&Array.isArray(project?.items)){const lines=project.items.filter(item=>item.reviewRequired&&item.sizingBasis),warnings=Array.isArray(project.quoteSizingWarnings)?project.quoteSizingWarnings:[],table=document.querySelector('.modal .detail-lines');if((lines.length||warnings.length)&&table)table.insertAdjacentHTML('afterend',`<div class="notice quote-sizing-review"><strong>Installer sizing review required</strong><br>${[...lines.map(item=>`${esc(item.label)}: ${esc(item.sizingBasis)}`),...warnings.map(esc)].join('<br>')}<br>These are preliminary selections. Confirm panel string design and all site conditions before issuing the final design. If an item has no matching size band, add it manually or update the template.</div>`)}return result});
+registerAppHandlerExtension("renderProjectModal", next => function(project){const result=next(project);if(!portalMode&&Array.isArray(project?.items)){const lines=project.items.filter(item=>item.reviewRequired&&item.sizingBasis),warnings=Array.isArray(project.quoteSizingWarnings)?project.quoteSizingWarnings:[],table=document.querySelector('.modal .detail-lines');if((lines.length||warnings.length)&&table)table.insertAdjacentHTML('afterend',`<div class="notice quote-sizing-review"><strong>Installer sizing review required</strong><br>${[...lines.map(item=>`${esc(item.label)}: ${esc(item.sizingBasis)}`),...warnings.map(esc)].join('<br>')}<br>These are preliminary selections. Confirm panel string design and all site conditions before issuing the final design. If an item has no compatible inventory match, update its ratings or add it manually.</div>`)}return result});
 
 const onboardingSteps=[
   {selector:'#app-content .page-head',title:'Your workspace',text:'This dashboard gives you a quick view of projects, quotes, payments, and customers.'},
@@ -897,6 +907,11 @@ registerAppHandlerExtension("renderProjectModal", next => function (project) {
     if (actual && actual.catalogId !== expected.catalogId) warnings.push(`The saved ${category.toLowerCase()} line differs from the server-recomputed catalog recommendation; review the substitution before issue.`);
     if (actual && Number(actual.qty) < Number(expected.quantity)) warnings.push(`The saved ${category.toLowerCase()} quantity is below the server-recomputed recommendation; confirm the revised design before issue.`);
   }
+  for (const expected of project.catalogSizingPlan?.accessories || []) {
+    const actual = project.items.find(line => line.catalogId === expected.catalogId);
+    if (!actual) warnings.push(`The automatically selected ${db.catalog.find(item => item.id === expected.catalogId)?.name || 'accessory'} is missing from the saved quote.`);
+    else if (Number(actual.qty) < Number(expected.quantity)) warnings.push(`The saved quantity for ${actual.label || 'an automatic accessory'} is below the recalculated cable or protection requirement.`);
+  }
   const uniqueWarnings = [...new Set(warnings)];
   if (!uniqueWarnings.length) return result;
   const missingSpecs = uniqueWarnings.filter(warning => warning.includes('add complete nameplate data')).length;
@@ -911,3 +926,119 @@ function isActivePlanProject(project){const status=String(project?.status||'').t
 function currentProjectQuota(){const plan=activeInstaller?.plan||'free',limit=activeInstaller?.projectQuota?.limit;return{plan,limit:Number.isFinite(limit)?limit:null,available:activeInstaller?.projectQuota?.available!==false,active:db.projects.filter(isActivePlanProject).length}}
 registerAppHandlerExtension('createProject',next=>function(...args){if(apiMode){const quota=currentProjectQuota();if(!quota.available){toast('Your account plan could not be verified. Contact support before creating another project.',true);return false}if(quota.limit!==null&&quota.active>=quota.limit){toast(`Your ${quota.plan} plan allows up to ${quota.limit} active projects. Complete or close a project before creating another.`,true);return false}}return next(...args)});
 registerAppHandlerExtension('newProjectModal',next=>function(...args){const result=next(...args);if(!apiMode)return result;const quota=currentProjectQuota(),form=document.getElementById('new-project-form'),button=document.querySelector('#modal-root button[form="new-project-form"]');if(!form)return result;const unavailable=!quota.available,atLimit=quota.limit!==null&&quota.active>=quota.limit,message=unavailable?'Your account plan could not be verified. Contact support before creating another project.':atLimit?`Your ${quota.plan} plan has reached its ${quota.limit}-project active limit. Complete or close a project to start another.`:quota.limit===null?`${quota.plan} plan · ${quota.active} active projects.`:`${quota.active} of ${quota.limit} active projects used on your ${quota.plan} plan.`;form.insertAdjacentHTML('afterbegin',`<p class="notice project-quota-notice" id="project-quota-notice">${esc(message)}</p>`);if(button){button.disabled=unavailable||atLimit;if(unavailable)button.title='The account plan must be verified before creating another project.';else if(atLimit)button.title='Complete or close an active project to create another.';if(button.disabled)button.setAttribute('aria-describedby','project-quota-notice')}return result});
+
+// Walk through available accessory families, leaving the saved quote untouched until review.
+function quoteAccessoryGroups(project) {
+  const used = new Set(project.items.map(line => line.catalogId || linkedCatalogItem(line)?.id));
+  const families = [
+    ['Mid clamps', /\bmid(?:dle)?[ -]*clamps?\b/i], ['MC4 connectors', /\bmc[ -]?4\b/i],
+    ['Screws', /\bscrews?\b/i], ['End clamps', /\bend[ -]*clamps?\b/i],
+    ['Rails', /\brails?\b/i], ['Earthing', /\b(?:earth(?:ing)?|grounding)\b/i],
+    ['Enclosures', /\b(?:enclosures?|protection box|distribution board)\b/i],
+    ['Trunking', /\btrunking\b/i], ['Cable lugs', /\blugs?\b/i],
+    ['Surge protectors', /\b(?:spd|surge protector)s?\b/i], ['Breakers', /\bbreakers?\b/i],
+    ['Cables', /\bcables?\b/i]
+  ];
+  const groups = new Map(families.map(([name]) => [name, []]));
+  for (const item of db.catalog) {
+    if (!item.id || used.has(item.id) || !['In stock','Low stock'].includes(item.stock)) continue;
+    const category = String(item.category || '').trim();
+    if (/^(?:inverter|(?:lithium |lead.acid )?battery|solar panel|solar light|solar pump|solar fan|controller|charge controller|battery charger|workmanship|logistics)$/i.test(category)) continue;
+    const family = families.find(([,pattern]) => pattern.test(item.name))?.[0]
+      || families.find(([,pattern]) => pattern.test(category))?.[0];
+    const key = family || (/^(?:accessories|accessory|other|mounting hardware|balance of systems.*)$/i.test(category) ? item.name : category);
+    if (!key) continue;
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(item);
+  }
+  return [...groups].filter(([,items]) => items.length);
+}
+
+function openQuoteAccessories(project, automatic = false) {
+  if (!project || portalMode || document.querySelector('#quote-accessories') || activeInvoices().some(i => i.projectId === project.id)) return;
+  const groups = quoteAccessoryGroups(project);
+  if (!groups.length) {
+    if (!automatic) toast('No more in-stock accessories to add. Change existing quantities in Edit quotation.');
+    return;
+  }
+  const revision = Number(project.quoteRevision) || 1;
+  const dialog = document.createElement('dialog');
+  dialog.id = 'quote-accessories';
+  dialog.setAttribute('aria-labelledby','accessory-heading');
+  document.body.append(dialog);
+  dialog.addEventListener('close', () => dialog.remove(), {once:true});
+  const picks = new Map();
+  let step = 0;
+  function review() {
+    dialog.close();
+    if (!picks.size) return;
+    const current = findProject(project.id);
+    if (!current || (Number(current.quoteRevision)||1) !== revision) return toast('The quote changed. Open Accessories again.', true);
+    editQuoteModal(project.id, [...current.items, ...picks.values()], revision);
+  }
+  function renderStep() {
+    const [name, variants] = groups[step];
+    const saved = picks.get(step);
+    const subtotal = [...picks].reduce((sum,[key,line]) => key === step ? sum : sum + line.price * line.qty, projectTotal(project));
+    dialog.innerHTML = `<form>
+      <header><strong>Accessories · ${step+1} of ${groups.length}</strong><button type="button" class="button-quiet" aria-label="Cancel accessory changes" data-cancel>×</button></header>
+      <progress max="${groups.length}" value="${step+1}"></progress>
+      <h2 id="accessory-heading">${esc(name)}</h2>
+      <details><summary>View current quote · ${money(projectTotal(project))}</summary>${project.items.map(line=>`<p>${esc(String(line.qty))} × ${esc(line.label)}</p>`).join('')}</details>
+      <label>Which size or type do you need?
+      <select required>${variants.map((item,i)=>`<option value="${i}" ${saved?.catalogId===item.id?'selected':''}>${esc([item.brand,item.name,item.dimension,item.spec,[item.capacity,item.unit].filter(Boolean).join(' ')].filter(Boolean).join(' · '))} — ${Number(item.price)>0?money(item.price):'Price needed'}</option>`).join('')}</select></label>
+      <small data-variant></small><label>Quantity in inventory units<input type="number" required min="1" step="1" value="${saved?.qty||1}"></label>
+      <output aria-live="polite"></output>
+      <footer><button type="button" class="button-quiet" data-back ${step?'':'disabled'}>Back</button><button type="button" class="button-secondary" data-skip>Skip</button><button class="button-primary" type="submit">${step===groups.length-1?'Add & review':'Add & next'}</button></footer>
+      <button type="button" data-finish class="button-quiet">${picks.size?'Review added items':'Finish without adding'}</button>
+    </form>`;
+    const form = dialog.querySelector('form'), select = form.querySelector('select'), qty = form.querySelector('input');
+    const line = () => {
+      const item = variants[select.selectedIndex];
+      const entry = quoteLineFromCatalog(item,qty.valueAsNumber);
+      entry.label = [entry.label,item.spec,[item.capacity,item.unit].filter(Boolean).join(' ')].filter(Boolean).join(' · ');
+      return entry;
+    };
+    form.oninput = () => {
+      const entry = line(), amount = entry.qty * entry.price;
+      form.querySelector('[data-variant]').textContent = select.selectedOptions[0].textContent;
+      form.querySelector('output').textContent = !qty.validity.valid ? 'Enter a whole number above zero.' :
+        entry.price > 0 ? `This item ${money(amount)} · Quote with this item ${money(subtotal+amount)}` : 'Enter a selling price during review. This item currently adds ₦0.';
+    };
+    form.oninput();
+    const advance = () => ++step === groups.length ? review() : renderStep();
+    form.onsubmit = event => { event.preventDefault(); picks.set(step,line()); advance(); };
+    form.querySelector('[data-skip]').onclick = () => { picks.delete(step); advance(); };
+    form.querySelector('[data-back]').onclick = () => { step--; renderStep(); };
+    form.querySelector('[data-cancel]').onclick = () => dialog.close();
+    form.querySelector('[data-finish]').onclick = review;
+    if (dialog.open) select.focus();
+  }
+  renderStep();
+  dialog.showModal();
+}
+
+registerAppHandlerExtension('createProject', next => function(form) {
+  const ids = new Set(db.projects.map(p=>p.id));
+  const result = next(form);
+  const created = db.projects.find(p=>!ids.has(p.id));
+  if (created) queueMicrotask(()=>openQuoteAccessories(created,true));
+  return result;
+});
+registerAppHandlerExtension('renderProjectModal', next => function(project) {
+  const result = next(project);
+  const edit = document.querySelector('#modal-root [data-action="edit-quote"]');
+  if (edit && !portalMode && !activeInvoices().some(i=>i.projectId===project.id) && !edit.parentElement.querySelector('[data-accessories]')) {
+    const button = document.createElement('button');
+    button.type='button';
+    button.className='button-secondary';
+    button.dataset.accessories=project.id;
+    button.textContent='＋ Accessories';
+    edit.before(button);
+  }
+  return result;
+});
+document.addEventListener('click', event => {
+  const button = event.target.closest('[data-accessories]');
+  if (button) openQuoteAccessories(findProject(button.dataset.accessories));
+});

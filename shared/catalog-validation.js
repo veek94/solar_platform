@@ -25,7 +25,8 @@
     const supplied = { ...(item.technicalSpecs || {}) };
     if (category === 'Solar panel' && supplied.wp == null && Number(item.capacity) > 0) supplied.wp = item.capacity;
     const result = catalogSpecs.normalize(category, supplied);
-    return { ...result, category, valid: result.ready };
+    const validPartialCable = category === 'Cable' && Number(result.specs.csa) > 0 && result.invalid.length === 0;
+    return { ...result, category, valid: result.ready || validPartialCable };
   }
 
   return { sizingCategory, validateCatalogItem };
