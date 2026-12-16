@@ -1,6 +1,8 @@
 (() => {
   'use strict';
   let whatsappInboxCount = 0;
+  let whatsappInboxMessageOrder = [];
+  const selectedWhatsAppMessageIds = new Set();
   const dateLabel = value => {
     const date = new Date(`${value}T00:00:00.000Z`);
     return Number.isFinite(date.getTime()) ? new Intl.DateTimeFormat('en-NG', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'Africa/Lagos' }).format(date) : value;
@@ -41,22 +43,28 @@
       return;
     }
     const consent = !!data.aiConsentAccepted;
-    const consentMarkup = `<section class="today-wa-ai-consent" aria-label="WhatsApp AI survey consent"><div><strong>AI survey drafts</strong><p>Optional. When you ask Sunwise to prepare a draft, the WhatsApp message—including any customer or site details in it—is sent to the configured AI provider. The draft is only a starting point: Sunwise will not create a project, quote, or invoice until you review and submit it. You can revoke consent here; revoking also removes saved AI drafts.</p>${data.aiConfigured ? '' : '<small>AI survey drafts are unavailable until an AI provider key is configured.</small>'}</div><button type="button" class="${consent ? 'button-quiet' : 'button-secondary'}" data-action="${consent ? 'revoke-whatsapp-ai' : 'enable-whatsapp-ai'}" ${!data.aiConfigured && !consent ? 'disabled title="Configure the AI provider first."' : ''}>${consent ? 'Revoke AI consent' : 'Enable AI survey drafts'}</button></section>`;
+    const consentMarkup = `<section class="today-wa-ai-consent" aria-label="WhatsApp AI survey consent"><div><strong>AI survey drafts</strong><p>Optional. When you ask Sunwise to prepare a draft, the WhatsApp message or messages you select—including any customer or site details—are sent to the configured AI provider. The draft is only a starting point: Sunwise will not create a project, quote, or invoice until you review and submit it. You can revoke consent here; revoking also removes saved AI drafts.</p>${data.aiConfigured ? '' : '<small>AI survey drafts are unavailable until an AI provider key is configured.</small>'}</div><button type="button" class="${consent ? 'button-quiet' : 'button-secondary'}" data-action="${consent ? 'revoke-whatsapp-ai' : 'enable-whatsapp-ai'}" ${!data.aiConfigured && !consent ? 'disabled title="Configure the AI provider first."' : ''}>${consent ? 'Revoke AI consent' : 'Enable AI survey drafts'}</button></section>`;
     const messages = Array.isArray(data.messages) ? data.messages : [];
+    whatsappInboxMessageOrder = messages.map(item => item.id);
+    const availableIds = new Set(whatsappInboxMessageOrder);
+    for (const id of selectedWhatsAppMessageIds) if (!availableIds.has(id)) selectedWhatsAppMessageIds.delete(id);
     window.__sunwiseWhatsAppSurveyDrafts = Object.fromEntries(messages.filter(item => item.surveyDraft?.draft).map(item => [item.id, item.surveyDraft.draft]));
     whatsappInboxCount = messages.filter(item => item.status !== 'reviewed').length;
     if (!messages.length) {
       slot.innerHTML = `${consentMarkup}<div class="empty-state">No WhatsApp messages yet.${data.replyConfigured ? '' : ' Message replies also need the Cloud API access token configured.'}</div>`;
       return;
     }
-    slot.innerHTML = `${consentMarkup}${messages.map(item => {
+    const selectedCount = selectedWhatsAppMessageIds.size;
+    const batchToolbar = consent ? `<div class="today-wa-batch-toolbar"><div><strong>Build a survey from several messages</strong><small data-wa-selected-count>${selectedCount} selected · choose related messages from one survey</small></div><button type="button" class="button-secondary" data-action="prepare-whatsapp-batch" ${selectedCount ? '' : 'disabled'}>Prepare selected messages as one survey</button></div>` : '';
+    slot.innerHTML = `${consentMarkup}${batchToolbar}${messages.map(item => {
       const stamp = Date.parse(item.receivedAt || '');
       const when = Number.isFinite(stamp) ? new Date(stamp).toLocaleString('en-NG', { dateStyle: 'medium', timeStyle: 'short', timeZone: 'Africa/Lagos' }) : 'Received';
       const survey = item.surveyDraft?.draft;
-      const surveyMarkup = survey ? `<div class="today-wa-survey-draft"><strong>AI survey draft · review required</strong><p>${esc(survey.customerName || 'Customer name not stated')}${survey.city || survey.state ? ` · ${esc([survey.city, survey.state].filter(Boolean).join(', '))}` : ''}</p>${survey.appliances?.length ? `<ul>${survey.appliances.map(appliance => `<li>${appliance.qty == null ? 'Quantity not stated' : `× ${esc(appliance.qty)}`} ${esc(appliance.name)} · ${appliance.watts == null ? 'Wattage unknown' : `${esc(appliance.watts)} W`} · ${appliance.hoursPerDay == null ? 'Daily hours unknown' : `${esc(appliance.hoursPerDay)} h/day`} · ${appliance.backupHours == null ? 'Backup hours unknown' : `${esc(appliance.backupHours)} h backup`}</li>`).join('')}</ul>` : '<p>No appliance quantities were confidently identified. Add the survey details manually.</p>'}${item.surveyDraft.missing?.length ? `<small>Still needed: ${esc(item.surveyDraft.missing.join(', '))}.</small>` : '<small>Confirm every detail before creating a project.</small>'}<div class="today-wa-draft-actions"><button type="button" class="button-secondary" data-action="use-whatsapp-survey-draft" data-id="${esc(item.id)}">Review in new survey</button></div></div>` : '';
+      const surveyMarkup = survey ? `<div class="today-wa-survey-draft"><strong>AI survey draft · review required</strong><p>${esc(survey.customerName || 'Customer name not stated')}${survey.city || survey.state ? ` · ${esc([survey.city, survey.state].filter(Boolean).join(', '))}` : ''}</p>${survey.appliances?.length ? `<ul>${survey.appliances.map(appliance => `<li>${appliance.qty == null ? 'Quantity not stated' : `× ${esc(appliance.qty)}`} ${esc(appliance.name)} · ${appliance.watts == null ? 'Wattage unknown' : `${esc(appliance.watts)} W`} · ${appliance.hoursPerDay == null ? 'Daily hours unknown' : `${esc(appliance.hoursPerDay)} h/day`} · ${appliance.backupHours == null ? 'Backup hours unknown' : `${esc(appliance.backupHours)} h backup`}</li>`).join('')}</ul>` : '<p>No appliance quantities were confidently identified. Add the survey details manually.</p>'}${item.surveyDraft.missing?.length ? `<small>Still needed: ${esc(item.surveyDraft.missing.join(', '))}.</small>` : '<small>Confirm every detail before creating a project.</small>'}<small>Prepared from ${Number(item.surveyDraft.sourceMessageCount) || 1} selected message${(Number(item.surveyDraft.sourceMessageCount) || 1) === 1 ? '' : 's'}.</small><div class="today-wa-draft-actions"><button type="button" class="button-secondary" data-action="use-whatsapp-survey-draft" data-id="${esc(item.id)}">Review in new survey</button></div></div>` : '';
+      const selectMarkup = consent ? `<label class="today-wa-select"><input type="checkbox" data-wa-select-id="${esc(item.id)}" ${selectedWhatsAppMessageIds.has(item.id) ? 'checked' : ''}><span>Include in survey draft</span></label>` : '';
       const prepare = consent && !survey ? `<button type="button" class="button-secondary" data-action="prepare-whatsapp-survey" data-id="${esc(item.id)}">Prepare survey draft with AI</button>` : '';
       const markReviewed = item.status === 'reviewed' ? '' : `<button type="button" class="button-quiet" data-action="review-whatsapp-message" data-id="${esc(item.id)}">Mark reviewed</button>`;
-      return `<article class="today-whatsapp-message"><div class="today-whatsapp-message-head"><strong>${item.status === 'reviewed' ? 'Reviewed' : 'Needs review'}</strong><small>${esc(when)}</small></div><p>${esc(item.message)}</p><div class="today-wa-message-actions">${prepare}${markReviewed}</div>${surveyMarkup}</article>`;
+      return `<article class="today-whatsapp-message"><div class="today-whatsapp-message-head"><strong>${item.status === 'reviewed' ? 'Reviewed' : 'Needs review'}</strong><small>${esc(when)}</small></div><p>${esc(item.message)}</p>${selectMarkup}<div class="today-wa-message-actions">${prepare}${markReviewed}</div>${surveyMarkup}</article>`;
     }).join('')}`;
   }
 
@@ -95,6 +103,7 @@
     const enable = event.target.closest('[data-action="enable-whatsapp-ai"]');
     const revoke = event.target.closest('[data-action="revoke-whatsapp-ai"]');
     const prepare = event.target.closest('[data-action="prepare-whatsapp-survey"]');
+    const prepareBatch = event.target.closest('[data-action="prepare-whatsapp-batch"]');
     const useDraft = event.target.closest('[data-action="use-whatsapp-survey-draft"]');
     if (enable || revoke) {
       const button = enable || revoke;
@@ -114,20 +123,24 @@
       }
       return;
     }
-    if (prepare) {
-      prepare.disabled = true;
-      prepare.textContent = 'Preparing draft…';
+    if (prepare || prepareBatch) {
+      const button = prepare || prepareBatch;
+      const messageIds = prepareBatch ? whatsappInboxMessageOrder.filter(id => selectedWhatsAppMessageIds.has(id)) : [prepare.dataset.id];
+      if (!messageIds.length) return toast('Select at least one WhatsApp message first.', true);
+      button.disabled = true;
+      button.textContent = 'Preparing draft…';
       try {
-        const response = await fetch(`/api/whatsapp/inbox/${encodeURIComponent(prepare.dataset.id)}/prepare-survey`, {
-          method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: '{}'
+        const response = await fetch(`/api/whatsapp/inbox/${encodeURIComponent(messageIds[0])}/prepare-survey`, {
+          method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(prepareBatch ? { messageIds } : {})
         });
         const result = await response.json().catch(() => ({}));
         if (!response.ok) throw new Error(result.error || 'Could not prepare a survey draft.');
+        if (prepareBatch) selectedWhatsAppMessageIds.clear();
         toast('AI survey draft is ready for review.');
         await refreshWhatsAppInbox();
       } catch (error) {
-        prepare.disabled = false;
-        prepare.textContent = 'Prepare survey draft with AI';
+        button.disabled = false;
+        button.textContent = prepareBatch ? 'Prepare selected messages as one survey' : 'Prepare survey draft with AI';
         toast(error.message || 'Could not prepare a survey draft.', true);
       }
       return;
@@ -185,6 +198,19 @@
       button.disabled = false;
       toast(error.message || 'Could not update message status.', true);
     }
+  });
+
+  document.addEventListener('change', event => {
+    const checkbox = event.target.closest('[data-wa-select-id]');
+    if (!checkbox) return;
+    const id = checkbox.dataset.waSelectId;
+    if (checkbox.checked) selectedWhatsAppMessageIds.add(id);
+    else selectedWhatsAppMessageIds.delete(id);
+    const count = selectedWhatsAppMessageIds.size;
+    const button = document.querySelector('[data-action="prepare-whatsapp-batch"]');
+    const label = document.querySelector('[data-wa-selected-count]');
+    if (button) button.disabled = count === 0;
+    if (label) label.textContent = `${count} selected · choose related messages from one survey`;
   });
 
   window.SunwiseAppHandlers.extend('createProject', next => function (form, ...args) {

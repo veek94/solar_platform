@@ -148,18 +148,33 @@ test('WhatsApp webhook verifies Meta callbacks, saves only verified senders once
     assert.equal(providerRequest.headers.authorization, 'Bearer test-openai-key');
     assert.equal(providerRequest.body.store, false);
     assert.match(JSON.stringify(providerRequest.body.input), /Two freezers, one TV and three lamps/);
+    const secondMessage = await postWebhook(makePayload('wamid.second-message-002', verifiedPhone.slice(1), '1234567890', 'The freezer is 300 watts, used 8 hours daily and 4 hours on backup.'));
+    assert.equal(secondMessage.status, 200);
+    const invalidBatch = await fetch(preparePath, { method: 'POST', headers: requestHeaders, body: JSON.stringify({ messageIds: ['wamid.first-message-001', 'wamid.missing-message'] }) });
+    assert.equal(invalidBatch.status, 404, 'messages outside this installer inbox cannot be included');
+    const batchResponse = await fetch(preparePath, {
+      method: 'POST', headers: requestHeaders,
+      body: JSON.stringify({ messageIds: ['wamid.first-message-001', 'wamid.second-message-002'] })
+    });
+    assert.equal(batchResponse.status, 200);
+    const batch = await batchResponse.json();
+    assert.equal(batch.surveyDraft.sourceMessageCount, 2);
+    assert.match(JSON.stringify(providerRequest.body.input), /The freezer is 300 watts, used 8 hours daily and 4 hours on backup/);
+    assert.match(JSON.stringify(providerRequest.body.input), /Two freezers, one TV and three lamps/);
     inboxResponse = await fetch(`${url}/api/whatsapp/inbox`, { headers: cookie });
     inbox = await inboxResponse.json();
     assert.equal(inbox.aiConsentAccepted, true);
-    assert.equal(inbox.messages[0].surveyDraft.draft.customerName, 'Amina Yusuf');
+    const firstMessage = inbox.messages.find(item => item.id === 'wamid.first-message-001');
+    assert.equal(firstMessage.surveyDraft.draft.customerName, 'Amina Yusuf');
+    assert.equal(firstMessage.surveyDraft.sourceMessageCount, 2);
 
     const stopMessage = await postWebhook(makePayload('wamid.optout-stop-001', verifiedPhone.slice(1), '1234567890', 'STOP'));
     assert.equal(stopMessage.status, 200);
     inboxResponse = await fetch(`${url}/api/whatsapp/inbox`, { headers: cookie });
     inbox = await inboxResponse.json();
     assert.equal(inbox.aiConsentAccepted, false, 'STOP revokes WhatsApp AI processing consent');
-    assert.equal(inbox.messages.length, 1, 'the opt-out command is not kept as a survey message');
-    assert.equal(inbox.messages[0].surveyDraft, null, 'STOP removes any previously saved AI draft');
+    assert.equal(inbox.messages.length, 2, 'the opt-out command is not kept as a survey message');
+    assert.equal(inbox.messages.find(item => item.id === 'wamid.first-message-001').surveyDraft, null, 'STOP removes any previously saved AI draft');
 
     const renewConsentResponse = await fetch(`${url}/api/whatsapp/ai-consent`, {
       method: 'POST', headers: requestHeaders, body: JSON.stringify({ accepted: true })
@@ -174,7 +189,7 @@ test('WhatsApp webhook verifies Meta callbacks, saves only verified senders once
     inboxResponse = await fetch(`${url}/api/whatsapp/inbox`, { headers: cookie });
     inbox = await inboxResponse.json();
     assert.equal(inbox.aiConsentAccepted, false);
-    assert.equal(inbox.messages[0].surveyDraft, null);
+    assert.equal(inbox.messages.find(item => item.id === 'wamid.first-message-001').surveyDraft, null);
 
     const unverified = await postWebhook(makePayload('wamid.unverified-001', '2348010000000'));
     assert.equal(unverified.status, 200);
@@ -182,7 +197,7 @@ test('WhatsApp webhook verifies Meta callbacks, saves only verified senders once
     assert.equal(wrongPhoneId.status, 200);
     inboxResponse = await fetch(`${url}/api/whatsapp/inbox`, { headers: cookie });
     inbox = await inboxResponse.json();
-    assert.equal(inbox.messages.length, 1);
+    assert.equal(inbox.messages.length, 2);
 
     const reviewResponse = await fetch(`${url}/api/whatsapp/inbox/wamid.first-message-001/review`, {
       method: 'POST', headers: { ...cookie, Origin: url, 'Content-Type': 'application/json' }, body: '{}'
@@ -190,7 +205,7 @@ test('WhatsApp webhook verifies Meta callbacks, saves only verified senders once
     assert.equal(reviewResponse.status, 200);
     inboxResponse = await fetch(`${url}/api/whatsapp/inbox`, { headers: cookie });
     inbox = await inboxResponse.json();
-    assert.equal(inbox.messages[0].status, 'reviewed');
+    assert.equal(inbox.messages.find(item => item.id === 'wamid.first-message-001').status, 'reviewed');
     assert.equal((await fetch(`${url}/api/whatsapp/inbox`, { headers: { Cookie: 'sunwise_session=wrong' } })).status, 401);
   } finally {
     child.kill();
