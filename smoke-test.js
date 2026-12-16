@@ -58,6 +58,8 @@ test('Today dashboard modules are shipped, publicly served, and ordered after pr
   assert.match(serviceWorker, /account-settings\.js\?v=13/);
   assert.match(html, /account-settings\.js\?v=13/);
   assert.match(serviceWorker, /workspace-today\.js\?v=4/);
+  assert.match(serviceWorker, /workspace-features\.js\?v=11/);
+  assert.match(html, /workspace-features\.js\?v=11/);
 });
 
 test('nested dialogs expose a back action that restores the prior dialog', () => {
@@ -623,6 +625,14 @@ test('inventory imports and Sunwise help stay reachable from pages and dialogs',
   assert.match(features, /data-action="revoke-copilot-consent"/);
   assert.match(features, /account_settings/);
   assert.match(features, /edit_quote/);
+  assert.match(features, /prepare_profile_change/);
+  assert.match(features, /data-action="use-copilot-profile-proposal"/);
+  assert.match(features, /Nothing is changed until you choose Apply suggested change/);
+  const accountSettings = fs.readFileSync(path.join(root, 'account-settings.js'), 'utf8');
+  assert.match(accountSettings, /openAccountSettings\(profileDraft = null\)/);
+  assert.match(accountSettings, /data-action="edit-verified-contact"/);
+  assert.match(accountSettings, /Confirm email/);
+  assert.match(accountSettings, /Confirm phone/);
 });
 
 test('invoice revision delete controls stay at the leading edge of scrollable rows', () => {

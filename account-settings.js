@@ -1,5 +1,5 @@
 /* Account settings form with separate, responsive fields and clear verification states. */
-window.openAccountSettings = async function openAccountSettings() {
+window.openAccountSettings = async function openAccountSettings(profileDraft = null) {
   if (!apiMode || !activeInstaller) return;
   try {
     const response = await fetch('/api/me', { credentials: 'same-origin', cache: 'no-store' });
@@ -115,6 +115,27 @@ window.openAccountSettings = async function openAccountSettings() {
       ${inPerson || intakePaused || kycLoadFailed ? '' : `<details class="kyc-privacy-details"><summary>How we protect your documents</summary><p>Files are encrypted before storage, are not exposed in customer links, and are reviewed manually. Active copies are removed after the configured retention period; encrypted backups may retain copies until their own expiry.</p></details>`}
     </section>`;
   showModal('Account settings', 'Manage your personal and business details, then review verification status.', body, '<span class="modal-save-hint" role="status">Profile details save automatically.</span><button class="button-primary" data-action="close-modal">Done</button>', true);
+  const allowedDraftFields = ['email', 'phone', 'name', 'businessName', 'serviceArea', 'address'];
+  if (profileDraft && allowedDraftFields.includes(profileDraft.field) && typeof profileDraft.value === 'string') {
+    const form = document.getElementById('installer-profile-form');
+    const field = form?.elements.namedItem(profileDraft.field);
+    if (field) {
+      if (['email', 'phone'].includes(profileDraft.field) && contacts[`${profileDraft.field}Verified`]) {
+        document.querySelector(`[data-action="edit-verified-contact"][data-kind="${profileDraft.field}"]`)?.click();
+      } else if (businessDetailFieldNames.includes(profileDraft.field) && businessDetailsLocked) {
+        document.querySelector('[data-action="edit-business-profile"]')?.click();
+      }
+      if (!field.disabled) {
+        field.value = profileDraft.value;
+        field.dispatchEvent(new Event('input', { bubbles: true }));
+        field.focus();
+        field.scrollIntoView({ block: 'center', behavior: 'smooth' });
+        if (['email', 'phone'].includes(profileDraft.field)) {
+          field.closest('.contact-field')?.scrollIntoView({ block: 'center', behavior: 'smooth' });
+        }
+      } else toast('This verified field is locked. Use its Change control in account settings first.', true);
+    }
+  }
 };
 
 let profileAutosaveTimer = null;

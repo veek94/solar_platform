@@ -16,6 +16,7 @@
   let copilotActions = [];
   let copilotProjectId = '';
   let pendingCopilotQuoteProposal = null;
+  let pendingCopilotProfileProposal = null;
   let copilotConfigured = false;
   let copilotConsentAccepted = false;
   const el = (selector, root = document) => root.querySelector(selector);
@@ -327,6 +328,15 @@
     const rows = proposal.items.map(item => `<li><span>${esc(item.label)} × ${Number(item.qty)}</span><strong>${money((Number(item.qty) || 0) * (Number(item.price) || 0))}</strong></li>`).join('');
     showModal('Review prepared quote', `Draft proposal for ${proposal.projectName}. No changes are saved yet.`, `<div class="copilot-quote-proposal"><ul>${rows}</ul><p class="copilot-proposal-total"><span>Proposed total</span><strong>${money(proposal.total)}</strong></p><div class="notice">Sunwise prepared this from your inventory selling prices. Review every line in the quotation editor. Saving there updates the quote; opening the editor alone does not.</div></div>`, `<button class="button-quiet" data-action="close-modal">Cancel</button><button class="button-primary" data-action="use-copilot-quote-proposal">Review in quote editor</button>`, true);
   }
+  function reviewCopilotProfileProposal(proposal) {
+    const labels = { email: 'Account email', phone: 'Business phone', name: 'Installer name', businessName: 'Business name', serviceArea: 'Service area', address: 'Business address' };
+    if (!proposal || proposal.kind !== 'profile_change' || !labels[proposal.field] || typeof proposal.value !== 'string') { toast('This profile suggestion is incomplete. Ask Sunwise to prepare it again.', true); return; }
+    pendingCopilotProfileProposal = proposal;
+    const verificationNote = ['email', 'phone'].includes(proposal.field)
+      ? 'The new contact remains unverified and will not become active until you enter the one-time code sent to it.'
+      : 'This suggestion will be applied through your account settings. Business details locked by verification still require the settings Save button.';
+    showModal('Review profile change', `Sunwise suggests changing ${labels[proposal.field]} to this value.`, `<div class="notice"><strong>${esc(labels[proposal.field])}</strong><p><code>${esc(proposal.value)}</code></p><p>${esc(verificationNote)}</p><p>Nothing is changed until you choose Apply suggested change.</p></div>`, '<button class="button-quiet" data-action="close-modal">Cancel</button><button class="button-primary" data-action="use-copilot-profile-proposal">Apply suggested change</button>', true);
+  }
   document.addEventListener('click', event => {
     if (event.target.closest('[data-action="open-sunwise-copilot"]')) { openCopilot(); return; }
     if (event.target.id === 'sunwise-copilot-overlay') { closeCopilotPanel(); return; }
@@ -352,6 +362,13 @@
         .catch(error => toast(error.message, true));
       return;
     }
+    if (action.type === 'prepare_profile_change') {
+      closeCopilotPanel(); closeModal();
+      fetch('/api/copilot/proposals/redeem', { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ proposalId: action.proposalId }) })
+        .then(async response => { const result = await response.json(); if (!response.ok) throw new Error(result.error || 'This profile suggestion is unavailable.'); reviewCopilotProfileProposal(result); })
+        .catch(error => toast(error.message, true));
+      return;
+    }
     closeCopilotPanel(); closeModal();
     if (action.type === 'navigate') setView(action.view);
     else if (action.type === 'new_project') newProjectModal();
@@ -370,6 +387,15 @@
     const proposal = pendingCopilotQuoteProposal;
     if (!proposal) { toast('This proposal is no longer available. Ask Sunwise to prepare it again.', true); return; }
     editQuoteModal(proposal.projectId, proposal.items, proposal.baseRevision);
+  });
+  document.addEventListener('click', async event => {
+    if (!event.target.closest('[data-action="use-copilot-profile-proposal"]')) return;
+    const proposal = pendingCopilotProfileProposal;
+    pendingCopilotProfileProposal = null;
+    if (!proposal) { toast('This profile suggestion is no longer available. Ask Sunwise to prepare it again.', true); return; }
+    closeModal();
+    try { await window.openAccountSettings({ field: proposal.field, value: proposal.value }); }
+    catch (error) { toast(error.message || 'Could not open account settings.', true); }
   });
   document.addEventListener('keydown', event => {
     if (event.key === 'Escape' && el('#sunwise-copilot-overlay')) { event.preventDefault(); closeCopilotPanel(); }
