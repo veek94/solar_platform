@@ -256,7 +256,7 @@
       event.preventDefault();
       event.stopImmediatePropagation();
       const button = document.querySelector('#modal-root button[form="new-project-form"]');
-      if (button) void submitSurvey(button);
+      if (button && !button.disabled) prepareSurveyQuote(form,()=>void submitSurvey(button));
     };
     document.addEventListener('submit', intercept, true);
     document.addEventListener('click', event => {

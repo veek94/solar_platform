@@ -59,7 +59,11 @@ function catalogView(...args) { return invokeAppHandler("catalogView", args); }
 function closeModal(...args) { return invokeAppHandler('closeModal', args); }
 function commitInvoiceRevision(...args) { return invokeAppHandler("commitInvoiceRevision", args); }
 function computeBudgetOptions(...args) { return invokeAppHandler("computeBudgetOptions", args); }
-function createProject(...args) { return invokeAppHandler("createProject", args); }
+function createProject(...args) {
+  const form=args[0];
+  if(!form._reviewedQuote)return prepareSurveyQuote(form,()=>createProject(...args));
+  try{return invokeAppHandler("createProject",args)}finally{delete form._reviewedQuote}
+}
 function customerPreview(...args) { return invokeAppHandler("customerPreview", args); }
 function editProjectSurveyModal(...args) { return invokeAppHandler("editProjectSurveyModal", args); }
 function equipmentCard(...args) { return invokeAppHandler("equipmentCard", args); }
@@ -95,11 +99,11 @@ function equipmentTechnicalSpecsMarkup(category,specs={}){const canonical=equipm
 function renderEquipmentTechnicalSpecs(form,category){const host=form?.querySelector('[data-technical-specs]');if(!host)return;const previous=form.dataset.technicalSpecCategory;if(previous)form._technicalSpecDraft[previous]=readEquipmentTechnicalSpecs(form,previous);form.dataset.technicalSpecCategory=category;const specs={...(form._technicalSpecDraft[category]||{})};if(category==='Solar panel'&&specs.wp==null&&Number(form.elements.capacity?.value)>0)specs.wp=String(form.elements.capacity.value);host.innerHTML=equipmentTechnicalSpecsMarkup(category,specs);installDatasheetLookupControls(host,category)}
 function installDatasheetLookupControls(host,category){if(!equipmentTechnicalFields(category).length||equipmentTechnicalCategory(category)==='Controller')return;host.insertAdjacentHTML('beforeend','<section class="datasheet-lookup"><label class="datasheet-consent"><input type="checkbox" data-datasheet-consent><span>Allow Sunwise to send this item’s category, brand, model, capacity and unit to its AI provider for an online datasheet search. Price, cost, customer data and existing technical values are not sent.</span></label><button class="button-secondary" type="button" data-action="lookup-datasheet" disabled>Find manufacturer datasheet</button><div data-datasheet-results aria-live="polite"></div></section>');const consent=host.querySelector('[data-datasheet-consent]'),button=host.querySelector('[data-action="lookup-datasheet"]');consent?.addEventListener('change',()=>{if(button)button.disabled=!consent.checked})}
 function renderDatasheetLookupResult(host,form,category,proposal){const result=host.querySelector('[data-datasheet-results]');if(!result)return;result.replaceChildren();const card=document.createElement('div');card.className='datasheet-result';const title=document.createElement('strong');title.textContent=proposal.modelMatch?'Possible exact-model datasheet match':'No exact-model datasheet match verified';card.append(title);const evidence=document.createElement('p');evidence.textContent=proposal.evidence||'Review each source and confirm the model before using any values.';card.append(evidence);if(proposal.modelMatch) {const confidence=document.createElement('p');confidence.className='auth-hint';confidence.textContent='AI-reported match confidence: '+Math.round(proposal.confidence*100)+'%. This is an estimate, not independent verification.';card.append(confidence)}const fields=equipmentTechnicalFields(category).filter(field=>proposal.modelMatch&&proposal.specs&&proposal.specs[field.key]!=null);if(fields.length){const list=document.createElement('div');list.className='datasheet-proposal-fields';for(const field of fields){const label=document.createElement('label');label.className='datasheet-proposal-field';const checkbox=document.createElement('input');checkbox.type='checkbox';checkbox.dataset.datasheetField=field.key;const existing=form.querySelector('[data-technical-spec-field="'+field.key+'"]')?.value||'';checkbox.checked=!existing;const copy=document.createElement('span');copy.textContent=field.label+': '+proposal.specs[field.key]+(field.unit?' '+field.unit:'')+(existing?' · existing value: '+existing:'');label.append(checkbox,copy);list.append(label)}card.append(list);const apply=document.createElement('button');apply.type='button';apply.className='button-secondary';apply.dataset.action='apply-datasheet-values';apply.textContent='Apply selected values to this form';apply.addEventListener('click',()=>{let applied=0;for(const checkbox of list.querySelectorAll('[data-datasheet-field]:checked')){const key=checkbox.dataset.datasheetField,input=form.querySelector('[data-technical-spec-field="'+key+'"]'),value=proposal.specs[key];if(input&&value!=null){input.value=String(value);applied++;if(category==='Solar panel'&&key==='wp'&&form.elements.capacity&&!form.elements.capacity.value)form.elements.capacity.value=String(value)}}updateEquipmentTechnicalSpecsStatus(form);if(applied)toast(applied+' datasheet value'+(applied===1?'':'s')+' copied into the form. Review them and save the inventory item when ready.');else toast('Select one or more proposed values first.',true)});card.append(apply)}else if(proposal.modelMatch){const noFields=document.createElement('p');noFields.textContent='The cited result did not provide any valid supported sizing fields. Enter them from the source manually.';card.append(noFields)}const citations=Array.isArray(proposal.citations)?proposal.citations:[];if(citations.length){const sourceTitle=document.createElement('p');sourceTitle.textContent='Web sources — open and verify the exact model:';card.append(sourceTitle);const list=document.createElement('ul');list.className='datasheet-source-list';for(const source of citations){try{const url=new URL(source.url);if(url.protocol!=='https:')continue;const li=document.createElement('li'),link=document.createElement('a');link.href=url.href;link.target='_blank';link.rel='noopener noreferrer';link.textContent=source.title||url.hostname;li.append(link);list.append(li)}catch{}}card.append(list)}const note=document.createElement('p');note.className='auth-hint';note.textContent='These are unverified AI suggestions. Check the linked manufacturer document and equipment compatibility. Applying copies values into this form only; it does not save them or certify a design.';card.append(note);result.append(card)}
-function updateEquipmentTechnicalSpecsStatus(form){const category=form?.elements.category.value,host=form?.querySelector('[data-technical-specs]');if(!host||!equipmentTechnicalFields(category).length)return;const status=equipmentTechnicalStatusMarkup(category,readEquipmentTechnicalSpecs(form,category));const summary=host.querySelector('summary small'),detail=host.querySelector('.equipment-technical-status');if(summary)summary.textContent=status;if(detail)detail.textContent=status}
+function updateEquipmentTechnicalSpecsStatus(form){const category=technicalItemCategory(form),host=form?.querySelector('[data-technical-specs]');if(!host||!equipmentTechnicalFields(category).length)return;const status=equipmentTechnicalStatusMarkup(category,readEquipmentTechnicalSpecs(form,category));const summary=host.querySelector('summary small'),detail=host.querySelector('.equipment-technical-status');if(summary)summary.textContent=status;if(detail)detail.textContent=status}
 
 registerAppHandlerExtension("addEquipmentModal", next => function(id='',presetCategory=''){const item=db.catalog.find(entry=>entry.id===id)||null;next(id,presetCategory);const form=document.getElementById('equipment-form');if(!form)return;form._technicalSpecDraft={...(item?.technicalSpecs?{[item.category]:{...item.technicalSpecs}}:{})};form.querySelector('.notice')?.insertAdjacentHTML('beforebegin','<div data-technical-specs></div>');renderEquipmentTechnicalSpecs(form,form.elements.category.value)});
 
-registerAppHandlerExtension("saveEquipment", next => function(form){const category=form.elements.category.value,specs=readEquipmentTechnicalSpecs(form,category),canonical=equipmentTechnicalCategory(category),normalized=window.SunwiseCatalogSpecs.normalize(canonical,specs),partialCable=canonical==='Cable'&&Number(normalized.specs.csa)>0&&!normalized.invalid.length;if(normalized.invalid.length){toast('One or more technical values are invalid. Check the manufacturer datasheet and category requirements.',true);return}if(normalized.missing.length&&!partialCable){const disclosure=form.querySelector('.equipment-technical-specs');if(disclosure)disclosure.open=true;const first=normalized.missing[0],field=form.querySelector(`[data-technical-spec-field="${CSS.escape(first)}"]`);field?.focus();const label=equipmentTechnicalFields(category).find(item=>item.key===first)?.label||first;toast(`Complete the required ${category} datasheet fields before saving. ${label} is missing.`,true);return}const id=form.elements.equipmentId?.value;next(form);if(document.getElementById('equipment-form'))return;const saved=id?db.catalog.find(item=>item.id===id):db.catalog.at(-1);if(!saved)return;saved.technicalSpecs=normalized.specs;saveState();render()});
+registerAppHandlerExtension("saveEquipment", next => function(form){const category=technicalItemCategory(form),specs=readEquipmentTechnicalSpecs(form,category),canonical=equipmentTechnicalCategory(category),normalized=window.SunwiseCatalogSpecs.normalize(canonical,specs),partialCable=canonical==='Cable'&&Number(normalized.specs.csa)>0&&!normalized.invalid.length;if(normalized.invalid.length){toast('One or more technical values are invalid. Check the manufacturer datasheet and category requirements.',true);return}if(normalized.missing.length&&!partialCable){const disclosure=form.querySelector('.equipment-technical-specs');if(disclosure)disclosure.open=true;const first=normalized.missing[0],field=form.querySelector(`[data-technical-spec-field="${CSS.escape(first)}"]`);field?.focus();const label=equipmentTechnicalFields(category).find(item=>item.key===first)?.label||first;toast(`Complete the required ${category} datasheet fields before saving. ${label} is missing.`,true);return}const id=form.elements.equipmentId?.value;next(form);if(document.getElementById('equipment-form'))return;const saved=id?db.catalog.find(item=>item.id===id):db.catalog.at(-1);if(!saved)return;saved.technicalSpecs=normalized.specs;saveState();render()});
 
 registerAppHandlerExtension("equipmentCard", next => function(item){const html=next(item),category=legacyEquipmentCategoryMap[item.category]||item.category,canonical=equipmentTechnicalCategory(category);if(!equipmentTechnicalFields(canonical).length)return html;const result=window.SunwiseCatalogSpecs.normalize(canonical,item.technicalSpecs||{}),status=result.ready?'Specs complete · review before use':'Sizing data incomplete',lookup=!result.ready&&canonical!=='Controller'?'<div class="equipment-datasheet-action"><button class="small-action" type="button" data-action="open-datasheet-lookup" data-id="'+esc(item.id)+'">Find datasheet</button></div>':'';return html.replace('<div class="equipment-footer">','<div class="equipment-sizing-status '+(result.ready?'is-ready':'is-incomplete')+'">'+esc(status)+'</div>'+lookup+'<div class="equipment-footer">')});
 document.addEventListener('change',event=>{if(event.target.id==='equipment-category'){const form=event.target.form;renderEquipmentTechnicalSpecs(form,event.target.value)}});
@@ -588,7 +592,7 @@ document.addEventListener('click',e=>{const b=e.target.closest('[data-action]');
 
 registerAppHandlerExtension("renderProjectModal", next => function(p){next(p);if(detailTab==='overview'){const invoice=activeInvoices().filter(i=>i.projectId===p.id).at(-1);if(invoice?.customerRevisionRequest?.message)document.querySelector('.modal-body')?.insertAdjacentHTML('beforeend',`<div class="customer-message-card"><strong>Customer request on ${esc(invoice.id)}</strong><p>${esc(invoice.customerRevisionRequest.message)}</p><small>${esc(invoice.customerRevisionRequest.createdAt||'')}</small><button class="button-secondary" data-action="revise-invoice" data-id="${invoice.id}">Prepare another revision</button></div>`)}});
 function snapshotComponentItems(items){return items.map(item=>{const product=linkedCatalogItem(item);return{...item,catalogId:item.catalogId||product?.id,category:item.category||product?.category||'Custom',warrantyYears:product?.warrantyYears??item.warrantyYears??null}})}
-function quoteEditRowBase(item={label:'',qty:1,price:0,cost:0}){const chosen=linkedCatalogItem(item);const warranty=chosen?.warrantyYears??item.warrantyYears??'';return `<div class="quote-edit-row"><select name="quote-product" aria-label="Choose inventory item"><option value="">Custom line item</option>${db.catalog.map(e=>`<option value="${e.id}" ${chosen?.id===e.id?'selected':''}>${esc(e.category)} · ${esc(e.brand)} ${esc(e.name)} · ${money(e.price)}</option>`).join('')}</select><input name="quote-label" required placeholder="Line item description" value="${esc(item.label)}"><input name="quote-qty" type="number" min="1" step="1" required value="${item.qty||1}" aria-label="Quantity"><input name="quote-price" type="number" min="0" step="1" required value="${item.price||0}" aria-label="Selling price per unit"><input name="quote-cost" type="number" min="0" step="1" required value="${item.cost||0}" aria-label="Private cost per unit"><input name="quote-warranty" type="number" min="0" step="0.5" value="${warranty}" placeholder="Years" aria-label="Manufacturer warranty years" ${chosen?'readonly':''}><input name="quote-category" type="hidden" value="${esc(chosen?.category||item.category||'Custom')}"><div class="quote-row-warning"></div><button type="button" class="delete-row" data-action="remove-quote-line" aria-label="Remove line">×</button></div>`}
+function quoteEditRowBase(item={label:'',qty:1,price:0,cost:0}){const chosen=linkedCatalogItem(item);const warranty=chosen?.warrantyYears??item.warrantyYears??'';return `<div class="quote-edit-row"><select name="quote-product" aria-label="Choose inventory item"><option value="">Custom line item</option>${quoteOptions(chosen)}</select><input name="quote-label" required placeholder="Line item description" value="${esc(item.label)}"><input name="quote-qty" type="number" min="1" step="1" required value="${item.qty||1}" aria-label="Quantity"><input name="quote-price" type="number" min="0" step="1" required value="${item.price||0}" aria-label="Selling price per unit"><input name="quote-cost" type="number" min="0" step="1" required value="${item.cost||0}" aria-label="Private cost per unit"><input name="quote-warranty" type="number" min="0" step="0.5" value="${warranty}" placeholder="Years" aria-label="Manufacturer warranty years" ${chosen?'readonly':''}><input name="quote-category" type="hidden" value="${esc(chosen?.category||item.category||'Custom')}"><div class="quote-row-warning"></div><button type="button" class="delete-row" data-action="remove-quote-line" aria-label="Remove line">×</button></div>`}
 function invoiceEditRowLegacy367(item={label:'',qty:1,price:0,cost:0}){const chosen=linkedCatalogItem(item);const warranty=chosen?.warrantyYears??item.warrantyYears??'';return `<div class="invoice-edit-line"><select name="line-product" aria-label="Choose catalog component"><option value="">Custom line</option>${db.catalog.map(e=>`<option value="${e.id}" ${chosen?.id===e.id?'selected':''}>${esc(e.category)} · ${esc(e.brand)} ${esc(e.name)}</option>`).join('')}</select><input name="line-label" required value="${esc(item.label)}" placeholder="Line item description"><input name="line-qty" type="number" min="1" step="1" required value="${item.qty}" aria-label="Quantity"><input name="line-price" type="number" min="0" step="any" required value="${item.price}" aria-label="Selling price per unit"><input name="line-cost" type="number" min="0" step="any" required value="${item.cost||0}" aria-label="Private cost per unit"><input name="line-warranty" type="number" min="0" step="0.5" value="${warranty}" placeholder="Years" aria-label="Manufacturer warranty years" ${chosen?'readonly':''}><input name="line-ratio" type="hidden" value="${item.billingRatio||1}"><button type="button" class="delete-row" data-action="remove-invoice-line" aria-label="Remove line">×</button></div>`}
 function handleQuoteProductChange(select){const row=select.closest('.quote-edit-row'),product=db.catalog.find(x=>x.id===select.value);if(!row)return;if(product){row.querySelector('[name=quote-label]').value=`${product.brand} ${product.name}${product.dimension?' · '+product.dimension:''}`;row.querySelector('[name=quote-price]').value=product.price;row.querySelector('[name=quote-cost]').value=product.cost;const warranty=row.querySelector('[name=quote-warranty]');warranty.value=product.warrantyYears??'';warranty.readOnly=true;row.querySelector('[name=quote-category]').value=product.category;const p=findProject(document.querySelector('[name=projectId]')?.value);if(p&&product.category==='Battery')row.querySelector('[name=quote-qty]').value=Math.max(1,Math.ceil(p.design.battery/product.capacity));else if(p&&product.category==='Solar panel')row.querySelector('[name=quote-qty]').value=Math.max(1,Math.ceil(p.design.pv*1000/product.capacity));else if(product.category==='Inverter')row.querySelector('[name=quote-qty]').value=1}else{row.querySelector('[name=quote-category]').value='Custom';row.querySelector('[name=quote-warranty]').readOnly=false}updateQuoteEditor()}
 function handleInvoiceProductChangeLegacy369(select){const row=select.closest('.invoice-edit-line'),product=db.catalog.find(x=>x.id===select.value);if(!row)return;const ratio=+row.querySelector('[name=line-ratio]').value||1;if(product){row.querySelector('[name=line-label]').value=`${product.brand} ${product.name}${product.dimension?' · '+product.dimension:''}`;row.querySelector('[name=line-price]').value=product.price*ratio;row.querySelector('[name=line-cost]').value=product.cost*ratio;const warranty=row.querySelector('[name=line-warranty]');warranty.value=product.warrantyYears??'';warranty.readOnly=true;const project=findProject(activeInvoices().find(i=>i.id===document.querySelector('[name=id]')?.value)?.projectId);if(project&&product.category==='Battery')row.querySelector('[name=line-qty]').value=Math.max(1,Math.ceil(project.design.battery/product.capacity));else if(project&&product.category==='Solar panel')row.querySelector('[name=line-qty]').value=Math.max(1,Math.ceil(project.design.pv*1000/product.capacity));else if(product.category==='Inverter')row.querySelector('[name=line-qty]').value=1}else if(!select.value){row.querySelector('[name=line-cost]').value=0;const warranty=row.querySelector('[name=line-warranty]');warranty.value='';warranty.readOnly=false}updateInvoiceRevisionTotal()}
@@ -722,26 +726,56 @@ bootAuth();
 
 
 
-const equipmentCategories=['Inverter','Battery','Solar panel','Mounting hardware','Balance of systems (BoS)','Cable','Trunking pipe','Protection box','Breaker','SPD','Other'];
-function allEquipmentCategories(){return [...equipmentCategories,...normalizeCustomCategories(db.customCategories)]}
+const quoteSections = {
+  Accessories:['End clamp','Mid clamp','Screws and pegs','MC4','Trunking pipe'],
+  Protection:['AC breaker','DC breaker','AC SPD','DC SPD','AVS','Protection box','Fuse breaker','Fuse']
+};
+const quoteCategories = ['Inverter','Battery','Solar panel','Accessories','Cable','Controller','Protection'];
+const equipmentCategories=[...quoteCategories,'Other'];
+function allEquipmentCategories(){return [...new Set([...equipmentCategories,...normalizeCustomCategories(db.customCategories)].filter(category=>inventoryGroup({category})===category))]}
 const legacyEquipmentCategoryMap={'Balance of system (BoS)':'Balance of systems (BoS)','DC cabling & connectors':'Cable','AC cabling':'Cable','Earthing & termination':'Cable','Cable containment':'Trunking pipe','Protection & distribution':'Breaker'};
-const equipmentNamePresets={'Mounting hardware':['Aluminium rails','Mid clamps','MC4 connector','End clamps'],'Balance of systems (BoS)':['Screws','Pegs','Ferrules and cable lugs','Flexible hose'],'Cable':['AC cable','DC cable','Earth cable','Armored cable'],'Trunking pipe':['Trunking pipe'],'Breaker':['Fire breaker','AC breaker','DC breaker','Battery breaker','PV breaker','AVS']};
-function equipmentDimensionOptionValues(category,itemName=''){const name=String(itemName||'').trim().toLowerCase();if(category==='Cable'){if(name==='ac cable')return ['2.5 mm²','4 mm²','6 mm²','8 mm²','10 mm²','16 mm²','25 mm²','35 mm²','50 mm²'];if(name==='dc cable')return ['4 mm²','6 mm²','8 mm²','10 mm²','16 mm²','25 mm²','35 mm²','50 mm²'];if(name==='earth cable')return ['2.5 mm²','4 mm²','6 mm²','8 mm²','10 mm²','16 mm²','25 mm²','35 mm²','50 mm²'];if(name==='armored cable')return ['2.5 mm²','4 mm²','6 mm²','8 mm²','10 mm²','16 mm²','25 mm²','35 mm²','50 mm²']}if(category==='Mounting hardware'&&name==='mc4 connector')return ['1 to 1','2 to 1','3 to 1','4 to 1'];if(category==='Balance of systems (BoS)'&&name==='flexible hose')return ['25 mm²','35 mm²','50 mm²'];if(category==='Trunking pipe')return ['35 × 35 mm','35 × 40 mm','50 × 50 mm'];if(category==='Protection box')return ['6 ways','9 ways','12 ways','16 ways'];if(category==='Breaker'&&/ac breaker|dc breaker/.test(name))return ['6 A','10 A','16 A','20 A','32 A','40 A','63 A'];return []}
+const equipmentNamePresets={...quoteSections,'Mounting hardware':['Aluminium rails','Mid clamps','MC4 connector','End clamps'],'Balance of systems (BoS)':['Screws','Pegs','Ferrules and cable lugs','Flexible hose'],'Cable':['AC cable','DC cable','Earth cable','Armored cable'],'Trunking pipe':['Trunking pipe'],'Breaker':['Fire breaker','AC breaker','DC breaker','Battery breaker','PV breaker','AVS']};
+function equipmentDimensionOptionValues(category,itemName=''){
+  if(category==='Accessories'&&itemName.toLowerCase()==='mc4')return ['1 to 1','2 to 1','3 to 1','4 to 1'];
+  if(category==='Accessories'&&itemName.toLowerCase()==='trunking pipe')category='Trunking pipe';
+  if(category==='Protection'&&itemName.toLowerCase()==='protection box')category='Protection box';
+  if(category==='Protection'&&/^(ac|dc) breaker$/i.test(itemName))category='Breaker';
+  const name=String(itemName||'').trim().toLowerCase();if(category==='Cable'){if(name==='ac cable')return ['2.5 mm²','4 mm²','6 mm²','8 mm²','10 mm²','16 mm²','25 mm²','35 mm²','50 mm²'];if(name==='dc cable')return ['4 mm²','6 mm²','8 mm²','10 mm²','16 mm²','25 mm²','35 mm²','50 mm²'];if(name==='earth cable')return ['2.5 mm²','4 mm²','6 mm²','8 mm²','10 mm²','16 mm²','25 mm²','35 mm²','50 mm²'];if(name==='armored cable')return ['2.5 mm²','4 mm²','6 mm²','8 mm²','10 mm²','16 mm²','25 mm²','35 mm²','50 mm²']}if(category==='Mounting hardware'&&name==='mc4 connector')return ['1 to 1','2 to 1','3 to 1','4 to 1'];if(category==='Balance of systems (BoS)'&&name==='flexible hose')return ['25 mm²','35 mm²','50 mm²'];if(category==='Trunking pipe')return ['35 × 35 mm','35 × 40 mm','50 × 50 mm'];if(category==='Protection box')return ['6 ways','9 ways','12 ways','16 ways'];if(category==='Breaker'&&/ac breaker|dc breaker/.test(name))return ['6 A','10 A','16 A','20 A','32 A','40 A','63 A'];return []}
 function equipmentDimensionOptions(category,selected='',itemName=''){if(category==='Mounting hardware'&&String(itemName).toLowerCase()==='mc4 connector')selected=String(selected||'').replace(/\s+in\s+1$/i,' to 1');const choices=equipmentDimensionOptionValues(category,itemName),isChoice=choices.includes(selected);return '<option value="">Select size / type (optional)</option>'+choices.map(x=>'<option value="'+esc(x)+'" '+(selected===x?'selected':'')+'>'+esc(x)+'</option>').join('')+'<option value="Other" '+(selected&&!isChoice?'selected':'')+'>Other — enter your own</option>'}
+function technicalItemCategory(form){
+  const category=form.elements.category.value;
+  if(category!=='Protection')return category;
+  const name=currentEquipmentItemName(form);
+  if(/^(AC|DC) SPD$/i.test(name))return 'SPD';
+  if(/^(AC|DC) breaker$/i.test(name))return 'Breaker';
+  return category;
+}
+document.addEventListener('change',event=>{
+  if(event.target.id==='equipment-component-type'&&event.target.form.elements.category.value==='Protection'){
+    const form=event.target.form;
+    renderEquipmentTechnicalSpecs(form,technicalItemCategory(form));
+    const circuit=form.querySelector('[data-technical-spec-field="circuit"]');
+    if(circuit){
+      const ac=currentEquipmentItemName(form).startsWith('AC');
+      for(const option of circuit.options)if(option.value)option.disabled=(option.value==='1')!==ac;
+      circuit.value=ac?'1':technicalItemCategory(form)==='SPD'?'3':'';
+    }
+  }
+});
 function currentEquipmentItemName(form){const category=form.elements.category.value,typed=equipmentNamePresets[category]||[],select=form.elements.componentType;if(typed.length)return select.value&&select.value!=='Other'?select.value:String(form.elements.name.value||'').trim();return String(form.elements.name.value||'').trim()}
-function updateEquipmentDynamicFields(){const form=document.getElementById('equipment-form');if(!form)return;const category=form.elements.category.value,name=currentEquipmentItemName(form).toLowerCase(),core=['Inverter','Battery','Solar panel'].includes(category),dimensionField=form.querySelector('[data-dimension-field]'),specField=form.querySelector('[data-spec-field]'),brandField=form.querySelector('[data-brand-field]'),warrantyField=form.querySelector('[data-warranty-field]'),capacity=form.querySelector('[data-capacity-field]'),unit=form.querySelector('[data-unit-field]');let dimension=false,spec=core||category==='Other'||category==='SPD';if(category==='Cable'){dimension=!!name;spec=name==='armored cable'}else if(category==='Mounting hardware'){dimension=name==='mc4 connector'}else if(category==='Balance of systems (BoS)'){dimension=name==='flexible hose'}else if(category==='Trunking pipe'){dimension=!!name}else if(category==='Protection box'){dimension=!!name}else if(category==='Breaker'){dimension=/ac breaker|dc breaker/.test(name);spec=true}const type=form.elements.componentType;if(type)type.required=!!(equipmentNamePresets[category]||[]).length;const customType=type&&type.value==='Other'&&(equipmentNamePresets[category]||[]).length>0;if(customType){dimension=true;spec=true}if(dimensionField)dimensionField.hidden=!dimension;if(specField)specField.hidden=!spec;if(capacity)capacity.hidden=!core;if(unit)unit.hidden=!core;if(brandField)brandField.hidden=!(core||['Other','SPD','Breaker'].includes(category));if(warrantyField)warrantyField.hidden=!core;const capacityInput=form.elements.capacity,unitInput=form.elements.unit,warranty=form.elements.warrantyYears,brand=form.elements.brand,dimensionInput=form.elements.dimensionPreset;if(capacityInput)capacityInput.required=core;if(unitInput)unitInput.required=core;const customUnit=form.elements.unitCustom;if(customUnit){const show=core&&unitInput?.value==='Other';customUnit.hidden=!show;customUnit.required=show}if(warranty)warranty.required=core;if(brand)brand.required=core;if(dimensionInput)dimensionInput.required=category==='Cable'||category==='Trunking pipe'||category==='Protection box'||category==='Mounting hardware'&&name==='mc4 connector';const label=document.getElementById('equipment-dimension-label');if(label)label.textContent=category==='Cable'?'Cable cross-section':category==='Mounting hardware'&&name==='mc4 connector'?'MC4 type':category==='Trunking pipe'?'Trunking dimensions':category==='Protection box'?'Protection box size':category==='Breaker'&&dimension?'Breaker rating':'Size / rating'}
+function updateEquipmentDynamicFields(){const form=document.getElementById('equipment-form');if(!form)return;const category=form.elements.category.value,name=currentEquipmentItemName(form).toLowerCase(),core=['Inverter','Battery','Solar panel'].includes(category),dimensionField=form.querySelector('[data-dimension-field]'),specField=form.querySelector('[data-spec-field]'),brandField=form.querySelector('[data-brand-field]'),warrantyField=form.querySelector('[data-warranty-field]'),capacity=form.querySelector('[data-capacity-field]'),unit=form.querySelector('[data-unit-field]');let dimension=false,spec=core||category==='Other'||category==='SPD';if(['Protection','Accessories'].includes(category)){dimension=!!name;spec=true}else if(category==='Cable'){dimension=!!name;spec=name==='armored cable'}else if(category==='Mounting hardware'){dimension=name==='mc4 connector'}else if(category==='Balance of systems (BoS)'){dimension=name==='flexible hose'}else if(category==='Trunking pipe'){dimension=!!name}else if(category==='Protection box'){dimension=!!name}else if(category==='Breaker'){dimension=/ac breaker|dc breaker/.test(name);spec=true}const type=form.elements.componentType;if(type)type.required=!!(equipmentNamePresets[category]||[]).length;const customType=type&&type.value==='Other'&&(equipmentNamePresets[category]||[]).length>0;if(customType){dimension=true;spec=true}if(dimensionField)dimensionField.hidden=!dimension;if(specField)specField.hidden=!spec;if(capacity)capacity.hidden=!core;if(unit)unit.hidden=!core;if(brandField)brandField.hidden=!(core||['Other','SPD','Breaker','Accessories','Protection'].includes(category));if(warrantyField)warrantyField.hidden=!core;const capacityInput=form.elements.capacity,unitInput=form.elements.unit,warranty=form.elements.warrantyYears,brand=form.elements.brand,dimensionInput=form.elements.dimensionPreset;if(capacityInput)capacityInput.required=core;if(unitInput)unitInput.required=core;const customUnit=form.elements.unitCustom;if(customUnit){const show=core&&unitInput?.value==='Other';customUnit.hidden=!show;customUnit.required=show}if(warranty)warranty.required=core;if(brand)brand.required=core;if(dimensionInput)dimensionInput.required=category==='Cable'||category==='Trunking pipe'||category==='Protection box'||category==='Mounting hardware'&&name==='mc4 connector';const label=document.getElementById('equipment-dimension-label');if(label)label.textContent=category==='Cable'?'Cable cross-section':category==='Mounting hardware'&&name==='mc4 connector'?'MC4 type':category==='Trunking pipe'?'Trunking dimensions':category==='Protection box'?'Protection box size':category==='Breaker'&&dimension?'Breaker rating':'Size / rating'}
 function updateEquipmentTypeSelection(){const form=document.getElementById('equipment-form');if(!form)return;const category=form.elements.category.value,name=currentEquipmentItemName(form),typed=equipmentNamePresets[category]||[],type=form.elements.componentType,nameField=form.querySelector('[data-custom-name-field]'),nameInput=form.elements.name,customName=typed.length>0&&type.value==='Other',autoNamed=category==='Protection box',dimension=form.elements.dimensionPreset,custom=form.elements.dimensionCustom;if(nameField)nameField.hidden=autoNamed||typed.length>0&&!customName;if(nameInput){if(autoNamed)nameInput.value='Protection box';nameInput.required=!autoNamed&&(!typed.length||customName)}if(dimension){const selected=dimension.value==='Other'?custom.value:dimension.value;dimension.innerHTML=equipmentDimensionOptions(category,selected,name);if(selected&&!Array.from(dimension.options).some(o=>o.value===selected))dimension.value='Other'}if(custom){const show=dimension.value==='Other'&&!dimension.closest('[data-dimension-field]').hidden;custom.hidden=!show;custom.required=show;if(!show)custom.value=''}updateEquipmentDynamicFields()}
 function updateEquipmentCategoryFields(resetType=false){const form=document.getElementById('equipment-form');if(!form)return;const category=form.elements.category.value,typed=equipmentNamePresets[category]||[],typeField=form.querySelector('[data-item-type-field]'),type=form.elements.componentType,nameField=form.querySelector('[data-custom-name-field]'),nameInput=form.elements.name,oldType=type.value,typeOptions=typed.map(x=>'<option value="'+esc(x)+'">'+esc(x)+'</option>').join('')+'<option value="Other">Other / custom item</option>';if(type)type.innerHTML='<option value="">Select item type</option>'+typeOptions;if(type){if(resetType)type.value='';else if(Array.from(type.options).some(o=>o.value===oldType))type.value=oldType}if(typeField)typeField.hidden=!typed.length;if(resetType&&!typed.length&&category==='Protection box'&&nameInput)nameInput.value='Protection box';const customName=typed.length>0&&type.value==='Other',autoNamed=category==='Protection box';if(nameField)nameField.hidden=autoNamed||typed.length>0&&!customName;if(nameInput){if(autoNamed)nameInput.value='Protection box';nameInput.required=!autoNamed&&(!typed.length||customName)}if(type)type.required=typed.length>0;updateEquipmentTypeSelection()}
 function addEquipmentModalBase(id='',presetCategory=''){const item=db.catalog.find(e=>e.id===id)||null,rawCategory=item&&item.category||presetCategory||'Inverter',itemCategory=item&&item.category==='Protection & distribution'&&/protection box/i.test(item.name)?'Protection box':legacyEquipmentCategoryMap[rawCategory]||rawCategory,units=['kVA','kW','kWh','W','V','Ah','A','VA','HP'],customUnit=!!item&&!!item.unit&&!units.includes(item.unit),unitValue=customUnit?'Other':item&&item.unit||({'Inverter':'kVA','Battery':'kWh','Solar panel':'W'}[itemCategory]||'kVA'),categories=allEquipmentCategories();if(itemCategory&&!categories.includes(itemCategory))categories.push(itemCategory);const typed=equipmentNamePresets[itemCategory]||[],matched=typed.find(x=>x.toLowerCase()===String(item&&item.name||'').trim().toLowerCase()),typeValue=item?(matched||'Other'):'',nameValue=item&&typed.length?(matched?'':item.name):item&&item.name||(!item&&itemCategory==='Protection box'?'Protection box':''),categoryOptions=categories.map(c=>'<option '+(itemCategory===c?'selected':'')+'>'+esc(c)+'</option>').join(''),typeOptions='<option value="">Select item type</option>'+typed.map(x=>'<option value="'+esc(x)+'" '+(typeValue===x?'selected':'')+'>'+esc(x)+'</option>').join('')+'<option value="Other" '+(typeValue==='Other'?'selected':'')+'>Other / custom item</option>',unitOptions=units.map(u=>'<option value="'+u+'" '+(unitValue===u?'selected':'')+'>'+u+'</option>').join('')+'<option value="Other" '+(unitValue==='Other'?'selected':'')+'>Other — enter unit</option>',rawDimension=item&&item.dimension||'',dimensionName=matched||item&&item.name||'',currentDimension=itemCategory==='Mounting hardware'&&String(dimensionName).toLowerCase()==='mc4 connector'?rawDimension.replace(/\s+in\s+1$/i,' to 1'):rawDimension,dimOptions=equipmentDimensionOptions(itemCategory,currentDimension,dimensionName),isCustomDimension=currentDimension&&!equipmentDimensionOptionValues(itemCategory,dimensionName).includes(currentDimension);const importAction=item?'':'<aside class="catalog-import-inline"><div><strong>Have a supplier list?</strong><p>Upload a PDF, image, spreadsheet, Word document, or CSV to prepare inventory drafts.</p></div><button class="button-secondary" type="button" data-action="open-catalog-import">↑ Upload inventory list</button></aside>';const body=importAction+'<form id="equipment-form">'+(item?'<input type="hidden" name="equipmentId" value="'+esc(item.id)+'">':'')+'<div class="form-grid"><div class="form-field"><label>Category</label><select name="category" id="equipment-category">'+categoryOptions+'</select></div><div class="form-field" data-brand-field hidden><label>Brand / supplier</label><input name="brand" value="'+esc(item&&item.brand||'')+'" placeholder="Brand or supplier"></div><div class="form-field full" data-item-type-field hidden><label>Item type</label><select name="componentType" id="equipment-component-type">'+typeOptions+'</select></div><div class="form-field full" data-custom-name-field><label>Model / component name</label><input id="equipment-name" name="name" value="'+esc(nameValue)+'" placeholder="Enter component or model"></div><div class="form-field" data-dimension-field hidden><label id="equipment-dimension-label">Size / rating</label><select name="dimensionPreset" id="equipment-dimension">'+dimOptions+'</select><input name="dimensionCustom" id="equipment-dimension-custom" class="unit-custom" placeholder="Enter preferred size or specification" value="'+(isCustomDimension?esc(currentDimension):'')+'" '+(isCustomDimension?'':'hidden')+'></div><div class="form-field full" data-spec-field hidden><label>Other technical details</label><input name="spec" value="'+esc(item&&item.spec||'')+'" placeholder="Optional technical details"></div><div class="form-field" data-capacity-field hidden><label>Capacity</label><input name="capacity" type="number" step="0.01" min="0.01" value="'+(item&&item.capacity||'')+'" placeholder="5"></div><div class="form-field" data-unit-field hidden><label>Capacity unit</label><select name="unit" id="capacity-unit">'+unitOptions+'</select><input name="unitCustom" id="capacity-unit-custom" class="unit-custom" placeholder="Type a unit (e.g. modules)" value="'+(customUnit?esc(item.unit):'')+'" '+(customUnit?'':'hidden')+'></div><div class="form-field" data-warranty-field hidden><label>Manufacturer warranty (years)</label><input name="warrantyYears" type="number" min="0" step="0.5" value="'+(item&&item.warrantyYears!=null?item.warrantyYears:'')+'" placeholder="Enter from product documentation"></div><div class="form-field"><label>Purchase cost · private (₦)</label><input name="cost" type="number" min="0" value="'+(item&&item.cost!=null?item.cost:'')+'" required></div><div class="form-field"><label>Selling price (₦)</label><input name="price" type="number" min="0" value="'+(item&&item.price!=null?item.price:'')+'" required></div><div class="form-field"><label>Availability</label><select name="stock"><option '+(item&&item.stock==='In stock'||!item?'selected':'')+'>In stock</option><option '+(item&&item.stock==='Low stock'?'selected':'')+'>Low stock</option><option '+(item&&item.stock==='On order'?'selected':'')+'>On order</option></select></div></div><div class="notice">No project quantities or cable run lengths are stored in the catalog. Add logistics and workmanship as quotation lines.</div></form>';showModal(item?'Edit catalog product':'Add inventory item','Add products and installation components to your inventory.',body,'<button class="button-quiet" data-action="close-modal">Cancel</button><button class="button-primary" type="submit" form="equipment-form">'+(item?'Save product':'Save to inventory')+'</button>');updateEquipmentCategoryFields(false);if(isCustomDimension){const d=document.getElementById('equipment-dimension'),c=document.getElementById('equipment-dimension-custom');d.value='Other';c.hidden=false;c.required=true;c.value=currentDimension}}
 
-function saveEquipmentBase(form){const fd=new FormData(form),category=String(fd.get('category')||''),typed=equipmentNamePresets[category]||[],componentType=String(fd.get('componentType')||''),name=typed.length?(componentType==='Other'?String(fd.get('name')||'').trim():componentType):String(fd.get('name')||'').trim(),core=['Inverter','Battery','Solar panel'].includes(category),unit=fd.get('unit')==='Other'?String(fd.get('unitCustom')||'').trim():String(fd.get('unit')||''),warrantyText=String(fd.get('warrantyYears')??'').trim(),warrantyYears=warrantyText===''?null:Number(warrantyText),dimensionField=form.querySelector('[data-dimension-field]'),specField=form.querySelector('[data-spec-field]'),dimension=dimensionField.hidden?'':fd.get('dimensionPreset')==='Other'?String(fd.get('dimensionCustom')||'').trim():String(fd.get('dimensionPreset')||''),spec=specField.hidden?'':String(fd.get('spec')||'').trim();if(!name){toast(typed.length?'Choose an item type or enter a custom item name.':'Enter a product or component name.',true);return}if(core&&!unit){toast('Choose a capacity unit or enter a custom unit.',true);return}if(core&&!warrantyText){toast('Enter the manufacturer warranty for this inverter, battery, or solar panel.',true);return}if(!dimensionField.hidden&&form.elements.dimensionPreset.required&&!fd.get('dimensionPreset')){toast('Select a cable size, MC4 type, or trunking dimension.',true);return}if(!dimensionField.hidden&&fd.get('dimensionPreset')==='Other'&&!dimension){toast('Enter a size or choose a listed option.',true);return}if(warrantyText!==''&&(!Number.isFinite(warrantyYears)||warrantyYears<0)){toast('Enter a valid warranty in years.',true);return}const values={category,brand:String(fd.get('brand')||'').trim(),name,dimension,spec,capacity:core?(+fd.get('capacity')||0):0,unit:core?unit:category==='Cable'?'m':'',warrantyYears:core?warrantyYears:null,cost:+fd.get('cost')||0,price:+fd.get('price')||0,stock:fd.get('stock'),icon:category==='Battery'?'▰':category==='Inverter'?'⌁':category==='Mounting hardware'?'⌂':'▦'};const id=fd.get('equipmentId');if(id){const product=db.catalog.find(e=>e.id===id);if(!product){toast('Catalog product not found.',true);return}Object.assign(product,values)}else db.catalog.push({id:'eq-'+Date.now(),...values});saveState(id?'Inventory item updated.':'Inventory item saved to your inventory.');closeModal();render()}
+function saveEquipmentBase(form){const fd=new FormData(form),category=technicalItemCategory(form),typed=equipmentNamePresets[form.elements.category.value]||[],componentType=String(fd.get('componentType')||''),name=typed.length?(componentType==='Other'?String(fd.get('name')||'').trim():componentType):String(fd.get('name')||'').trim(),core=['Inverter','Battery','Solar panel'].includes(category),unit=fd.get('unit')==='Other'?String(fd.get('unitCustom')||'').trim():String(fd.get('unit')||''),warrantyText=String(fd.get('warrantyYears')??'').trim(),warrantyYears=warrantyText===''?null:Number(warrantyText),dimensionField=form.querySelector('[data-dimension-field]'),specField=form.querySelector('[data-spec-field]'),dimension=dimensionField.hidden?'':fd.get('dimensionPreset')==='Other'?String(fd.get('dimensionCustom')||'').trim():String(fd.get('dimensionPreset')||''),spec=specField.hidden?'':String(fd.get('spec')||'').trim();if(!name){toast(typed.length?'Choose an item type or enter a custom item name.':'Enter a product or component name.',true);return}if(core&&!unit){toast('Choose a capacity unit or enter a custom unit.',true);return}if(core&&!warrantyText){toast('Enter the manufacturer warranty for this inverter, battery, or solar panel.',true);return}if(!dimensionField.hidden&&form.elements.dimensionPreset.required&&!fd.get('dimensionPreset')){toast('Select a cable size, MC4 type, or trunking dimension.',true);return}if(!dimensionField.hidden&&fd.get('dimensionPreset')==='Other'&&!dimension){toast('Enter a size or choose a listed option.',true);return}if(warrantyText!==''&&(!Number.isFinite(warrantyYears)||warrantyYears<0)){toast('Enter a valid warranty in years.',true);return}const values={category,brand:String(fd.get('brand')||'').trim(),name,dimension,spec,capacity:core?(+fd.get('capacity')||0):0,unit:core?unit:category==='Cable'?'m':'',warrantyYears:core?warrantyYears:null,cost:+fd.get('cost')||0,price:+fd.get('price')||0,stock:fd.get('stock'),icon:category==='Battery'?'▰':category==='Inverter'?'⌁':category==='Mounting hardware'?'⌂':'▦'};const id=fd.get('equipmentId');if(id){const product=db.catalog.find(e=>e.id===id);if(!product){toast('Catalog product not found.',true);return}Object.assign(product,values)}else db.catalog.push({id:'eq-'+Date.now(),...values});saveState(id?'Inventory item updated.':'Inventory item saved to your inventory.');closeModal();render()}
 
-function equipmentCardBase(e){const category=legacyEquipmentCategoryMap[e.category]||e.category,core=['Inverter','Battery','Solar panel'].includes(category),details=[e.dimension,e.spec,e.capacity?e.capacity+' '+e.unit:'',core&&e.warrantyYears!=null?'Warranty '+e.warrantyYears+' years':''].filter(Boolean).join(' · '),title=[e.brand,e.name].filter(Boolean).join(' ');return '<article class="equipment-card" data-category="'+esc(category)+'" data-search="'+esc((title+' '+(e.dimension||'')).toLowerCase())+'"><div class="equipment-top"><div class="equipment-category">'+esc(category)+'</div><span class="equipment-mark">'+esc(e.icon||'▦')+'</span></div><h3>'+esc(title)+'</h3><div class="equipment-spec">'+esc(details)+'</div><div class="equipment-footer"><div class="equipment-price"><small>Selling price · internal cost '+money(e.cost)+'</small><strong>'+money(e.price)+'</strong></div><div class="equipment-card-actions"><span class="equipment-stock">'+esc(e.stock||'In stock')+'</span><button class="small-action" data-action="edit-equipment" data-id="'+esc(e.id)+'">Edit</button><button class="small-action" data-action="delete-equipment" data-id="'+esc(e.id)+'">Delete</button></div></div></article>'}
+function equipmentCardBase(e){const category=inventoryGroup(e),core=['Inverter','Battery','Solar panel'].includes(category),details=[e.dimension,e.spec,e.capacity?e.capacity+' '+e.unit:'',core&&e.warrantyYears!=null?'Warranty '+e.warrantyYears+' years':''].filter(Boolean).join(' · '),title=[e.brand,e.name].filter(Boolean).join(' ');return '<article class="equipment-card" data-category="'+esc(category)+'" data-search="'+esc((title+' '+(e.dimension||'')).toLowerCase())+'"><div class="equipment-top"><div class="equipment-category">'+esc(category)+'</div><span class="equipment-mark">'+esc(e.icon||'▦')+'</span></div><h3>'+esc(title)+'</h3><div class="equipment-spec">'+esc(details)+'</div><div class="equipment-footer"><div class="equipment-price"><small>Selling price · internal cost '+money(e.cost)+'</small><strong>'+money(e.price)+'</strong></div><div class="equipment-card-actions"><span class="equipment-stock">'+esc(e.stock||'In stock')+'</span><button class="small-action" data-action="edit-equipment" data-id="'+esc(e.id)+'">Edit</button><button class="small-action" data-action="delete-equipment" data-id="'+esc(e.id)+'">Delete</button></div></div></article>'}
 
 document.addEventListener('input',e=>{if(e.target.id==='equipment-name')updateEquipmentTypeSelection()});document.addEventListener('change',e=>{if(e.target.id==='equipment-category')updateEquipmentCategoryFields(true);if(e.target.id==='equipment-component-type')updateEquipmentTypeSelection();if(e.target.id==='equipment-dimension'){const c=document.getElementById('equipment-dimension-custom');if(c){c.hidden=e.target.value!=='Other';c.required=e.target.value==='Other';if(e.target.value!=='Other')c.value=''}}if(e.target.id==='capacity-unit'){const c=document.getElementById('capacity-unit-custom');if(c){c.hidden=e.target.value!=='Other';c.required=e.target.value==='Other'}}});
 
 
-function catalogViewBase(){const cats=[...new Set([...equipmentCategories,...normalizeCustomCategories(db.customCategories),...db.catalog.map(item=>legacyEquipmentCategoryMap[item.category]||item.category).filter(Boolean)])];return pageHead('YOUR BUSINESS','Inventory','Manage products, installation materials, logistics, and workmanship in one catalog. Purchase costs stay visible only in this workspace.','<div class="inline-actions"><button class="button-secondary" type="button" data-action="open-catalog-import">↑ Import from file</button><button class="button-primary" id="open-equipment-form">＋ Add inventory item</button></div>')+'<div class="section-toolbar"><label class="search-box">⌕ <input id="catalog-search" placeholder="Search brand or model"></label><select class="filter-select" id="catalog-filter"><option value="">All categories</option>'+cats.map(c=>'<option>'+esc(c)+'</option>').join('')+'</select><button class="button-quiet" data-action="add-catalog-category">＋ Add category</button><span class="spacer"></span><span id="catalog-count" aria-live="polite" class="muted" style="font-size:10px">'+db.catalog.length+' items</span></div><div class="catalog-grid" id="catalog-grid">'+(db.catalog.map(equipmentCard).join('')||'<div class="empty-state">Your catalog is empty. Add your first product or installation item.</div>')+'</div>'}
+function catalogViewBase(){const cats=[...new Set([...quoteCategories,...db.catalog.map(inventoryGroup).filter(Boolean),...normalizeCustomCategories(db.customCategories).filter(category=>inventoryGroup({category})===category)])];return pageHead('YOUR BUSINESS','Inventory','Manage products, installation materials, logistics, and workmanship in one catalog. Purchase costs stay visible only in this workspace.','<div class="inline-actions"><button class="button-secondary" type="button" data-action="open-catalog-import">↑ Import from file</button><button class="button-primary" id="open-equipment-form">＋ Add inventory item</button></div>')+'<div class="section-toolbar"><label class="search-box">⌕ <input id="catalog-search" placeholder="Search brand or model"></label><select class="filter-select" id="catalog-filter"><option value="">All categories</option>'+cats.map(c=>'<option>'+esc(c)+'</option>').join('')+'</select><button class="button-quiet" data-action="add-catalog-category">＋ Add category</button><span class="spacer"></span><span id="catalog-count" aria-live="polite" class="muted" style="font-size:10px">'+db.catalog.length+' items</span></div><div class="catalog-grid" id="catalog-grid">'+(db.catalog.map(equipmentCard).join('')||'<div class="empty-state">Your catalog is empty. Add your first product or installation item.</div>')+'</div>'}
 document.addEventListener('click',e=>{if(e.target.closest('[data-action="open-catalog-import"]'))document.dispatchEvent(new Event('sunwise:open-catalog-import'))});
 
 function addCatalogCategoryModal(){showModal('Add category','Create a category name for this installer account. This adds a category only; it does not add inventory items or prices.','<form id="custom-category-form"><div class="form-field"><label for="custom-category-name">Category name</label><input id="custom-category-name" name="categoryName" maxlength="50" minlength="2" required placeholder="e.g. Monitoring"></div></form>','<button class="button-quiet" data-action="close-modal">Cancel</button><button class="button-primary" type="submit" form="custom-category-form">Save category</button>')}
@@ -862,7 +896,7 @@ registerAppHandlerExtension("quoteItems", next => function (design) {
   const lineCategory = line => {
     const product = db.catalog.find(item => item.id === line.catalogId)
       || db.catalog.find(item => coreCategories.includes(item.category) && String(line.label || '').startsWith(`${item.brand || ''} ${item.name || ''}`.trim()));
-    return product ? equipmentTechnicalCategory(product.category) : undefined;
+    return product ? inventoryGroup(product) : undefined;
   };
   for (const category of coreCategories) {
     const selection = plan.selected[category];
@@ -969,104 +1003,157 @@ function currentProjectQuota(){const plan=activeInstaller?.plan||'free',limit=ac
 registerAppHandlerExtension('createProject',next=>function(...args){if(apiMode){const quota=currentProjectQuota();if(!quota.available){toast('Your account plan could not be verified. Contact support before creating another project.',true);return false}if(quota.limit!==null&&quota.active>=quota.limit){toast(`Your ${quota.plan} plan allows up to ${quota.limit} active projects. Complete or close a project before creating another.`,true);return false}}return next(...args)});
 registerAppHandlerExtension('newProjectModal',next=>function(...args){const result=next(...args);if(!apiMode)return result;const quota=currentProjectQuota(),form=document.getElementById('new-project-form'),button=document.querySelector('#modal-root button[form="new-project-form"]');if(!form)return result;const unavailable=!quota.available,atLimit=quota.limit!==null&&quota.active>=quota.limit,message=unavailable?'Your account plan could not be verified. Contact support before creating another project.':atLimit?`Your ${quota.plan} plan has reached its ${quota.limit}-project active limit. Complete or close a project to start another.`:quota.limit===null?`${quota.plan} plan · ${quota.active} active projects.`:`${quota.active} of ${quota.limit} active projects used on your ${quota.plan} plan.`;form.insertAdjacentHTML('afterbegin',`<p class="notice project-quota-notice" id="project-quota-notice">${esc(message)}</p>`);if(button){button.disabled=unavailable||atLimit;if(unavailable)button.title='The account plan must be verified before creating another project.';else if(atLimit)button.title='Complete or close an active project to create another.';if(button.disabled)button.setAttribute('aria-describedby','project-quota-notice')}return result});
 
-// Walk through available accessory families, leaving the saved quote untouched until review.
-function quoteAccessoryGroups(project) {
-  const used = new Set(project.items.map(line => line.catalogId || linkedCatalogItem(line)?.id));
-  const families = [
-    ['Mid clamps', /\bmid(?:dle)?[ -]*clamps?\b/i], ['MC4 connectors', /\bmc[ -]?4\b/i],
-    ['Screws', /\bscrews?\b/i], ['End clamps', /\bend[ -]*clamps?\b/i],
-    ['Rails', /\brails?\b/i], ['Earthing', /\b(?:earth(?:ing)?|grounding)\b/i],
-    ['Enclosures', /\b(?:enclosures?|protection box|distribution board)\b/i],
-    ['Trunking', /\btrunking\b/i], ['Cable lugs', /\blugs?\b/i],
-    ['Surge protectors', /\b(?:spd|surge protector)s?\b/i], ['Breakers', /\bbreakers?\b/i],
-    ['Cables', /\bcables?\b/i]
-  ];
-  const groups = new Map(families.map(([name]) => [name, []]));
-  for (const item of db.catalog) {
-    if (['Breaker','SPD'].includes(item.category) || /\b(?:breaker|spd)s?\b/i.test(item.name)) continue;
-    if (!item.id || used.has(item.id) || !['In stock','Low stock'].includes(item.stock)) continue;
-    const category = String(item.category || '').trim();
-    if (/^(?:inverter|(?:lithium |lead.acid )?battery|solar panel|solar light|solar pump|solar fan|controller|charge controller|battery charger|workmanship|logistics)$/i.test(category)) continue;
-    const family = families.find(([,pattern]) => pattern.test(item.name))?.[0]
-      || families.find(([,pattern]) => pattern.test(category))?.[0];
-    const key = family || (/^(?:accessories|accessory|other|mounting hardware|balance of systems.*)$/i.test(category) ? item.name : category);
-    if (!key) continue;
-    if (!groups.has(key)) groups.set(key, []);
-    groups.get(key).push(item);
-  }
-  return [...groups].filter(([,items]) => items.length);
+function quoteKind(item) {
+  if (!item) return '';
+  const text = [item.name,item.category,item.dimension,item.spec].join(' ').toLowerCase().replace(/[-_]/g,' ');
+  const circuit = Number(item.technicalSpecs?.circuit);
+  if (/\bend\s*clamp/.test(text)) return 'End clamp';
+  if (/\bmid(?:dle)?\s*clamp/.test(text)) return 'Mid clamp';
+  if (/\b(screws?|pegs?)\b/.test(text)) return 'Screws and pegs';
+  if (/\bmc\s*4\b/.test(text)) return 'MC4';
+  if (/trunking/.test(text)) return 'Trunking pipe';
+  if (/fuse[d ]*breaker/.test(String(item.name).toLowerCase()) || /^fuse breaker$/i.test(item.category)) return 'Fuse breaker';
+  if (/\bfuses?\b/.test(text)) return 'Fuse';
+  if (/\bavs\b|automatic voltage switch/.test(text)) return 'AVS';
+  if (/protection box|enclosure|distribution box/.test(text)) return 'Protection box';
+  const side = circuit===1?'AC':[2,3].includes(circuit)?'DC':/\bac\b/.test(text)?'AC':/\b(dc|pv|battery|solar)\b/.test(text)?'DC':'';
+  if (side && /\bspd\b|surge protec/.test(text)) return side+' SPD';
+  if (side && /breaker/.test(text)) return side+' breaker';
+  return '';
 }
-
-function openQuoteAccessories(project, automatic = false) {
-  if (!project || portalMode || document.querySelector('#quote-accessories') || activeInvoices().some(i => i.projectId === project.id)) return;
-  const groups = quoteAccessoryGroups(project);
-  if (!groups.length) {
-    if (!automatic) toast('No more in-stock accessories to add. Change existing quantities in Edit quotation.');
-    return;
+function inventoryGroup(item) {
+  const kind=quoteKind(item);
+  if (kind) return quoteSections.Accessories.includes(kind)?'Accessories':'Protection';
+  const category=legacyEquipmentCategoryMap[item.category]||item.category;
+  if (/^(breaker|spd|protection|fuse)$/i.test(category)) return 'Protection';
+  if (/^(connector|mounting hardware|balance of systems.*|accessories)$/i.test(category)) return 'Accessories';
+  if (/^(battery charger|solar light|solar fan|solar pump)$/i.test(category)) return category;
+  return equipmentTechnicalCategory(category);
+}
+function quoteOptions(chosen) {
+  const groups=new Map(quoteCategories.map(name=>[name,[]]));
+  for(const item of db.catalog){
+    const key=inventoryGroup(item);
+    if(!groups.has(key))groups.set(key,[]);
+    groups.get(key).push('<option value="'+esc(item.id)+'" '+(chosen?.id===item.id?'selected':'')+'>'+esc(variantLabel(item))+'</option>');
   }
-  const revision = Number(project.quoteRevision) || 1;
-  const dialog = document.createElement('dialog');
-  dialog.id = 'quote-accessories';
+  return [...groups].filter(([,rows])=>rows.length).map(([key,rows])=>'<optgroup label="'+esc(key)+'">'+rows.join('')+'</optgroup>').join('');
+}
+function variantLabel(item){
+  const s=item.technicalSpecs||{};
+  return [item.brand,item.name,item.dimension,item.spec,s.ratedA && s.ratedA+' A',s.ratedVoltageV && s.ratedVoltageV+' V',s.poles && s.poles+'P',s.uc && s.uc+' V',s.mode && (Number(s.mode)===12?'Type 1+2':'Type 2'),[item.capacity,item.unit].filter(Boolean).join(' '),money(item.price),item.stock==='Low stock'?'Low stock':''].filter(Boolean).join(' · ');
+}
+function reviewQuoteParts(items, done, action) {
+  if(document.getElementById('quote-accessories'))return;
+  const dialog=document.createElement('dialog');
+  dialog.id='quote-accessories';
   dialog.setAttribute('aria-labelledby','accessory-heading');
   document.body.append(dialog);
-  dialog.addEventListener('close', () => dialog.remove(), {once:true});
-  const picks = new Map();
-  let step = 0;
-  function review() {
-    dialog.close();
-    if (!picks.size) return;
-    const current = findProject(project.id);
-    if (!current || (Number(current.quoteRevision)||1) !== revision) return toast('The quote changed. Open Accessories again.', true);
-    editQuoteModal(project.id, [...current.items, ...picks.values()], revision);
+  dialog.addEventListener('close',()=>dialog.remove(),{once:true});
+  const families=Object.entries(quoteSections).flatMap(([section,names])=>names.map(name=>({section,name,variants:db.catalog.filter(item=>quoteKind(item)===name && ['In stock','Low stock'].includes(item.stock))})));
+  const selected=items.map(line=>({...line}));
+  const product=line=>db.catalog.find(item=>item.id===line.catalogId);
+  const kind=line=>quoteKind(product(line));
+  const missing=families.filter(group=>!group.variants.length&&!selected.some(line=>kind(line)===group.name));
+  for(const group of missing)families.splice(families.indexOf(group),1);
+  const total=()=>money(projectTotal({items:selected}));
+  let step=0;
+  function show(){
+    const current=families[step];
+    const summary=selected.map(line=>'<p>'+esc(String(line.qty))+' × '+esc(line.label)+' · '+money(line.qty*line.price)+'</p>').join('');
+    const heading=current?current.name:'Review quotation';
+    dialog.innerHTML='<form><header><strong>'+ (current?current.section+' · '+(step+1)+' of '+families.length:'Accessories and protection')+'</strong><button type="button" id="sunwise-cancel" class="button-quiet" aria-label="Return without saving">×</button></header><progress max="'+(families.length+1)+'" value="'+(step+1)+'"></progress><h2 id="accessory-heading">'+heading+'</h2><details '+(!current?'open':'')+'><summary>Quotation · '+total()+'</summary>'+summary+'</details><section></section><footer><button id="sunwise-back" type="button" class="button-quiet" '+(!step?'disabled':'')+'>Back</button><button id="sunwise-skip" type="button" class="button-secondary">Skip</button><button type="submit" class="button-primary">'+(current?'Next':action)+'</button></footer></form>';
+    const form=dialog.querySelector('form'), host=form.querySelector('section'), skip=form.querySelector('#sunwise-skip');
+    form.querySelector('#sunwise-cancel').onclick=()=>dialog.close();
+    form.querySelector('#sunwise-back').onclick=()=>{step--;show()};
+    if(!current){
+      skip.remove();
+      for(const section of Object.keys(quoteSections)){
+        const absent=missing.filter(row=>row.section===section).map(row=>row.name);
+        if(absent.length)host.innerHTML+='<p>'+section+' unavailable in stock · '+absent.join(', ')+'</p>';
+      }
+      const free=selected.filter(line=>!(Number(line.price)>0));
+      if(free.length)host.innerHTML+='<p class="notice">No selling price for '+free.map(line=>esc(line.label)).join(', ')+'. These items add ₦0 to the total.</p>';
+      const omitted=families.filter(group=>!selected.some(line=>kind(line)===group.name));
+      if(omitted.length)host.innerHTML+='<p>Skipped · '+omitted.map(group=>group.name).join(', ')+'</p>';
+      form.onsubmit=e=>{e.preventDefault();dialog.close();done(selected)};
+    }else{
+      const rows=selected.filter(line=>kind(line)===current.name);
+      const available=current.variants.slice();
+      for(const line of rows)if(!available.includes(product(line)))available.push(product(line));
+      host.innerHTML='<p>Enter a quantity for each size or type you need. Leave the others blank.</p>';
+      if(current.section==='Protection')host.innerHTML+='<p>Confirm circuit ratings and compatibility before using a manual selection.</p>';
+      if(!available.length)host.innerHTML+='<p>No matching items in stock. This item will be skipped.</p>';
+      for(const item of available){
+        const existing=rows.filter(line=>line.catalogId===item.id);
+        for(const line of existing.length?existing:[null]){
+          const label=document.createElement('label');
+          label.className='form-field';
+          label.innerHTML='<span>'+esc(variantLabel(item))+(line?' · Already in quote':'')+'</span><input aria-label="'+esc(current.name)+' quantity" type="number" min="0" step="1" placeholder="Quantity · leave blank to skip">';
+          const input=label.querySelector('input');
+          input.value=line?.qty??'';
+          input.oninput=()=>{
+            if(!input.validity.valid)return;
+            const qty=Number(input.value);
+            let entry=input._entry;
+            if(!qty && entry){selected.splice(selected.indexOf(entry),1);input._entry=null}
+            if(qty && !entry){
+              entry=line||{...quoteLineFromCatalog(item,qty),category:item.category,warrantyYears:item.warrantyYears,label:[item.brand,item.name,item.dimension,item.spec,item.technicalSpecs?.ratedA && item.technicalSpecs.ratedA+' A',item.technicalSpecs?.uc && item.technicalSpecs.uc+' V'].filter(Boolean).join(' ')};
+              input._entry=entry;selected.push(entry);
+            }
+            if(qty)entry.qty=qty;
+            form.querySelector('details').innerHTML='<summary>Quotation · '+total()+'</summary>'+selected.map(row=>'<p>'+esc(String(row.qty))+' × '+esc(row.label)+' · '+money(row.qty*row.price)+'</p>').join('');
+          };
+          input._entry=line;
+          host.append(label);
+        }
+      }
+      skip.textContent=rows.length?'Remove & skip':'Skip';
+      skip.onclick=()=>{for(let i=selected.length-1;i>=0;i--)if(kind(selected[i])===current.name)selected.splice(i,1);step++;show()};
+      form.onsubmit=e=>{e.preventDefault();step++;show()};
+    }
+    dialog.scrollTop=0;
+    const title=dialog.querySelector('h2');title.tabIndex=-1;if(dialog.open)title.focus();
   }
-  function renderStep() {
-    const [name, variants] = groups[step];
-    const saved = picks.get(step);
-    const subtotal = [...picks].reduce((sum,[key,line]) => key === step ? sum : sum + line.price * line.qty, projectTotal(project));
-    dialog.innerHTML = `<form>
-      <header><strong>Accessories · ${step+1} of ${groups.length}</strong><button type="button" class="button-quiet" aria-label="Cancel accessory changes" id="sunwise-cancel">×</button></header>
-      <progress max="${groups.length}" value="${step+1}"></progress>
-      <h2 id="accessory-heading">${esc(name)}</h2>
-      <details><summary>View current quote · ${money(projectTotal(project))}</summary>${project.items.map(line=>`<p>${esc(String(line.qty))} × ${esc(line.label)}</p>`).join('')}</details>
-      <label>Which size or type do you need?
-      <select required>${variants.map((item,i)=>`<option value="${i}" ${saved?.catalogId===item.id?'selected':''}>${esc([item.brand,item.name,item.dimension,item.spec,[item.capacity,item.unit].filter(Boolean).join(' ')].filter(Boolean).join(' · '))} — ${Number(item.price)>0?money(item.price):'Price needed'}</option>`).join('')}</select></label>
-      <small data-variant></small><label>Quantity in inventory units<input type="number" required min="1" step="1" value="${saved?.qty||1}"></label>
-      <output aria-live="polite"></output>
-      <footer><button type="button" class="button-quiet" id="sunwise-back" ${step?'':'disabled'}>Back</button><button type="button" class="button-secondary" id="sunwise-skip">Skip</button><button class="button-primary" type="submit">${step===groups.length-1?'Add & review':'Add & next'}</button></footer>
-      <button type="button" id="sunwise-finish" class="button-quiet">${picks.size?'Review added items':'Finish without adding'}</button>
-    </form>`;
-    const form = dialog.querySelector('form'), select = form.querySelector('select'), qty = form.querySelector('input');
-    const line = () => {
-      const item = variants[select.selectedIndex];
-      const entry = quoteLineFromCatalog(item,qty.valueAsNumber);
-      entry.label = [entry.label,item.spec,[item.capacity,item.unit].filter(Boolean).join(' ')].filter(Boolean).join(' · ');
-      return entry;
-    };
-    form.oninput = () => {
-      const entry = line(), amount = entry.qty * entry.price;
-      form.querySelector('[data-variant]').textContent = select.selectedOptions[0].textContent;
-      form.querySelector('output').textContent = !qty.validity.valid ? 'Enter a whole number above zero.' :
-        entry.price > 0 ? `This item ${money(amount)} · Quote with this item ${money(subtotal+amount)}` : 'Enter a selling price during review. This item currently adds ₦0.';
-    };
-    form.oninput();
-    const advance = () => ++step === groups.length ? review() : renderStep();
-    form.onsubmit = event => { event.preventDefault(); picks.set(step,line()); advance(); };
-    form.querySelector('#sunwise-skip').onclick = () => { picks.delete(step); advance(); };
-    form.querySelector('#sunwise-back').onclick = () => { step--; renderStep(); };
-    form.querySelector('#sunwise-cancel').onclick = () => dialog.close();
-    form.querySelector('#sunwise-finish').onclick = review;
-    if (dialog.open) select.focus();
-  }
-  renderStep();
+  show();
   dialog.showModal();
 }
 
-registerAppHandlerExtension('createProject', next => function(form) {
-  const ids = new Set(db.projects.map(p=>p.id));
-  const result = next(form);
-  const created = db.projects.find(p=>!ids.has(p.id));
-  if (created) queueMicrotask(()=>openQuoteAccessories(created,true));
-  return result;
+function prepareSurveyQuote(form, proceed){
+  if(!form.reportValidity())return;
+  delete form._reviewedQuote;
+  try{
+    const params=sizingParamsFromForm(form), psh=Number(form.elements.psh.value)||4.5;
+    const aggregate=isAggregateSurvey(form), load=aggregate?aggregateLoadValues(form):null;
+    if(load?.error)return toast(load.error,true);
+    const apps=aggregate?null:readAppliances();
+    if(!aggregate&&!apps.length)return toast('Add at least one appliance.',true);
+    const design=aggregate?calculateAggregateDesignForCurrentForm(load.value,psh,params):calculateDesignForCurrentForm(apps,psh,params);
+    lastQuoteSizingWarnings=[];
+    const items=quoteItems(design);
+    reviewQuoteParts(items,lines=>{
+      if(!form.isConnected)return;
+      form._reviewedQuote=lines;
+      proceed();
+    },'Create project & quote');
+  }catch(error){toast(window.SunwiseSurveyEngineering?.friendlySizingError?.(error,form)||error.message,true)}
+}
+registerAppHandlerExtension('quoteItems',next=>function(design){
+  const items=next(design);
+  return document.getElementById('new-project-form')?._reviewedQuote||items;
+});
+registerAppHandlerExtension('saveEditedQuote',next=>function(form){
+  if(form._partsReviewed)return next(form);
+  const lines=[...form.querySelectorAll('.quote-edit-row')].map(row=>{
+    const value=key=>row.querySelector('[name="quote-'+key+'"]')?.value;
+    return {label:value('label'),qty:Number(value('qty')),price:Number(value('price')),cost:Number(value('cost')),catalogId:value('product'),category:value('category'),warrantyYears:value('warranty')||null};
+  });
+  reviewQuoteParts(lines,items=>{
+    if(!form.isConnected)return;
+    form.querySelector('.quote-edit-lines').innerHTML=items.map(quoteEditRow).join('');
+    updateQuoteEditor();
+    if(form.reportValidity())next(form);
+  },'Save revised quotation');
 });
 registerAppHandlerExtension('renderProjectModal', next => function(project) {
   const result = next(project);
@@ -1076,7 +1163,7 @@ registerAppHandlerExtension('renderProjectModal', next => function(project) {
     button.type='button';
     button.className='button-secondary';
     button.dataset.accessories=project.id;
-    button.textContent='＋ Accessories';
+    button.textContent='Accessories & protection';
     edit.before(button);
     const recalc=document.createElement('button');
     recalc.type='button';
@@ -1107,5 +1194,5 @@ document.addEventListener('click', event => {
     return;
   }
   const button = event.target.closest('[data-accessories]');
-  if (button) openQuoteAccessories(findProject(button.dataset.accessories));
+  if (button) {const p=findProject(button.dataset.accessories);if(p)reviewQuoteParts(p.items,items=>{editQuoteModal(p.id,items);const form=document.getElementById('quote-edit-form');if(form)form._partsReviewed=true},'Review in editor')}
 });

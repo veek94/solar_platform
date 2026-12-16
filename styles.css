@@ -488,3 +488,4 @@ a.text-button{text-decoration:none;display:inline-block}
 #quote-accessories output{padding:12px;background:#edf6ea;border-radius:10px}
 #quote-accessories summary{cursor:pointer}
 #quote-accessories h2{margin:0;overflow-wrap:anywhere}
+#quote-accessories section{display:grid;gap:12px;overflow-wrap:anywhere}#quote-accessories section label{gap:6px;padding:12px;background:#f5f8f3;border-radius:10px}#quote-accessories details p{font-size:14px;margin:8px 0}#quote-accessories footer{position:sticky;bottom:0;background:#fff;padding:10px 0;border-top:1px solid #dfe7dd}#quote-accessories h2:focus{outline:none}

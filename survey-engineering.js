@@ -162,6 +162,7 @@
     return window.SunwiseSizing.calculateAggregateLoadDesign(load, chosenPsh, params || currentSizingDefaults(), contextFor(form));
   }
   window.SunwiseSurveyEngineering = Object.freeze({
+    friendlySizingError,
     calculateDesign: calculateDesignForSurvey,
     calculateAggregateLoadDesign: calculateAggregateDesignForSurvey
   });
