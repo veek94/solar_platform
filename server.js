@@ -2125,19 +2125,19 @@ async function handleApi(req, res) {
       const body = await requestJson(req, 35_000_000);
       if (body.consent !== true) return json(res, 400, { error: 'Confirm the AI data processing notice before continuing.' });
       const suppliedFiles = Array.isArray(body.files) ? body.files : body.name ? [{ role: 'combined', name: body.name, contentType: body.contentType, data: body.data }] : [];
-      if (!suppliedFiles.length || suppliedFiles.length > 2) return json(res, 400, { error: 'Choose a price list, a datasheet, or both files.' });
+      if (!suppliedFiles.length || suppliedFiles.length > 8) return json(res, 400, { error: 'Choose up to 8 files total.' });
       const allowedRoles = new Set(['prices', 'datasheet', 'combined']);
-      if (suppliedFiles.some(file => !file || !allowedRoles.has(file.role)) || (suppliedFiles.length === 2 && (new Set(suppliedFiles.map(file => file.role)).size !== 2 || suppliedFiles.some(file => file.role === 'combined')))) return json(res, 400, { error: 'Choose one price list and one datasheet, with no duplicate file types.' });
+      if (suppliedFiles.some(file => !file || !allowedRoles.has(file.role)) || suppliedFiles.filter(file=>file.role==='prices').length>1 || suppliedFiles.filter(file=>file.role==='combined').length>1 || (suppliedFiles.some(file=>file.role==='combined')&&suppliedFiles.length>1)) return json(res, 400, { error: 'Choose one price list and up to seven datasheets, or one combined catalog file.' });
       const parsedFiles = [];
       let totalBytes = 0;
       for (const file of suppliedFiles) {
         const originalName = String(file.name || '').trim().slice(0, 120), filename = originalName.replace(/[\\/\r\n\u0000-\u001f]/g, '_');
         const extension = path.extname(filename).toLowerCase(), encoded = String(file.data || '');
-        if (!filename || !/^[A-Za-z0-9+/]*={0,2}$/.test(encoded) || encoded.length > 33_554_432) return json(res, 413, { error: 'One of the files is too large or invalid. The two files together must be no larger than 24 MB.' });
+        if (!filename || !/^[A-Za-z0-9+/]*={0,2}$/.test(encoded) || encoded.length > 33_554_432) return json(res, 413, { error: 'One file is too large or invalid. Keep all selected files under 24 MB combined.' });
         const bytes = Buffer.from(encoded, 'base64');
         if (!bytes.length || bytes.toString('base64').replace(/=+$/, '') !== encoded.replace(/=+$/, '')) return json(res, 400, { error: 'One of the selected files is empty or invalid.' });
         totalBytes += bytes.length;
-        if (totalBytes > 24 * 1024 * 1024) return json(res, 413, { error: 'The two files together must be no larger than 24 MB.' });
+        if (totalBytes > 24 * 1024 * 1024) return json(res, 413, { error: 'Keep all selected files under 24 MB combined.' });
         const isPdf = extension === '.pdf' && bytes.subarray(0, 5).toString('ascii') === '%PDF-';
         const isJpeg = ['.jpg', '.jpeg'].includes(extension) && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff;
         const isPng = extension === '.png' && bytes.subarray(0, 8).equals(Buffer.from([137,80,78,71,13,10,26,10]));
@@ -2207,9 +2207,9 @@ async function handleApi(req, res) {
             return `${label}: ${file.filename}${location ? ` · ${location}` : ''}`;
           };
           const priceFile = parsedFiles.find(file => file.role === 'prices' || file.role === 'combined');
-          const datasheetFile = parsedFiles.find(file => file.role === 'datasheet' || file.role === 'combined');
           const rawPriceCitation = hasPriceFile ? String(item.priceSourceText || (priceFile?.role==='combined' && item.sourceText) || '').trim() : '';
-          const rawDatasheetCitation = hasDatasheetFile ? String(item.datasheetSourceText || (datasheetFile?.role==='combined' && item.sourceText) || '').trim() : '';
+          const rawDatasheetCitation = hasDatasheetFile ? String(item.datasheetSourceText || (parsedFiles.find(file=>file.role==='combined')?.role==='combined' && item.sourceText) || '').trim() : '';
+          const datasheetFile = parsedFiles.find(file => file.role === 'combined' && rawDatasheetCitation) || parsedFiles.find(file => file.role === 'datasheet' && rawDatasheetCitation.toLowerCase().includes(file.filename.toLowerCase())) || parsedFiles.find(file => file.role === 'datasheet');
           const priceSourceText = rawPriceCitation && priceFile ? citation(priceFile, rawPriceCitation) : '';
           const datasheetSourceText = rawDatasheetCitation && datasheetFile ? citation(datasheetFile, rawDatasheetCitation) : '';
           return { category, brand: String(item.brand || '').trim().slice(0, 80), name: String(item.name || '').trim().slice(0, 120), spec: String(item.spec || '').trim().slice(0, 160), capacity: positiveOrNull(item.capacity), unit: String(item.unit || '').trim().slice(0, 20), warrantyYears: positiveOrNull(item.warrantyYears), purchaseCost: priceSourceText ? positiveOrNull(item.purchaseCost) : null, sellingPrice: priceSourceText ? positiveOrNull(item.sellingPrice) : null, sourceText: String(item.sourceText || '').trim().slice(0, 240), priceSourceText, datasheetSourceText, confidence: Math.max(0, Math.min(1, Number(item.confidence) || 0)), duplicateId, matchReason: duplicateId ? String(item.matchReason || '').trim().slice(0, 180) : '', technicalSpecs: datasheetSourceText ? normalizeCatalogImportTechnicalSpecs(category, item.technicalSpecsJson) : {} };
