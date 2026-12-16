@@ -5,6 +5,14 @@ const test = require('node:test');
 
 const root = path.join(__dirname, '..');
 
+test('appliance backup-window errors use clear, helpful wording', () => {
+  const survey = fs.readFileSync(path.join(root, 'survey-engineering.js'), 'utf8');
+  assert.match(survey, /function friendlySizingError/);
+  assert.match(survey, /The standby time for .* must be 0 to/);
+  assert.match(survey, /Reduce it or choose a longer backup window/);
+  assert.match(survey, /friendlySizingError\(error, form\)/);
+});
+
 test('sizing assumptions and on-site review warning are present in result, customer quote, and print output', () => {
   const survey = fs.readFileSync(path.join(root, 'survey-engineering.js'), 'utf8');
   const server = fs.readFileSync(path.join(root, 'server.js'), 'utf8');

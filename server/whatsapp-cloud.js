@@ -24,7 +24,8 @@ function validWebhookSignature(rawBody, signature, appSecret) {
 
 function normalizeWhatsAppPhone(value) {
   if (typeof value !== 'string' || !/^\+?[0-9\s().-]+$/.test(value.trim())) return '';
-  const digits = value.replace(/\D/g, '');
+  let digits = value.replace(/\D/g, '');
+  if (/^0\d{10}$/.test(digits)) digits = '234' + digits.slice(1);
   return digits.length >= 8 && digits.length <= 15 && digits[0] !== '0' ? `+${digits}` : '';
 }
 

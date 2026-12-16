@@ -32,10 +32,11 @@ test('WhatsApp webhook signature authenticates the exact raw request bytes', () 
   assert.equal(validWebhookSignature(raw, signature, ''), false);
 });
 
-test('WhatsApp phone normalization accepts international formats and rejects ambiguous input', () => {
+test('WhatsApp phone normalization accepts Nigerian local and international formats', () => {
   assert.equal(normalizeWhatsAppPhone('+234 803-123-4567'), '+2348031234567');
   assert.equal(normalizeWhatsAppPhone('234 (803) 123 4567'), '+2348031234567');
-  assert.equal(normalizeWhatsAppPhone('08031234567'), '');
+  assert.equal(normalizeWhatsAppPhone('08031234567'), '+2348031234567');
+  assert.equal(normalizeWhatsAppPhone('0808 343 1852'), '+2348083431852');
   assert.equal(normalizeWhatsAppPhone('call me 2348031234567'), '');
 });
 
@@ -45,6 +46,7 @@ test('WhatsApp sender resolves only to one installer whose same number is verifi
     contactVerification: { phone: { number: '+2348031234567', verifiedAt: '2026-12-01T00:00:00.000Z' } }
   };
   assert.equal(findVerifiedInstallerByWhatsAppPhone([account], '+2348031234567'), account);
+  assert.equal(findVerifiedInstallerByWhatsAppPhone([{ ...account, businessProfile: { phone: '08031234567' } }], '+2348031234567')?.id, account.id);
   assert.equal(findVerifiedInstallerByWhatsAppPhone([{ ...account, contactVerification: {} }], '+2348031234567'), null);
   assert.equal(findVerifiedInstallerByWhatsAppPhone([account, { ...account, id: 'installer-b' }], '+2348031234567'), null);
 });
@@ -117,7 +119,8 @@ test('WhatsApp outbound message builds the Cloud API payload without exposing cr
     messaging_product: 'whatsapp', recipient_type: 'individual', to: '2348031234567',
     type: 'text', text: { body: 'Received' }
   });
-  assert.throws(() => textMessagePayload('08031234567', 'Hello'), /recipient number is invalid/);
+  assert.equal(textMessagePayload('08031234567', 'Hello').to, '2348031234567');
+  assert.throws(() => textMessagePayload('call me 2348031234567', 'Hello'), /recipient number is invalid/);
   await assert.rejects(sendTextMessage({
     phoneNumberId: '1234567890', accessToken: 'private-token', graphApiVersion: 'v99.0',
     to: '+2348031234567', text: 'Received', fetchImpl: async () => ({ ok: false, status: 401 })

@@ -32,6 +32,17 @@
     const aggregate = form?.elements.surveyMode?.value === 'aggregate';
     return { start: number(form, 'backupStart', aggregate ? 18 : 0), end: number(form, 'backupEnd', aggregate ? 2 : 24) };
   }
+  function friendlySizingError(error, form) {
+    const match = /^appliances\[(\d+)\]\.hoursInWindow$/.exec(String(error?.field || ''));
+    if (!match) return error?.message || 'Check the survey values and try again.';
+    const index = Number(match[1]);
+    const row = form?.querySelectorAll('.appliance-item')?.[index];
+    const name = row?.querySelector('[name="appliance-name"]')?.value?.trim() || `Appliance ${index + 1}`;
+    const limits = /\[(\d+(?:\.\d+)?),\s*(\d+(?:\.\d+)?)\]/.exec(String(error.message || ''));
+    const windowChoice = selectedWindow(form);
+    const max = limits ? Number(limits[2]) : window.SunwiseEngineeringSizing.windowHours(windowChoice.start, windowChoice.end).length;
+    return `The standby time for ${name} must be 0 to ${max} hours for this backup window. Reduce it or choose a longer backup window.`;
+  }
   function selectedProfile(form) {
     const pct = key => number(form, `profile${key[0].toUpperCase()}${key.slice(1)}`, { night: 25, day: 50, evening: 25 }[key]);
     const raw = { night: pct('night'), day: pct('day'), evening: pct('evening') };
@@ -196,7 +207,7 @@
     try { const result = next(...args); appendLiveSizingBasis(form); return result; }
     catch (error) {
       const preview = form?.querySelector('#sizing-preview');
-      if (preview) preview.innerHTML = `<div class="notice">${esc(error.message)} Adjust appliance standby hours or expand the backup window.</div>`;
+      if (preview) preview.innerHTML = `<div class="notice">${esc(friendlySizingError(error, form))}</div>`;
     }
   });
 
@@ -205,7 +216,7 @@
     try { const result = next(form); appendLiveSizingBasis(form); return result; }
     catch (error) {
       const preview = form?.querySelector('#sizing-preview');
-      if (preview) preview.innerHTML = `<div class="notice">${esc(error.message)}</div>`;
+      if (preview) preview.innerHTML = `<div class="notice">${esc(friendlySizingError(error, form))}</div>`;
     }
   });
 
@@ -231,7 +242,7 @@
     const profileState = refreshSurveyGuidance(form);
     if (profileState.profile.error) { toast(profileState.profile.error, true); return; }
     const before = new Set(db.projects.map(project => project.id));
-    try { next(form); } catch (error) { toast(error.message || 'Check the backup profile and survey values.', true); return; }
+    try { next(form); } catch (error) { toast(friendlySizingError(error, form), true); return; }
     const project = db.projects.find(candidate => !before.has(candidate.id));
     if (!project) return;
     saveAssumptions(project, form);
@@ -244,7 +255,7 @@
     const project = findProject(form.elements.projectId?.value), previous = project ? structuredClone(project) : null;
     try { next(form); } catch (error) {
       if (project && previous) Object.assign(project, previous);
-      toast(error.message || 'Check the backup profile and survey values.', true);
+      toast(friendlySizingError(error, form), true);
       return;
     }
     if (project) {
