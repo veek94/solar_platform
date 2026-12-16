@@ -95,7 +95,7 @@ test('copilot requires consent, limits actions to safe known workflows, minimize
       ...process.env, NODE_ENV: 'test', HOST: '127.0.0.1', PORT: String(port),
       STORAGE_BACKEND: 'file', DATA_DIR: dataDir, DATABASE_URL: '', TEST_POSTGRES_URL: '',
       DATA_ENCRYPTION_KEY: encryptionKey.toString('base64'), PUBLIC_ORIGIN: '',
-      AI_CALLS_DAILY_LIMIT: '10',
+      AI_CALLS_DAILY_LIMIT: '20',
       OPENAI_API_KEY: 'test-openai-key', OPENAI_TEST_ENDPOINT: `http://127.0.0.1:${aiPort}/v1/responses`
     },
     stdio: ['ignore', 'pipe', 'pipe']
@@ -217,13 +217,38 @@ test('copilot requires consent, limits actions to safe known workflows, minimize
       assert.match(unsafeResult.content, /couldn't safely prepare/i, 'installer is directed to manual quote review');
     }
 
+    const mutationClaimCases = JSON.parse(fs.readFileSync(path.join(__dirname, 'fixtures', 'copilot-mutation-claims.json'), 'utf8'));
+    const safeFailure = 'I can’t confirm that action was completed. Nothing was changed or sent from this chat. Open the relevant account, quote, invoice, or payment screen to review and confirm it.';
+    for (const scenario of mutationClaimCases) {
+      generated.answer = scenario.answer;
+      generated.actions = scenario.actions;
+      response = await fetch(`${url}/api/copilot`, {
+        method: 'POST', headers: requestHeaders,
+        body: JSON.stringify({ prompt: `Please help with this request (${scenario.id}).`, projectId: project.id, currentView: 'projects' })
+      });
+      assert.equal(response.status, 200, `copilot should fail safely for ${scenario.id}`);
+      const claimResult = await response.json();
+      assert.deepEqual(claimResult.actions, [], `rejected actions must not be exposed for ${scenario.id}`);
+      assert.equal(claimResult.content, scenario.expectClaim === false ? scenario.answer : safeFailure, `completion claim handling must be correct for ${scenario.id}`);
+    }
+
+    generated.answer = 'I can explain how to review this in Sunwise.';
+    generated.actions = [];
+    for (let index = 0; index < 3; index++) {
+      response = await fetch(`${url}/api/copilot`, {
+        method: 'POST', headers: requestHeaders,
+        body: JSON.stringify({ prompt: 'Explain the next step.', projectId: null, currentView: 'home' })
+      });
+      assert.equal(response.status, 200, 'requests below the configured daily cap continue to work');
+    }
+
     response = await fetch(`${url}/api/copilot`, {
       method: 'POST', headers: requestHeaders,
       body: JSON.stringify({ prompt: 'Open account settings', projectId: null, currentView: 'home' })
     });
-    assert.equal(response.status, 429, 'a second AI provider call is refused after the daily account cap');
+    assert.equal(response.status, 429, 'an AI provider call is refused after the daily account cap');
     assert.match((await response.json()).error, /daily request limit/);
-    assert.equal(providerCallCount, 10, 'requests over the daily cap do not reach the AI provider');
+    assert.equal(providerCallCount, 20, 'requests over the daily cap do not reach the AI provider');
 
     response = await fetch(`${url}/api/copilot/status`, { headers: cookie });
     const stored = await response.json();

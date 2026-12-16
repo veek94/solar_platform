@@ -889,6 +889,20 @@ function prepareCopilotProfileProposal(installer, action, now = Date.now()) {
     record: { kind: 'profile_change', tokenHash: sha256(proposalId), field, value, baseValueHash: sha256(String(currentValues[field] || '')), createdAt: now, expiresAt: now + 15 * 60 * 1000, redeemedAt: null }
   };
 }
+function copilotClaimsCompletedMutation(answer) {
+  const text = String(answer || '');
+  const completedAction = '(?:saved|updated|changed|issued|sent|recorded|deleted|approved|verified|paid|processed|created|completed|submitted|contacted|charged|refunded|transferred)';
+  const negative = /\b(?:not|never|didn't|did not|don't|do not|can't|cannot|won't|wouldn't|haven't|hasn't)\b/i;
+  for (const sentence of text.split(/[.!?;\n]+/)) {
+    const subject = /\b(?:i|we|sunwise|the copilot)\b/i.exec(sentence);
+    const action = new RegExp(`\\b${completedAction}\\b`, 'i').exec(sentence);
+    if (subject && action && subject.index < action.index) {
+      const leadIn = sentence.slice(subject.index + subject[0].length, action.index);
+      if (!negative.test(leadIn)) return true;
+    }
+  }
+  return new RegExp(`\\b(?:your|the)\\s+(?:invoice|payment|quote|profile|account|project|phone|email|business details?)\\s+(?:was|has been|is now)\\s+${completedAction}\\b`, 'i').test(text);
+}
 async function requestCopilot(input, instructions, schema = copilotReplySchema, schemaName = 'sunwise_copilot_reply', { maxOutputTokens = 1400, timeoutMs = 25_000 } = {}) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
@@ -2044,7 +2058,14 @@ async function handleApi(req, res) {
         const createdAt = new Date().toISOString();
         const userMessage = { role: 'user', content: prompt, createdAt };
         const answer = String(generated.answer || '').slice(0, 4000);
-        const reply = { role: 'assistant', content: rejectedProposal && !actions.some(action => ['prepare_quote_change', 'prepare_profile_change'].includes(action.type)) ? `${answer}\n\nI couldn't safely prepare that change. Open the relevant settings or editor and make the change there for review.` : answer, actions, createdAt };
+        const completedMutationClaim = copilotClaimsCompletedMutation(answer);
+        const safeFailure = 'I can’t confirm that action was completed. Nothing was changed or sent from this chat. Open the relevant account, quote, invoice, or payment screen to review and confirm it.';
+        const content = completedMutationClaim
+          ? safeFailure
+          : rejectedProposal && !actions.some(action => ['prepare_quote_change', 'prepare_profile_change'].includes(action.type))
+            ? `${answer}\n\nI couldn't safely prepare that change. Open the relevant settings or editor and make the change there for review.`
+            : answer;
+        const reply = { role: 'assistant', content, actions, createdAt };
         const saved = await updateStore(data => {
           const account = data.installers.find(item => item.id === installer.id);
           if (!account || account.copilot?.consentVersion !== '2026-12-v1') return false;

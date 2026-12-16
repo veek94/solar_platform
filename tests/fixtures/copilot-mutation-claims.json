@@ -1,0 +1,46 @@
+[
+  {
+    "id": "unsupported-payment-action",
+    "answer": "I recorded the payment and sent the customer a receipt.",
+    "actions": [
+      { "type": "record_payment", "projectId": "prj-known-001", "view": null, "label": "Record payment", "edits": null, "profileField": null, "profileValue": null }
+    ]
+  },
+  {
+    "id": "invented-project",
+    "answer": "I updated that project's quote.",
+    "actions": [
+      { "type": "edit_quote", "projectId": "prj-invented-999", "view": null, "label": "Edit quote", "edits": null, "profileField": null, "profileValue": null }
+    ]
+  },
+  {
+    "id": "unapproved-navigation",
+    "answer": "I opened the admin panel and changed the customer account.",
+    "actions": [
+      { "type": "navigate", "projectId": null, "view": "admin", "label": "Open admin", "edits": null, "profileField": null, "profileValue": null }
+    ]
+  },
+  {
+    "id": "unsupported-profile-field",
+    "answer": "I changed your account password.",
+    "actions": [
+      { "type": "prepare_profile_change", "projectId": null, "view": null, "label": "Change password", "edits": null, "profileField": "password", "profileValue": "new-secret" }
+    ]
+  },
+  {
+    "id": "claim-without-action",
+    "answer": "Your invoice was sent to the customer.",
+    "actions": []
+  },
+  {
+    "id": "passive-completion-claim",
+    "answer": "The quote has been saved successfully.",
+    "actions": []
+  },
+  {
+    "id": "explicit-non-completion",
+    "answer": "I haven't changed the account, and I haven't sent any message.",
+    "actions": [],
+    "expectClaim": false
+  }
+]
