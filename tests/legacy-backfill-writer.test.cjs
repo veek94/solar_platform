@@ -3,7 +3,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { createCipheriv } = require('node:crypto');
-const { backfillLegacyInstaller, sourceHash } = require('../server/db/legacy-backfill');
+const { backfillLegacyInstaller, expectedBackfillCounts, sourceHash, verifyLegacyBackfill } = require('../server/db/legacy-backfill');
 
 const installer = {
   id: '2a8db0b4-d301-41d8-a42e-cc86095c24ce',
@@ -27,7 +27,7 @@ const installer = {
 };
 
 class FakeClient {
-  constructor({ priorHash = null, failOn = '', countMismatchFor = '', financialInvariantFailure = '' } = {}) {
+  constructor({ priorHash = null, failOn = '', countMismatchFor = '', financialInvariantFailure = '', storedMedia = [] } = {}) {
     this.queries = [];
     this.priorHash = priorHash;
     this.failOn = failOn;
@@ -36,11 +36,19 @@ class FakeClient {
     this.insertedCounts = Object.create(null);
     this.countMismatchFor = countMismatchFor;
     this.financialInvariantFailure = financialInvariantFailure;
+    this.storedMedia = structuredClone(storedMedia);
+    if (this.storedMedia.length) this.insertedCounts.sunwise_project_media = this.storedMedia.length;
   }
   async query(sql, values = []) {
     this.queries.push({ sql, values });
     if (this.failOn && sql.includes(this.failOn)) throw new Error('simulated database failure');
     if (sql.includes('SELECT source_sha256')) return { rows: this.priorHash ? [{ source_sha256: this.priorHash }] : [], rowCount: this.priorHash ? 1 : 0 };
+    if (sql.includes('FROM "public"."sunwise_project_media"') && sql.includes('FOR UPDATE')) return { rows: structuredClone(this.storedMedia), rowCount: this.storedMedia.length };
+    if (sql.includes('FROM "public"."sunwise_project_media"') && sql.includes('id = ANY')) {
+      const ids = new Set(values[1] || []);
+      const rows = this.storedMedia.filter(record => ids.has(record.photoId));
+      return { rows: structuredClone(rows), rowCount: rows.length };
+    }
     if (sql.startsWith('SELECT (SELECT COUNT(*)::int')) {
       const rows = Object.fromEntries([...sql.matchAll(/AS "([a-z_]+)"/g)].map(([, table]) => [table, this.insertedCounts[table] || 0]));
       if (this.countMismatchFor) rows[this.countMismatchFor] = (rows[this.countMismatchFor] || 0) + 1;
@@ -53,7 +61,10 @@ class FakeClient {
     const insertedTable = sql.match(/INSERT INTO "[^"]+"\."([a-z_]+)"/)?.[1];
     if (insertedTable) this.insertedCounts[insertedTable] = (this.insertedCounts[insertedTable] || 0) + 1;
     if (sql.includes('INSERT INTO') && sql.includes('"legacy_entity_ids"')) return { rows: [{ canonical_id: values[3] }], rowCount: 1 };
-    if (sql.includes('INSERT INTO') && sql.includes('"legacy_backfills"')) this.markerInserted = true;
+    if (sql.includes('INSERT INTO') && sql.includes('"legacy_backfills"')) {
+      this.markerInserted = true;
+      this.priorHash = values[1];
+    }
     if (sql.includes('RETURNING id')) return { rows: [{ id: values[0] || 'generated-id' }], rowCount: 1 };
     return { rows: [], rowCount: 1 };
   }
@@ -82,6 +93,11 @@ function encryptedIdentityDocument(installerId, slot = 'front') {
   };
 }
 
+function encryptedPngPayload() {
+  const bytes = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
+  return require('../store-crypto').encodeStore({ contentType: 'image/png', data: bytes.toString('base64') }, dataKey).toString('utf8');
+}
+
 test('transactional backfill writes dependencies in order and records a retry receipt', async () => {
   const { client, pool } = fakePool();
   const result = await backfillLegacyInstaller({ pool, installer: structuredClone(installer), ...encryption, schema: 'sunwise_test' });
@@ -98,6 +114,83 @@ test('transactional backfill writes dependencies in order and records a retry re
   ]);
   const payloads = JSON.stringify(client.queries.map(query => query.values));
   assert.doesNotMatch(payloads, /One Example Road|\+2348012345678|\+2348098765432|customer@example\.test/);
+});
+
+test('read-only cutover verification matches the source receipt, row counts, and financial invariants', async () => {
+  const snapshot = structuredClone(installer);
+  const { client, pool } = fakePool();
+  await backfillLegacyInstaller({ pool, installer: snapshot, ...encryption, schema: 'sunwise_test' });
+  const beforeVerification = client.queries.length;
+  const result = await verifyLegacyBackfill({ pool, installer: snapshot, ...encryption, schema: 'sunwise_test' });
+  assert.equal(result.verified, true);
+  assert.equal(result.sourceSha256, sourceHash(snapshot).toString('hex'));
+  assert.deepEqual(result.entityCounts, expectedBackfillCounts({ installer: snapshot, ...encryption }));
+  const verificationQueries = client.queries.slice(beforeVerification);
+  assert.equal(verificationQueries[0].sql, 'BEGIN READ ONLY');
+  assert.ok(verificationQueries.some(query => query.sql.includes('SELECT source_sha256 FROM "sunwise_test"."legacy_backfills"')));
+  assert.ok(verificationQueries.some(query => query.sql.includes('AS "legacy_entity_ids"')));
+  assert.equal(verificationQueries.at(-1).sql, 'COMMIT');
+  assert.equal(verificationQueries.some(query => /\b(INSERT|UPDATE|DELETE|TRUNCATE)\b/i.test(query.sql)), false);
+  assert.equal(client.released, true);
+});
+
+test('read-only cutover verification rejects a changed source snapshot', async () => {
+  const original = structuredClone(installer);
+  const { client, pool } = fakePool();
+  await backfillLegacyInstaller({ pool, installer: original, ...encryption });
+  const changed = structuredClone(original);
+  changed.businessProfile.businessName = 'Changed Solar';
+  await assert.rejects(
+    verifyLegacyBackfill({ pool, installer: changed, ...encryption }),
+    /receipt does not match this source snapshot/
+  );
+  assert.equal(client.queries.at(-1).sql, 'ROLLBACK');
+});
+
+test('read-only cutover verification detects normalized rows changed after backfill', async () => {
+  const snapshot = structuredClone(installer);
+  const { client, pool } = fakePool();
+  await backfillLegacyInstaller({ pool, installer: snapshot, ...encryption });
+  client.countMismatchFor = 'projects';
+  await assert.rejects(
+    verifyLegacyBackfill({ pool, installer: snapshot, ...encryption }),
+    /row-count reconciliation failed for: projects/
+  );
+  assert.equal(client.queries.at(-1).sql, 'ROLLBACK');
+});
+
+test('PostgreSQL media backfill preserves active snapshot media and creates a normalized copy', async () => {
+  const snapshot = structuredClone(installer);
+  const photoId = '4a8db0b4-d301-41d8-a42e-cc86095c24ce';
+  const payload = encryptedPngPayload();
+  snapshot.workspace.projects[0].journal = [{
+    id: 'journal-entry-1', stage: 'Installation complete', note: 'System installed and checked.',
+    createdAt: '2026-12-02T10:00:00.000Z', photos: [{ id: photoId, name: 'Installed system.png', contentType: 'image/png' }]
+  }];
+  const { client, pool } = fakePool({ storedMedia: [{ photoId, projectId: 'project-1', payload }] });
+  const result = await backfillLegacyInstaller({
+    pool, installer: snapshot, ...encryption, dataEncryptionKey: dataKey.toString('base64'), mediaInPostgres: true,
+    mediaRecords: [{ photoId, projectId: 'project-1', payload }]
+  });
+  assert.equal(result.entityCounts.photos, 1);
+  assert.equal(client.insertedCounts.sunwise_project_media, 2);
+  assert.equal(client.storedMedia.length, 1);
+  assert.equal(client.storedMedia[0].photoId, photoId);
+  assert.equal(client.storedMedia[0].projectId, 'project-1');
+  assert.equal(client.queries.filter(query => query.sql.includes('INSERT INTO "public"."sunwise_project_media"')).length, 1);
+  assert.equal(client.queries.some(query => query.sql.startsWith('UPDATE') && query.sql.includes('"sunwise_project_media"')), false);
+  assert.ok(client.queries.some(query => query.sql === 'COMMIT'));
+  const verified = await verifyLegacyBackfill({
+    pool, installer: snapshot, ...encryption, dataEncryptionKey: dataKey.toString('base64'),
+    mediaRecords: [{ photoId, projectId: 'project-1', payload }], requireSourceMediaCopies: true
+  });
+  assert.equal(verified.verified, true);
+  assert.equal(verified.entityCounts.sunwise_project_media, 2);
+  client.storedMedia = [];
+  await assert.rejects(verifyLegacyBackfill({
+    pool, installer: snapshot, ...encryption, dataEncryptionKey: dataKey.toString('base64'),
+    mediaRecords: [{ photoId, projectId: 'project-1', payload }], requireSourceMediaCopies: true
+  }), /Legacy media copies are missing/);
 });
 
 test('transactional backfill preserves and reconciles installer sessions by hash', async () => {

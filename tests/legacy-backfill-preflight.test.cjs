@@ -7,7 +7,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { analyzeLegacyBackfill } = require('../server/db/legacy-backfill-preflight');
 const { encodeStore, loadEncryptionKey } = require('../store-crypto');
-const { readSource } = require('../scripts/preflight-relational-backfill');
+const { readSource, readPostgresSourceMedia } = require('../scripts/preflight-relational-backfill');
 
 function fixture() {
   return {
@@ -300,5 +300,63 @@ test('preflight source reader decodes encrypted snapshots and preserves the sour
     assert.equal(fs.readFileSync(file, 'utf8'), before);
   } finally {
     fs.rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test('PostgreSQL media preflight is read-only and validates all referenced encrypted photos', async () => {
+  const store = fixture();
+  const installer = store.installers[0];
+  const photoId = 'bfe9291c-740b-44a4-a5a2-e9edaf5c64f7';
+  installer.workspace.projects[0].journal = [{
+    id: 'entry-1', stage: 'survey', note: 'Survey complete', createdAt: '2026-12-04T10:00:00.000Z',
+    photos: [{ id: photoId, contentType: 'image/png' }]
+  }];
+  const keyText = Buffer.alloc(32, 7).toString('base64');
+  const payload = encodeStore({ contentType: 'image/png', data: Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]).toString('base64') }, loadEncryptionKey(keyText)).toString('utf8');
+  const queries = [];
+  let released = false;
+  const pool = { async connect() { return {
+    async query(sql, values) {
+      queries.push({ sql, values });
+      if (sql.startsWith('SELECT')) return { rows: [{ photoId, projectId: 'prj-1', payload }], rowCount: 1 };
+      return { rows: [], rowCount: 0 };
+    },
+    release() { released = true; }
+  }; } };
+
+  const records = await readPostgresSourceMedia(pool, 'public', installer, keyText);
+  assert.deepEqual(records.map(record => [record.photoId, record.projectId]), [[photoId, 'prj-1']]);
+  assert.equal(queries[0].sql, 'BEGIN READ ONLY');
+  assert.match(queries[1].sql, /WHERE installer_id = \$1$/);
+  assert.deepEqual(queries[1].values, [installer.id]);
+  assert.equal(queries.at(-1).sql, 'COMMIT');
+  assert.equal(released, true);
+});
+
+test('PostgreSQL media preflight rejects missing, unreferenced, or wrongly mapped photos', async () => {
+  const store = fixture();
+  const installer = store.installers[0];
+  const photoId = 'bfe9291c-740b-44a4-a5a2-e9edaf5c64f7';
+  installer.workspace.projects[0].journal = [{
+    id: 'entry-1', stage: 'survey', note: 'Survey complete', createdAt: '2026-12-04T10:00:00.000Z',
+    photos: [{ id: photoId, contentType: 'image/png' }]
+  }];
+  const cases = [
+    { rows: [], message: /referenced PostgreSQL project photo is missing/ },
+    { rows: [{ photoId: 'a1e9291c-740b-44a4-a5a2-e9edaf5c64f7', projectId: 'prj-1', payload: 'unused' }], message: /does not match the source snapshot/ },
+    { rows: [{ photoId, projectId: 'another-project', payload: 'unused' }], message: /does not match the source snapshot/ }
+  ];
+  for (const scenario of cases) {
+    const queries = [];
+    const pool = { async connect() { return {
+      async query(sql) {
+        queries.push(sql);
+        if (sql.startsWith('SELECT')) return { rows: scenario.rows, rowCount: scenario.rows.length };
+        return { rows: [], rowCount: 0 };
+      },
+      release() {}
+    }; } };
+    await assert.rejects(readPostgresSourceMedia(pool, 'public', installer, ''), scenario.message);
+    assert.equal(queries.at(-1), 'ROLLBACK');
   }
 });

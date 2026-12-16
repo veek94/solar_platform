@@ -16,12 +16,11 @@ async function main(argv = process.argv.slice(2), env = process.env) {
   if (!/^[A-Za-z_][A-Za-z0-9_]{0,62}$/.test(schema)) throw new Error('DATABASE_SCHEMA must be a valid PostgreSQL schema name.');
 
   const store = readSource(argv[0], env.DATA_ENCRYPTION_KEY);
-  const mediaByInstaller = new Map(store.installers.map(installer => [installer.id, readLegacyMediaFiles(installer, {
-    dataDir: env.DATA_DIR,
-    dataEncryptionKey: env.DATA_ENCRYPTION_KEY
-  })]));
+  const mediaByInstaller = new Map(store.installers.map(installer => [installer.id, env.STORAGE_BACKEND === 'postgres'
+    ? []
+    : readLegacyMediaFiles(installer, { dataDir: env.DATA_DIR, dataEncryptionKey: env.DATA_ENCRYPTION_KEY })]));
   const sourceMedia = [...mediaByInstaller.values()].flat();
-  const mediaOptions = env.STORAGE_BACKEND === 'postgres' && sourceMedia.length === 0
+  const mediaOptions = env.STORAGE_BACKEND === 'postgres'
     ? { mediaInPostgres: true, trustMediaInPostgres: true, dataEncryptionKey: env.DATA_ENCRYPTION_KEY || '' }
     : { availableMediaIds: new Set(sourceMedia.map(item => item.photoId)), dataEncryptionKey: env.DATA_ENCRYPTION_KEY || '' };
   const preflight = analyzeLegacyBackfill(store, mediaOptions);

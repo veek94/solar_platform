@@ -14,6 +14,7 @@
     "migrate-to-postgres": "node migrate-to-postgres.js",
     "preflight:relational": "node scripts/preflight-relational-backfill.js",
     "backfill:relational": "node scripts/backfill-relational-postgres.js",
+    "verify:relational": "node scripts/verify-relational-cutover.js",
     "migrate-schema": "node migrate-schema.js",
     "check-invariants": "node scripts/check-invariants.js",
     "benchmark:password": "node scripts/benchmark-password-kdf.js",

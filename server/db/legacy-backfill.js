@@ -7,7 +7,7 @@ const { buildLegacySessionRows } = require('./legacy-sessions');
 const { buildLegacyCoreRows } = require('./legacy-core-rows');
 const { buildLegacyFinancialRows, revisionChains } = require('./legacy-financial-rows');
 const { buildLegacyWorkspaceRows } = require('./legacy-workspace-rows');
-const { derivedLegacyKey, resolveLegacyEntityId } = require('./legacy-ids');
+const { derivedLegacyKey, deterministicLegacyUuid, resolveLegacyEntityId } = require('./legacy-ids');
 const { analyzeLegacyBackfill } = require('./legacy-backfill-preflight');
 const { decryptField } = require('../security');
 const { validatePhotoPayload } = require('./legacy-media');
@@ -36,6 +36,17 @@ function sourceHash(installer, mediaRecords = [], sessions = []) {
     .map(session => ({ hash: String(session.hash || '').toLowerCase(), expires: session.expires }))
     .sort((a, b) => a.hash.localeCompare(b.hash));
   return createHash('sha256').update(stableJson({ installer, mediaDigests, sessionState })).digest();
+}
+
+function uniqueMediaRecords(records = []) {
+  const bySource = new Map();
+  for (const record of records) {
+    const key = `${record.projectId}\0${record.photoId}`;
+    const previous = bySource.get(key);
+    if (previous && previous.payload !== record.payload) throw new Error('Source media copies differ; reconcile them before relational backfill.');
+    bySource.set(key, record);
+  }
+  return [...bySource.values()];
 }
 
 function comparableTimestamp(value) {
@@ -215,52 +226,165 @@ async function verifyBackfillFinancialInvariants(client, schema, installerId) {
   }
 }
 
-async function mapLegacyIds(client, installer, workspace, schema) {
-  const map = new Map();
-  const add = async (entity, legacyId) => {
+function legacyIdEntries(installer, workspace) {
+  const entries = new Map();
+  const add = (entity, legacyId) => {
     const key = `${entity}\0${legacyId}`;
-    if (!map.has(key)) map.set(key, await resolveLegacyEntityId(client, installer.id, entity, legacyId, { schema }));
+    if (!entries.has(key)) entries.set(key, { entity, legacyId });
   };
-  for (const item of workspace.catalog) await add('catalog_item', item.id);
+  for (const item of workspace.catalog) add('catalog_item', item.id);
   for (const project of workspace.projects) {
-    await add('customer', String(project.customerId || '').trim() || project.id);
-    await add('project', project.id);
-    await add('quote', derivedLegacyKey('project-quote', project.id));
+    add('customer', String(project.customerId || '').trim() || project.id);
+    add('project', project.id);
+    add('quote', derivedLegacyKey('project-quote', project.id));
     const quoteVersionCount = Array.isArray(project.revisions) ? project.revisions.length + 1 : 1;
-    for (let revision = 1; revision <= quoteVersionCount; revision += 1) {
-      await add('quote_version', derivedLegacyKey('project-quote-version', project.id, revision));
-    }
-    if (project.design && typeof project.design === 'object') await add('design', project.id);
-    if (project.customerAccess) await add('customer_link', project.id);
+    for (let revision = 1; revision <= quoteVersionCount; revision += 1) add('quote_version', derivedLegacyKey('project-quote-version', project.id, revision));
+    if (project.design && typeof project.design === 'object') add('design', project.id);
+    if (project.customerAccess) add('customer_link', project.id);
     for (let index = 0; index < (project.customerMessages || []).length; index += 1) {
-      await add('message', derivedLegacyKey('customer-message', project.id, index + 1));
+      add('message', derivedLegacyKey('customer-message', project.id, index + 1));
     }
     for (let index = 0; index < (project.journal || []).length; index += 1) {
       const entry = project.journal[index];
       const entryKey = typeof entry?.id === 'string' && entry.id.trim() ? entry.id : derivedLegacyKey('journal-entry', project.id, index + 1);
-      await add('journal_entry', entryKey);
-      for (const photo of entry?.photos || []) await add('project_photo', String(photo?.id || ''));
+      add('journal_entry', entryKey);
+      for (const photo of entry?.photos || []) add('project_photo', String(photo?.id || ''));
     }
   }
   for (const chain of revisionChains(workspace.invoices)) {
-    await add('quote', derivedLegacyKey('invoice-quote', chain[0].id));
+    add('quote', derivedLegacyKey('invoice-quote', chain[0].id));
     for (const invoice of chain) {
-      await add('quote_version', derivedLegacyKey('invoice-quote-version', invoice.id));
-      await add('invoice', invoice.id);
-      await add('invoice_stage', derivedLegacyKey('invoice-stage', invoice.id, 1));
+      add('quote_version', derivedLegacyKey('invoice-quote-version', invoice.id));
+      add('invoice', invoice.id);
+      add('invoice_stage', derivedLegacyKey('invoice-stage', invoice.id, 1));
     }
     const leaf = chain.at(-1);
     for (let index = 0; index < (leaf.payments || []).length; index += 1) {
-      await add('payment', derivedLegacyKey('payment', leaf.id, index + 1));
+      add('payment', derivedLegacyKey('payment', leaf.id, index + 1));
     }
     for (let index = 0; index < (leaf.paymentNotices || []).length; index += 1) {
-      await add('notice', derivedLegacyKey('payment-notice', leaf.id, index + 1));
+      add('notice', derivedLegacyKey('payment-notice', leaf.id, index + 1));
     }
   }
   if (installer.copilot) {
     // Copilot state is keyed by installer_id; no additional legacy entity ID is needed.
   }
+  return [...entries.values()];
+}
+
+async function mapLegacyIds(client, installer, workspace, schema) {
+  const map = new Map();
+  for (const { entity, legacyId } of legacyIdEntries(installer, workspace)) {
+    map.set(`${entity}\0${legacyId}`, await resolveLegacyEntityId(client, installer.id, entity, legacyId, { schema }));
+  }
   return map;
+}
+
+function expectedBackfillCounts({ installer, sessions = [], fieldKeys, activeKid, dataEncryptionKey = '', mediaRecords = [], storedMediaCount = 0, now = Date.now() }) {
+  const workspace = installer.workspace;
+  const idEntries = legacyIdEntries(installer, workspace);
+  const idMap = new Map(idEntries.map(({ entity, legacyId }) => [
+    `${entity}\0${legacyId}`,
+    deterministicLegacyUuid(installer.id, entity, legacyId)
+  ]));
+  const installerState = buildLegacyInstallerState(installer, { fieldKeys, activeKid, dataEncryptionKey });
+  const sessionRows = buildLegacySessionRows(installer.id, sessions, { now });
+  const core = buildLegacyCoreRows(installer, { fieldKeys, activeKid, idMap });
+  const catalogIds = new Map(workspace.catalog.map((item, index) => [item.id, core.catalogItems[index].id]));
+  const financial = buildLegacyFinancialRows(installer.id, workspace, { catalogIds, idMap });
+  const workspaceRows = buildLegacyWorkspaceRows(installer, { catalogIds, idMap, fieldKeys, activeKid });
+  const photoKeys = new Set(mediaRecords.map(record => `${record.projectId}\0${record.photoId}`));
+  const photos = workspaceRows.photos.map(photo => `${photo.source_project_id}\0${photo.legacy_photo_id}`);
+  if (photos.some(key => !photoKeys.has(key))) throw new Error('A project journal photo is missing from the source media store.');
+  return {
+    installers: 1,
+    sessions: sessionRows.length,
+    customers: core.customers.length,
+    catalog_items: core.catalogItems.length,
+    projects: core.projects.length,
+    project_appliances: core.appliances.length,
+    designs: core.designs.length,
+    quotes: financial.quotes.length,
+    quote_versions: financial.quoteVersions.length,
+    quote_lines: financial.quoteLines.length,
+    invoices: financial.invoices.length,
+    invoice_stages: financial.invoiceStages.length,
+    payments: financial.payments.length,
+    customer_links: workspaceRows.customerLinks.length,
+    messages: workspaceRows.messages.length,
+    notices: workspaceRows.notices.length,
+    project_journal_entries: workspaceRows.journalEntries.length,
+    project_photos: workspaceRows.photos.length,
+    sunwise_project_media: workspaceRows.photos.length + storedMediaCount,
+    installer_preferences: 1,
+    copilot_state: workspaceRows.copilotState ? 1 : 0,
+    installer_account_state: 1,
+    installer_identity_submissions: installerState.identitySubmission ? 1 : 0,
+    legacy_entity_ids: idEntries.length
+  };
+}
+
+async function verifyLegacyBackfill({ pool, installer, sessions = [], fieldKeys, activeKid, schema = 'public', mediaRecords = [], dataEncryptionKey = '', requireSourceMediaCopies = false, now = Date.now() }) {
+  if (!pool || typeof pool.connect !== 'function') throw new Error('A PostgreSQL pool is required.');
+  const schemaIdentifier = quoteIdentifier(schema);
+  const installerSessions = sessions.filter(session => String(session?.installerId || '').toLowerCase() === installer.id.toLowerCase());
+  mediaRecords = uniqueMediaRecords(mediaRecords);
+  const mediaIds = new Set(mediaRecords.map(record => record.photoId));
+  const preflight = analyzeLegacyBackfill({ installers: [installer], sessions: installerSessions }, {
+    availableMediaIds: mediaIds, dataEncryptionKey, now
+  });
+  if (!preflight.readyForMapping) {
+    const codes = [...new Set(preflight.blockers.map(item => item.code))].join(', ');
+    throw new Error(`Legacy installer data is not safe to verify (${codes}). Run the read-only preflight for row details.`);
+  }
+  const mediaKey = loadEncryptionKey(dataEncryptionKey);
+  const photoReferences = installer.workspace.projects.flatMap(project =>
+    (project.journal || []).flatMap(entry => (entry.photos || []).map(photo => ({ projectId: project.id, photoId: photo.id })))
+  );
+  const mediaBySource = new Map(mediaRecords.map(record => [`${record.projectId}\0${record.photoId}`, record]));
+  for (const reference of photoReferences) {
+    const media = mediaBySource.get(`${reference.projectId}\0${reference.photoId}`);
+    if (!media) throw new Error('A project journal photo is missing from the source media store.');
+    validatePhotoPayload(media.payload, mediaKey);
+  }
+  const digest = sourceHash(installer, mediaRecords, installerSessions);
+  const expected = expectedBackfillCounts({ installer, sessions: installerSessions, fieldKeys, activeKid, dataEncryptionKey, mediaRecords, now });
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN READ ONLY');
+    const receipt = await client.query(
+      `SELECT source_sha256 FROM ${schemaIdentifier}."legacy_backfills" WHERE installer_id = $1`,
+      [installer.id]
+    );
+    if (!receipt.rows[0]) throw new Error('No relational backfill receipt exists for this installer.');
+    if (!Buffer.from(receipt.rows[0].source_sha256).equals(digest)) {
+      throw new Error('The relational backfill receipt does not match this source snapshot. Reconcile before cutover.');
+    }
+    const photoIds = [...new Set(mediaRecords.map(record => record.photoId))];
+    const sourceRows = photoIds.length ? await client.query(
+      `SELECT id::text AS "photoId", project_id AS "projectId", payload
+       FROM ${schemaIdentifier}."sunwise_project_media" WHERE installer_id = $1 AND id = ANY($2::uuid[])`,
+      [installer.id, photoIds]
+    ) : { rows: [] };
+    const sourceByKey = new Map(mediaRecords.map(record => [`${record.projectId}\0${record.photoId}`, record]));
+    for (const row of sourceRows.rows) {
+      const source = sourceByKey.get(`${row.projectId}\0${row.photoId}`);
+      if (!source || source.payload !== row.payload) throw new Error('Stored source media does not match the verified backup. Reconcile before cutover.');
+    }
+    if (requireSourceMediaCopies && sourceRows.rows.length !== mediaRecords.length) {
+      throw new Error('Legacy media copies are missing while the snapshot-backed application still depends on them. Reconcile before cutover.');
+    }
+    expected.sunwise_project_media += sourceRows.rows.length;
+    await verifyBackfillCounts(client, schemaIdentifier, installer.id, expected);
+    await verifyBackfillFinancialInvariants(client, schemaIdentifier, installer.id);
+    await client.query('COMMIT');
+    return { installerId: installer.id, verified: true, sourceSha256: digest.toString('hex'), entityCounts: expected };
+  } catch (error) {
+    try { await client.query('ROLLBACK'); } catch {}
+    throw error;
+  } finally {
+    client.release();
+  }
 }
 
 async function insertInstaller(client, schema, installer, row, fieldKeys) {
@@ -290,6 +414,19 @@ async function insertSessionRows(client, schema, rows) {
   }
 }
 
+async function persistMediaRows(client, schema, installerId, sourceMedia, photoRows) {
+  const photoBySource = new Map(photoRows.map(row => [`${row.source_project_id}\0${row.legacy_photo_id}`, row]));
+  const mediaRows = [];
+  for (const record of sourceMedia) {
+    const key = `${record.projectId}\0${record.photoId}`;
+    const photo = photoBySource.get(key);
+    if (!photo || typeof record.payload !== 'string' || !record.payload) throw new Error('Legacy journal media payload cannot be mapped.');
+    mediaRows.push({ id: photo.id, installer_id: installerId, project_id: photo.project_id, payload: record.payload });
+  }
+  await insertRows(client, `${schema}."sunwise_project_media"`, mediaRows);
+  return mediaRows.length;
+}
+
 async function backfillLegacyInstaller({ pool, installer, sessions = [], fieldKeys, activeKid, schema = 'public', mediaRecords = [], mediaInPostgres = false, dataEncryptionKey = '' }) {
   if (!pool || typeof pool.connect !== 'function') throw new Error('A PostgreSQL pool is required.');
   const schemaIdentifier = quoteIdentifier(schema);
@@ -297,7 +434,7 @@ async function backfillLegacyInstaller({ pool, installer, sessions = [], fieldKe
   const photoIds = new Set(mediaRecords.map(record => record.photoId));
   const installerSessions = sessions.filter(session => String(session?.installerId || '').toLowerCase() === installer.id.toLowerCase());
   const report = analyzeLegacyBackfill({ installers: [installer], sessions: installerSessions }, {
-    ...(mediaInPostgres && !mediaRecords.length
+    ...(mediaInPostgres
       ? { mediaInPostgres: true, trustMediaInPostgres: true }
       : { availableMediaIds: photoIds }),
     dataEncryptionKey,
@@ -316,14 +453,27 @@ async function backfillLegacyInstaller({ pool, installer, sessions = [], fieldKe
     await client.query('BEGIN');
     await client.query('SELECT pg_advisory_xact_lock(hashtext($1))', [`sunwise-legacy-backfill:${schema}:${installer.id}`]);
     const photoReferences = installer.workspace.projects.flatMap(project => (project.journal || []).flatMap(entry => (entry.photos || []).map(photo => ({ projectId: project.id, photoId: photo.id }))));
-    let sourceMedia = mediaRecords;
-    if (!sourceMedia.length && photoReferences.length) {
+    let storedMedia = [];
+    {
       const result = await client.query(
-        `SELECT id::text AS id, project_id, payload FROM ${schemaIdentifier}."sunwise_project_media" WHERE installer_id = $1 AND id = ANY($2::uuid[]) AND project_id = ANY($3::text[])`,
-        [installer.id, [...new Set(photoReferences.map(photo => photo.photoId))], [...new Set(photoReferences.map(photo => photo.projectId))]]
+        `SELECT id::text AS "photoId", project_id AS "projectId", payload
+         FROM ${schemaIdentifier}."sunwise_project_media" WHERE installer_id = $1 FOR UPDATE`,
+        [installer.id]
       );
-      sourceMedia = result.rows.map(row => ({ photoId: row.id, projectId: row.project_id, payload: row.payload }));
+      storedMedia = result.rows;
+      const referenceKeys = new Set(photoReferences.map(photo => `${photo.projectId}\0${photo.photoId}`));
+      if (storedMedia.some(record => !referenceKeys.has(`${record.projectId}\0${record.photoId}`))) {
+        throw new Error('PostgreSQL contains unreferenced project media; reconcile it before relational backfill.');
+      }
     }
+    const mediaBySource = new Map();
+    for (const record of [...storedMedia, ...mediaRecords]) {
+      const key = `${record.projectId}\0${record.photoId}`;
+      const previous = mediaBySource.get(key);
+      if (previous && previous.payload !== record.payload) throw new Error('Source media copies differ; reconcile them before relational backfill.');
+      mediaBySource.set(key, record);
+    }
+    const sourceMedia = [...mediaBySource.values()];
     if (photoReferences.length) {
       const mediaKey = loadEncryptionKey(dataEncryptionKey);
       for (const media of sourceMedia) validatePhotoPayload(media.payload, mediaKey);
@@ -372,13 +522,7 @@ async function backfillLegacyInstaller({ pool, installer, sessions = [], fieldKe
     await insertRows(client, `${schemaIdentifier}."notices"`, workspaceRows.notices);
     await insertRows(client, `${schemaIdentifier}."project_journal_entries"`, workspaceRows.journalEntries);
     await insertRows(client, `${schemaIdentifier}."project_photos"`, workspaceRows.photos.map(({ legacy_photo_id, source_project_id, photo_index, ...row }) => row));
-    const photoRowBySource = new Map(workspaceRows.photos.map(row => [`${row.source_project_id}\0${row.legacy_photo_id}`, row]));
-    const mediaRows = sourceMedia.map(record => {
-      const photo = photoRowBySource.get(`${record.projectId}\0${record.photoId}`);
-      if (!photo || typeof record.payload !== 'string' || !record.payload) throw new Error('Legacy journal media payload cannot be mapped.');
-      return { id: photo.id, installer_id: installer.id, project_id: photo.project_id, payload: record.payload };
-    });
-    await insertRows(client, `${schemaIdentifier}."sunwise_project_media"`, mediaRows);
+    const mediaRowCount = await persistMediaRows(client, schemaIdentifier, installer.id, sourceMedia, workspaceRows.photos);
     await insertRows(client, `${schemaIdentifier}."installer_preferences"`, [workspaceRows.preferences]);
     await insertRows(client, `${schemaIdentifier}."copilot_state"`, workspaceRows.copilotState ? [workspaceRows.copilotState] : []);
 
@@ -401,7 +545,7 @@ async function backfillLegacyInstaller({ pool, installer, sessions = [], fieldKe
       notices: workspaceRows.notices.length,
       project_journal_entries: workspaceRows.journalEntries.length,
       project_photos: workspaceRows.photos.length,
-      sunwise_project_media: mediaRows.length,
+      sunwise_project_media: storedMedia.length + mediaRowCount,
       installer_preferences: 1,
       copilot_state: workspaceRows.copilotState ? 1 : 0,
       installer_account_state: 1,
@@ -424,4 +568,7 @@ async function backfillLegacyInstaller({ pool, installer, sessions = [], fieldKe
   }
 }
 
-module.exports = { backfillLegacyInstaller, sourceHash, stableJson, insertRows, ensureEmptyInstallerDataset };
+module.exports = {
+  backfillLegacyInstaller, verifyLegacyBackfill, expectedBackfillCounts, sourceHash, stableJson, uniqueMediaRecords,
+  insertRows, ensureEmptyInstallerDataset, persistMediaRows
+};
