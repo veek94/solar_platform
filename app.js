@@ -305,10 +305,10 @@ function filterCatalog(){
   const count=document.getElementById('catalog-count');
   if(count)count.textContent=(cat||q?visible+' of ':'')+cards.length+(cards.length===1?' item':' items');
   grid.querySelector('[data-no-results]')?.remove();
-  if(cards.length&&!visible)grid.insertAdjacentHTML('beforeend','<div class="empty-state" data-no-results>No inventory items match. <button type="button" class="button-secondary" data-clear-inventory>Clear filters</button></div>');
+  if(cards.length&&!visible)grid.insertAdjacentHTML('beforeend','<div class="empty-state" data-no-results>No inventory items match. <button type="button" class="button-secondary" id="sunwise-clear-inventory">Clear filters</button></div>');
 }
 document.addEventListener('click',event=>{
-  if(!event.target.closest('[data-clear-inventory]'))return;
+  if(!event.target.closest('#sunwise-clear-inventory'))return;
   document.getElementById('catalog-filter').value='';
   document.getElementById('catalog-search').value='';
   filterCatalog();
@@ -1024,7 +1024,7 @@ function openQuoteAccessories(project, automatic = false) {
     const saved = picks.get(step);
     const subtotal = [...picks].reduce((sum,[key,line]) => key === step ? sum : sum + line.price * line.qty, projectTotal(project));
     dialog.innerHTML = `<form>
-      <header><strong>Accessories · ${step+1} of ${groups.length}</strong><button type="button" class="button-quiet" aria-label="Cancel accessory changes" data-cancel>×</button></header>
+      <header><strong>Accessories · ${step+1} of ${groups.length}</strong><button type="button" class="button-quiet" aria-label="Cancel accessory changes" id="sunwise-cancel">×</button></header>
       <progress max="${groups.length}" value="${step+1}"></progress>
       <h2 id="accessory-heading">${esc(name)}</h2>
       <details><summary>View current quote · ${money(projectTotal(project))}</summary>${project.items.map(line=>`<p>${esc(String(line.qty))} × ${esc(line.label)}</p>`).join('')}</details>
@@ -1032,8 +1032,8 @@ function openQuoteAccessories(project, automatic = false) {
       <select required>${variants.map((item,i)=>`<option value="${i}" ${saved?.catalogId===item.id?'selected':''}>${esc([item.brand,item.name,item.dimension,item.spec,[item.capacity,item.unit].filter(Boolean).join(' ')].filter(Boolean).join(' · '))} — ${Number(item.price)>0?money(item.price):'Price needed'}</option>`).join('')}</select></label>
       <small data-variant></small><label>Quantity in inventory units<input type="number" required min="1" step="1" value="${saved?.qty||1}"></label>
       <output aria-live="polite"></output>
-      <footer><button type="button" class="button-quiet" data-back ${step?'':'disabled'}>Back</button><button type="button" class="button-secondary" data-skip>Skip</button><button class="button-primary" type="submit">${step===groups.length-1?'Add & review':'Add & next'}</button></footer>
-      <button type="button" data-finish class="button-quiet">${picks.size?'Review added items':'Finish without adding'}</button>
+      <footer><button type="button" class="button-quiet" id="sunwise-back" ${step?'':'disabled'}>Back</button><button type="button" class="button-secondary" id="sunwise-skip">Skip</button><button class="button-primary" type="submit">${step===groups.length-1?'Add & review':'Add & next'}</button></footer>
+      <button type="button" id="sunwise-finish" class="button-quiet">${picks.size?'Review added items':'Finish without adding'}</button>
     </form>`;
     const form = dialog.querySelector('form'), select = form.querySelector('select'), qty = form.querySelector('input');
     const line = () => {
@@ -1051,10 +1051,10 @@ function openQuoteAccessories(project, automatic = false) {
     form.oninput();
     const advance = () => ++step === groups.length ? review() : renderStep();
     form.onsubmit = event => { event.preventDefault(); picks.set(step,line()); advance(); };
-    form.querySelector('[data-skip]').onclick = () => { picks.delete(step); advance(); };
-    form.querySelector('[data-back]').onclick = () => { step--; renderStep(); };
-    form.querySelector('[data-cancel]').onclick = () => dialog.close();
-    form.querySelector('[data-finish]').onclick = review;
+    form.querySelector('#sunwise-skip').onclick = () => { picks.delete(step); advance(); };
+    form.querySelector('#sunwise-back').onclick = () => { step--; renderStep(); };
+    form.querySelector('#sunwise-cancel').onclick = () => dialog.close();
+    form.querySelector('#sunwise-finish').onclick = review;
     if (dialog.open) select.focus();
   }
   renderStep();

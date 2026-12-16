@@ -41,15 +41,15 @@ test('Today dashboard modules are shipped, publicly served, and ordered after pr
   assert.ok(html.indexOf('workspace-features.js') < html.indexOf('workspace-today.js'), 'WhatsApp project actions extend the fully rendered project link card');
   assert.match(server, /'shared\/today-queue\.js'/);
   assert.match(server, /'workspace-today\.js'/);
-  assert.match(serviceWorker, /styles\.css\?v=119/);
-  assert.match(html, /styles\.css\?v=119/);
-  assert.match(serviceWorker, /app\.js\?v=123/);
-  assert.match(html, /app\.js\?v=123/);
+  assert.match(serviceWorker, /styles\.css\?v=121/);
+  assert.match(html, /styles\.css\?v=121/);
+  assert.match(serviceWorker, /app\.js\?v=126/);
+  assert.match(html, /app\.js\?v=126/);
   assert.match(serviceWorker, /startup\.js\?v=2/);
   assert.match(html, /startup\.js\?v=2/);
-  assert.match(serviceWorker, /sunwise-shell-v138/);
-  assert.match(serviceWorker, /survey-engineering\.js\?v=3/);
-  assert.match(html, /survey-engineering\.js\?v=3/);
+  assert.match(serviceWorker, /sunwise-shell-v139/);
+  assert.match(serviceWorker, /survey-engineering\.js\?v=4/);
+  assert.match(html, /survey-engineering\.js\?v=4/);
   assert.ok(html.indexOf('workspace-features.js') < html.indexOf('payment-match.js') && html.indexOf('payment-match.js') < html.indexOf('workspace-today.js'), 'payment matching extends the invoice screen after base features load');
   assert.match(server, /'payment-match\.js'/);
   assert.match(server, /'payment-match\.css'/);
@@ -58,8 +58,8 @@ test('Today dashboard modules are shipped, publicly served, and ordered after pr
   assert.match(serviceWorker, /account-settings\.js\?v=13/);
   assert.match(html, /account-settings\.js\?v=13/);
   assert.match(serviceWorker, /workspace-today\.js\?v=4/);
-  assert.match(serviceWorker, /workspace-features\.js\?v=11/);
-  assert.match(html, /workspace-features\.js\?v=11/);
+  assert.match(serviceWorker, /workspace-features\.js\?v=13/);
+  assert.match(html, /workspace-features\.js\?v=13/);
 });
 
 test('nested dialogs expose a back action that restores the prior dialog', () => {
@@ -1228,7 +1228,7 @@ test('AI features fail closed when no provider key is configured and load only i
   response = await api(server, '/api/catalog/import-preview', { method: 'POST', cookie, body: { consent: true, name: 'supplier.xlsx', contentType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', data: 'UEsDBA==' } });
   assert.equal(response.response.status, 503);
   const html = await (await fetch(`${server.base}/workspace`)).text();
-  assert.match(html, /workspace-features\.js\?v=11/);
+  assert.match(html, /workspace-features\.js\?v=13/);
   for (const route of ['/workspace-features.js', '/api/copilot/status']) {
     const result = route.startsWith('/api/') ? await api(server, route, { cookie }) : { response: await fetch(`${server.base}${route}`) };
     assert.equal(result.response.status, 200, `${route} must be available`);
@@ -1293,7 +1293,7 @@ test('catalog image import sends a Responses API vision request and gives a usab
   providerResponseMode = 'valid';
   response = await api(server, '/api/catalog/import-preview', { method: 'POST', cookie, body });
   assert.equal(response.response.status, 422);
-  assert.match(response.data.error, /could not process this file/i);
+  assert.match(response.data.error, /could not process these files/i);
 });
 
 test('installer password changes verify the current password and revoke other sessions', async t => {
@@ -1706,7 +1706,7 @@ test('workspace save feedback waits for a confirmed result', async () => {
   const html = fs.readFileSync(path.join(root, 'index.html'), 'utf8');
   const worker = fs.readFileSync(path.join(root, 'service-worker.js'), 'utf8');
   const css = fs.readFileSync(path.join(root, 'action-feedback.css'), 'utf8');
-  assert.ok(html.indexOf('/action-feedback.js?v=1') > 0 && html.indexOf('/action-feedback.js?v=1') < html.indexOf('/app.js?v=123'));
+  assert.ok(html.indexOf('/action-feedback.js?v=1') > 0 && html.indexOf('/action-feedback.js?v=1') < html.indexOf('/app.js?v=126'));
   assert.match(worker, /action-feedback\.css\?v=1.*action-feedback\.js\?v=1/);
   assert.match(css, /prefers-reduced-motion: no-preference/);
   const start = app.indexOf('function setWorkspaceSyncStatus(');
@@ -2553,7 +2553,7 @@ test('inventory terminology is consistent while installation-stage API values st
   assert.match(index, /My inventory/);
   assert.match(app, /pageHead\('YOUR BUSINESS','Inventory'/);
   assert.match(app, /Add inventory item/);
-  assert.match(workspace, /Import inventory from a file/);
+  assert.match(workspace, /Import price list and datasheet/);
   assert.match(workspace, /\['equipment', 'Inventory purchased'\]/);
   assert.match(app, /Preparing equipment'\?'Preparing inventory'/);
   assert.match(server, /Preparing equipment/);

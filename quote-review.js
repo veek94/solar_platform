@@ -443,7 +443,7 @@
       if (inv?.ready && bat?.ready && Number(battery.line.qty) > 1) warnings.push('Battery quantity is estimated from kWh capacity. Confirm that the quoted quantity and its series/parallel arrangement are approved for the inverter and battery BMS.');
     }
 
-    if (electricalRows.some(row => row.product.category === 'Cable')) warnings.push('Cable choices use the entered route length and recorded cable ampacity. Confirm installation method, temperature derating, voltage drop, fault level, and local requirements before issue.');
+    if (electricalRows.some(row => row.product.category === 'Cable')) warnings.push('Sunwise uses the entered route and approved current rating. It does not calculate cable ampacity from site conditions. Confirm installation method, temperature derating, voltage drop, fault level, and local requirements before issue.');
     if (electricalRows.some(row => row.product.category === 'Breaker')) warnings.push('Breaker selections are preliminary inventory matches. Verify the correct circuit role, manufacturer limits, protection coordination, fault level, installation conditions, and applicable standards with a qualified engineer.');
     if (!inverter) warnings.push(`No in-stock inverter was selected for the ${Number(design.inverter) || 'calculated'} kVA recommendation.`);
     if (!panelRows.length) warnings.push('No catalog solar panel is linked to this quote, so PV voltage and array compatibility could not be checked.');
