@@ -1,7 +1,7 @@
 importScripts('./survey-outbox-core.js?v=1');
 
-const CACHE_NAME = 'sunwise-shell-v140';
-const APP_FILES = ['./', './index.html', './landing.html', './landing.js', './styles.css?v=122', './payment-match.css?v=1', './startup.js?v=2', './dashboard-greeting.js', './shared/sizing.js?v=2', './shared/utils.js?v=1', './shared/today-queue.js?v=1', './sizing-core.js?v=4', './catalog-specs.js?v=4', './shared/catalog-validation.js?v=3', './quote-review.js?v=5', './action-feedback.css?v=1', './action-feedback.js?v=1', './app.js?v=127', './payment-match.js?v=2', './workspace-today.js?v=4', './account-settings.js?v=13', './catalog-restore.js', './workspace-features.js?v=13', './survey-engineering.js?v=5', './survey-outbox-core.js?v=1', './survey-outbox.js?v=3', './peak-sun-hours.json', './manifest.webmanifest', './sunwise-icon.svg', './robots.txt'];
+const CACHE_NAME = 'sunwise-shell-v141';
+const APP_FILES = ['./', './index.html', './landing.html', './landing.js', './styles.css?v=122', './payment-match.css?v=1', './startup.js?v=2', './dashboard-greeting.js', './shared/sizing.js?v=2', './shared/utils.js?v=1', './shared/today-queue.js?v=1', './sizing-core.js?v=4', './catalog-specs.js?v=4', './shared/catalog-validation.js?v=4', './quote-review.js?v=5', './action-feedback.css?v=1', './action-feedback.js?v=1', './app.js?v=128', './payment-match.js?v=2', './workspace-today.js?v=4', './account-settings.js?v=13', './catalog-restore.js', './workspace-features.js?v=13', './survey-engineering.js?v=5', './survey-outbox-core.js?v=1', './survey-outbox.js?v=3', './peak-sun-hours.json', './manifest.webmanifest', './sunwise-icon.svg', './robots.txt'];
 
 self.addEventListener('install', event => {
   event.waitUntil(caches.open(CACHE_NAME).then(cache => cache.addAll(APP_FILES)));

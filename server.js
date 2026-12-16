@@ -8,7 +8,7 @@ const nodemailer = require('nodemailer');
 const { encodeStore, decodeStore, loadEncryptionKey } = require('./store-crypto');
 const { createPasswordCredential, verifyPasswordCredential, storedPasswordKdf, PASSWORD_KDF_CURRENT } = require('./server/security');
 const { calculateDesign: calculateSharedDesign, calculateAggregateLoadDesign: calculateSharedAggregateDesign, DEFAULT_SIZING_PARAMS } = require('./sizing-core');
-const { validateCatalogItem, sizingCategory: sizingCatalogCategory } = require('./shared/catalog-validation');
+const { validateCatalogItem, canEditIncompletePanel, sizingCategory: sizingCatalogCategory } = require('./shared/catalog-validation');
 const { fieldsFor: catalogSpecFieldsFor } = require('./catalog-specs');
 const { matchTransfer } = require('./shared/utils');
 const { planCatalogEquipment, cleanProtection } = require('./quote-review');
@@ -698,7 +698,7 @@ function validateCatalogChanges(previousCatalog = [], nextCatalog = []) {
     const result = validateCatalogItem(item);
     if (result.valid) continue;
     const old = previous.get(String(item?.id || ''));
-    if (old && isDeepStrictEqual(old, item)) continue;
+    if (old && (isDeepStrictEqual(old, item) || canEditIncompletePanel(old, item))) continue;
     const missing = result.missing.map(key => key).join(', ');
     const invalid = result.invalid.map(key => key).join(', ');
     return `${String(item?.name || item?.brand || result.category).slice(0, 120)}: complete valid ${result.category} datasheet specifications before saving this inventory item${missing ? `. Missing: ${missing}` : ''}${invalid ? `. Invalid: ${invalid}` : ''}.`;

@@ -30,5 +30,15 @@
     return { ...result, category, valid: result.ready || validPartialCable };
   }
 
-  return { sizingCategory, validateCatalogItem };
+  // A legacy panel can be corrected without qualifying it for automatic matching.
+  function canEditIncompletePanel(old, item) {
+    if (!old?.id || old.id !== item.id || sizingCategory(old.category) !== 'Solar panel' ||
+        sizingCategory(item.category) !== 'Solar panel') return false;
+    const before = validateCatalogItem(old), after = validateCatalogItem(item);
+    return !before.valid && !before.invalid.length && !after.invalid.length &&
+      Number(item.capacity) > 0 && Number(item.capacity) === after.specs.wp &&
+      after.missing.every(key => before.missing.includes(key));
+  }
+
+  return { sizingCategory, validateCatalogItem, canEditIncompletePanel };
 });

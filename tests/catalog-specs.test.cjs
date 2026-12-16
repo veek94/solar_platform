@@ -50,3 +50,15 @@ test('invalid panel nameplate values are rejected', () => {
   assert.equal(result.ready, false);
   assert.ok(result.invalid.includes('tcVoc'));
 });
+
+test('legacy panel corrections preserve existing fields and stay incomplete', () => {
+  const { canEditIncompletePanel } = require('../shared/catalog-validation');
+  const old = { id:'p', category:'Solar panel', capacity:60, technicalSpecs:{voc:45} };
+  const updated = {...old, capacity:600, technicalSpecs:{wp:600,voc:45}};
+  assert.equal(canEditIncompletePanel(old,updated),true);
+  assert.equal(validateCatalogItem(updated).valid,false);
+  assert.equal(canEditIncompletePanel(undefined,updated),false);
+  assert.equal(canEditIncompletePanel(old,{...updated,technicalSpecs:{wp:600}}),false);
+  assert.equal(canEditIncompletePanel(old,{...updated,capacity:60}),false);
+  assert.equal(canEditIncompletePanel(old,{...updated,technicalSpecs:{wp:600,voc:-1}}),false);
+});
