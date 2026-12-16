@@ -41,13 +41,13 @@ test('Today dashboard modules are shipped, publicly served, and ordered after pr
   assert.ok(html.indexOf('workspace-features.js') < html.indexOf('workspace-today.js'), 'WhatsApp project actions extend the fully rendered project link card');
   assert.match(server, /'shared\/today-queue\.js'/);
   assert.match(server, /'workspace-today\.js'/);
-  assert.match(serviceWorker, /styles\.css\?v=116/);
-  assert.match(html, /styles\.css\?v=116/);
-  assert.match(serviceWorker, /app\.js\?v=120/);
-  assert.match(html, /app\.js\?v=120/);
+  assert.match(serviceWorker, /styles\.css\?v=117/);
+  assert.match(html, /styles\.css\?v=117/);
+  assert.match(serviceWorker, /app\.js\?v=121/);
+  assert.match(html, /app\.js\?v=121/);
   assert.match(serviceWorker, /startup\.js\?v=2/);
   assert.match(html, /startup\.js\?v=2/);
-  assert.match(serviceWorker, /sunwise-shell-v134/);
+  assert.match(serviceWorker, /sunwise-shell-v135/);
   assert.ok(html.indexOf('workspace-features.js') < html.indexOf('payment-match.js') && html.indexOf('payment-match.js') < html.indexOf('workspace-today.js'), 'payment matching extends the invoice screen after base features load');
   assert.match(server, /'payment-match\.js'/);
   assert.match(server, /'payment-match\.css'/);
@@ -1684,7 +1684,7 @@ test('workspace save feedback waits for a confirmed result', async () => {
   const html = fs.readFileSync(path.join(root, 'index.html'), 'utf8');
   const worker = fs.readFileSync(path.join(root, 'service-worker.js'), 'utf8');
   const css = fs.readFileSync(path.join(root, 'action-feedback.css'), 'utf8');
-  assert.ok(html.indexOf('/action-feedback.js?v=1') > 0 && html.indexOf('/action-feedback.js?v=1') < html.indexOf('/app.js?v=120'));
+  assert.ok(html.indexOf('/action-feedback.js?v=1') > 0 && html.indexOf('/action-feedback.js?v=1') < html.indexOf('/app.js?v=121'));
   assert.match(worker, /action-feedback\.css\?v=1.*action-feedback\.js\?v=1/);
   assert.match(css, /prefers-reduced-motion: no-preference/);
   const start = app.indexOf('function setWorkspaceSyncStatus(');

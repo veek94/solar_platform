@@ -163,6 +163,12 @@ a.text-button{text-decoration:none;display:inline-block}
 .contact-action-row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
 .contact-field .contact-code-send{width:100%;min-height:37px;justify-content:center}
 .contact-field .contact-code-send:disabled{cursor:not-allowed;opacity:.65;transform:none}
+.auth-password-control{position:relative}
+.auth-password-control input{width:100%;padding-inline-end:70px}
+.auth-password-control input::-ms-reveal{display:none}
+.auth-password-toggle{position:absolute;inset-block:0;inset-inline-end:0;min-width:64px;border:0;border-radius:8px;background:transparent;color:#235446;font:inherit;font-weight:700;cursor:pointer}
+.auth-password-toggle:hover{text-decoration:underline}
+.auth-password-toggle:focus-visible{outline:2px solid #316b56;outline-offset:-4px}
 .contact-field .auth-hint{min-height:0;line-height:1.45}
 .verification-badge{display:inline-flex;align-items:center;border-radius:20px;padding:4px 8px;font-size:10px;font-weight:700;white-space:nowrap}
 .verification-badge.is-verified{background:#e5f4e7;color:#337148}
