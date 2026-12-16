@@ -10,6 +10,7 @@
     if (value.includes('panel') || value.includes('photovoltaic')) return 'Solar panel';
     if (value.includes('inverter')) return 'Inverter';
     if (value.includes('battery')) return 'Battery';
+    if (value.includes('controller') || value.includes('mppt') || value.includes('pwm')) return 'Controller';
     if (value.includes('cable')) return 'Cable';
     if (value.includes('breaker')) return 'Breaker';
     return '';

@@ -31,6 +31,13 @@
       ['moduleAh', 'Module capacity', 'Ah'],
       ['maxDischargeA', 'Maximum continuous discharge current', 'A']
     ],
+    Controller: [
+      ['controllerType', 'Controller type', ''],
+      ['systemVoltages', 'Supported battery voltages', 'V'],
+      ['ratedChargeA', 'Rated charge current', 'A'],
+      ['maxPvVoc', 'Maximum PV open-circuit voltage', 'V'],
+      ['pvInputWByVoltage', 'Maximum PV input power by battery voltage', 'W']
+    ],
     Cable: [
       ['csa', 'Conductor cross-section', 'mm²'],
       ['ampacity', 'Allowable current (from approved design table)', 'A']
@@ -60,6 +67,21 @@
       if (key === 'chemistry') {
         const value = String(raw).trim().toLowerCase();
         if (!chemistry.has(value)) invalid.push(key); else specs[key] = value;
+        continue;
+      }
+      if (category === 'Controller' && key === 'controllerType') {
+        const value = String(raw).trim().toLowerCase();
+        if (!['mppt', 'pwm'].includes(value)) invalid.push(key); else specs[key] = value;
+        continue;
+      }
+      if (category === 'Controller' && key === 'systemVoltages') {
+        const values = String(raw).match(/\d+(?:\.\d+)?/g)?.map(Number) || [];
+        if (!values.length || values.some(value => ![12, 24, 36, 48].includes(value))) invalid.push(key);
+        else specs[key] = [...new Set(values)].join('/');
+        continue;
+      }
+      if (category === 'Controller' && ['maxPvVoc', 'pvInputWByVoltage'].includes(key)) {
+        specs[key] = String(raw).trim().slice(0, 120);
         continue;
       }
       const value = Number(raw);

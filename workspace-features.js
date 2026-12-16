@@ -155,7 +155,7 @@
       const status = await fetch('/api/copilot/status', { credentials: 'same-origin', cache: 'no-store' }).then(response => response.json());
       if (!status.configured) { toast('Catalog import is unavailable until the workspace owner configures AI access.', true); return; }
     } catch { toast('Could not check AI availability. Please try again when the workspace is online.', true); return; }
-    showModal('Import inventory from a file', 'Create an editable catalog draft from a supplier list. Nothing is saved until you confirm it.', `<form id="catalog-import-form"><label class="form-field"><span>Supplier file</span><input type="file" name="file" accept=".pdf,.jpg,.jpeg,.png,.webp,.xlsx,.docx,.csv,application/pdf,image/jpeg,image/png,image/webp" required><small>PDF, JPG, PNG, WebP, Excel (.xlsx), Word (.docx), or CSV · maximum 8 MB</small></label><label class="ai-data-consent"><input type="checkbox" name="consent" required><span>I approve sending this supplier file and its extracted text to the configured AI provider to prepare an import preview. Catalog details such as purchase prices are confidential; review the privacy terms before continuing.</span></label><p class="notice">Prices from supplier lists are prefilled as purchase costs unless explicitly labeled as retail or selling prices. Verify each draft against the source before saving.</p></form>`, '<button class="button-quiet" data-action="close-modal">Cancel</button><button class="button-primary" type="submit" form="catalog-import-form">Prepare import preview</button>', true);
+    showModal('Import inventory from a file', 'Read a manufacturer catalogue, match existing products, and review changes before saving.', `<form id="catalog-import-form"><label class="form-field"><span>Supplier file</span><input type="file" name="file" accept=".pdf,.jpg,.jpeg,.png,.webp,.xlsx,.docx,.csv,application/pdf,image/jpeg,image/png,image/webp" required><small>PDF, JPG, PNG, WebP, Excel (.xlsx), Word (.docx), or CSV · maximum 24 MB</small></label><label class="ai-data-consent"><input type="checkbox" name="consent" required><span>I approve sending this supplier file and its extracted text to the configured AI provider to prepare an import preview. Catalog details such as purchase prices are confidential; review the privacy terms before continuing.</span></label><p class="notice">Every row starts unselected. Choose what to apply after checking the model, source page, and specifications. Matched products change technical specifications only; name, price, internal cost, warranty, and stock stay as they are.</p></form>`, '<button class="button-quiet" data-action="close-modal">Cancel</button><button class="button-primary" type="submit" form="catalog-import-form">Prepare import preview</button>', true);
   }
   async function fileBase64(file) {
     return new Promise((resolve, reject) => { const reader = new FileReader(); reader.onload = () => resolve(String(reader.result).split(',')[1] || ''); reader.onerror = () => reject(new Error('Could not read the selected file.')); reader.readAsDataURL(file); });
@@ -166,13 +166,15 @@
     const validation = window.SunwiseCatalogSpecs.normalize(category, specs);
     const summary = validation.ready ? 'Complete · verify against the datasheet' : `${validation.missing.length} required field${validation.missing.length === 1 ? '' : 's'} missing`;
     const controls = fields.map(field => {
-      const value = specs[field.key] ?? '', isChemistry = field.key === 'chemistry', isTemperature = ['tcVoc', 'tcVmp'].includes(field.key);
+      const value = specs[field.key] ?? '', isChemistry = field.key === 'chemistry', isControllerType = field.key === 'controllerType', isControllerText = category === 'Controller' && ['systemVoltages', 'maxPvVoc', 'pvInputWByVoltage'].includes(field.key), isTemperature = ['tcVoc', 'tcVmp'].includes(field.key);
       const control = isChemistry
         ? `<select data-import-spec-field="${esc(field.key)}"><option value="">Select chemistry</option>${[['lifepo4', 'LiFePO₄'], ['agm', 'AGM'], ['gel', 'Gel'], ['tubular', 'Tubular']].map(([key, label]) => `<option value="${key}" ${String(value).toLowerCase() === key ? 'selected' : ''}>${label}</option>`).join('')}</select>`
-        : `<input data-import-spec-field="${esc(field.key)}" type="number" step="any" ${isTemperature ? 'min="-0.1" max="-0.0000001"' : 'min="0"'} value="${esc(value)}" placeholder="From manufacturer datasheet">`;
+        : isControllerType
+          ? `<select data-import-spec-field="${esc(field.key)}"><option value="">Select type</option>${[['mppt', 'MPPT'], ['pwm', 'PWM']].map(([key, label]) => `<option value="${key}" ${String(value).toLowerCase() === key ? 'selected' : ''}>${label}</option>`).join('')}</select>`
+          : `<input data-import-spec-field="${esc(field.key)}" type="${isControllerText ? 'text' : 'number'}" ${isControllerText ? 'maxlength="120"' : `step="any" ${isTemperature ? 'min="-0.1" max="-0.0000001"' : 'min="0"'}`} value="${esc(value)}" placeholder="From manufacturer datasheet">`;
       return `<label class="form-field"><span>${esc(field.label)}${field.unit ? ` · ${esc(field.unit)}` : ''}</span>${control}</label>`;
     }).join('');
-    return `<details class="equipment-technical-specs catalog-import-specs"><summary>Datasheet specifications <small>${esc(summary)}</small></summary><div class="form-grid equipment-technical-grid">${controls}</div><p class="auth-hint">Required before adding this ${esc(category.toLowerCase())} to inventory. Enter the manufacturer’s stated values; do not estimate.</p></details>`;
+    return `<details class="equipment-technical-specs catalog-import-specs"><summary>Datasheet specifications <small>${esc(summary)}</small></summary><div class="form-grid equipment-technical-grid">${controls}</div><p class="auth-hint">Use values shown in the manufacturer’s document. Matched items keep their existing values when the document does not state a field.</p></details>`;
   }
   function importRowSpecs(card) {
     const specs = Object.fromEntries([...card.querySelectorAll('[data-import-spec-field]')].map(input => [input.dataset.importSpecField, input.value.trim()]).filter(([, value]) => value !== ''));
@@ -196,11 +198,18 @@
   }
   function importPreviewBody(items, sourceName) {
     const categories = [...new Set([...allEquipmentCategories(), ...items.map(item => item.category).filter(Boolean)])];
-    return `<p class="muted catalog-import-source">Source file: ${esc(sourceName)}. Confirm each selected row. Low-confidence fields may be blank or incorrect. Electrical inventory requires complete manufacturer datasheet specifications before saving.</p><form id="catalog-import-review-form" data-source-name="${esc(sourceName)}"><div class="catalog-import-rows">${items.map((item, index) => {
-      const category = window.SunwiseCatalogValidation?.sizingCategory(item.category) || item.category;
-      const extractedSpecs = { ...(item.technicalSpecs || {}) };
-      if (category === 'Solar panel' && extractedSpecs.wp == null && Number(item.capacity) > 0) extractedSpecs.wp = item.capacity;
-      return `<article class="catalog-import-row" data-import-spec-category="${esc(category)}"><header><label><input type="checkbox" name="include-${index}" ${item.duplicateId ? '' : 'checked'}><strong>Import item ${index + 1}</strong></label><span class="catalog-confidence ${item.confidence < 0.65 ? 'low' : ''}">${Math.round(item.confidence * 100)}% confidence</span></header><div class="catalog-import-fields"><label>Category<select name="category-${index}" data-import-category>${categories.map(option => `<option ${option.toLowerCase() === item.category.toLowerCase() ? 'selected' : ''}>${esc(option)}</option>`).join('')}<option value="__custom__">Add custom category…</option></select></label><label>Brand<input name="brand-${index}" maxlength="80" value="${esc(item.brand)}"></label><label>Model / item name<input name="name-${index}" required maxlength="120" value="${esc(item.name)}"></label><label>Dimension / spec<input name="spec-${index}" maxlength="160" value="${esc(item.spec)}"></label><label>Capacity<input name="capacity-${index}" type="number" min="0" step="any" value="${item.capacity ?? ''}"></label><label>Unit<input name="unit-${index}" maxlength="20" value="${esc(item.unit)}"></label><label>Warranty (years)<input name="warranty-${index}" type="number" min="0" max="100" step="any" value="${item.warrantyYears ?? ''}"></label><label>Purchase cost (₦)<input name="cost-${index}" type="number" min="0" step="1" value="${item.purchaseCost ?? ''}"></label><label>Selling price (₦)<input name="price-${index}" type="number" min="0" step="1" value="${item.sellingPrice ?? ''}"></label></div><div data-import-specs>${importTechnicalSpecsMarkup(category, extractedSpecs, index)}</div><p class="catalog-import-citation"><strong>Source:</strong> ${esc(item.sourceText || 'Source location not identified. Verify against the original file.')}</p>${item.duplicateId ? '<p class="notice">Possible duplicate detected. Confirm before importing or leave unchecked to skip it.</p>' : ''}</article>`;
+    return `<p class="muted catalog-import-source">Source file: ${esc(sourceName)}. Review the source page and each suggested match. New electrical products need complete datasheet fields; matched items can receive partial technical updates while keeping existing values for fields the document does not state.</p><form id="catalog-import-review-form" data-source-name="${esc(sourceName)}"><div class="catalog-import-rows">${items.map((item, index) => {
+      const existing = item.duplicateId ? db.catalog.find(entry => entry.id === item.duplicateId) : null;
+      const category = window.SunwiseCatalogValidation?.sizingCategory(existing?.category || item.category) || (existing?.category || item.category);
+      const canUpdate = Boolean(existing && (window.SunwiseCatalogSpecs?.fieldsFor(category) || []).length);
+      const extractedSpecs = { ...(existing?.technicalSpecs || {}), ...(item.technicalSpecs || {}) };
+      if (category === 'Solar panel' && extractedSpecs.wp == null && Number(existing?.capacity ?? item.capacity) > 0) extractedSpecs.wp = existing?.capacity ?? item.capacity;
+      const existingLabel = existing ? [existing.brand, existing.name, existing.dimension, existing.spec, existing.capacity && existing.unit ? `${existing.capacity} ${existing.unit}` : ''].filter(Boolean).join(' · ') : '';
+      const identity = canUpdate
+        ? `<div class="catalog-import-match"><strong>Matched inventory item</strong><p>${esc(existingLabel)}</p><small>${esc(item.matchReason || 'Check the model, voltage, and power rating before selecting this update.')}</small><p>Only technical specifications will change. Name, prices, warranty, and stock will stay as they are.</p></div>`
+        : `<div class="catalog-import-fields"><label>Category<select name="category-${index}" data-import-category>${categories.map(option => `<option ${option.toLowerCase() === item.category.toLowerCase() ? 'selected' : ''}>${esc(option)}</option>`).join('')}<option value="__custom__">Add custom category…</option></select></label><label>Brand<input name="brand-${index}" maxlength="80" value="${esc(item.brand)}"></label><label>Model / item name<input name="name-${index}" required maxlength="120" value="${esc(item.name)}"></label><label>Dimension / spec<input name="spec-${index}" maxlength="160" value="${esc(item.spec)}"></label><label>Capacity<input name="capacity-${index}" type="number" min="0" step="any" value="${item.capacity ?? ''}"></label><label>Unit<input name="unit-${index}" maxlength="20" value="${esc(item.unit)}"></label><label>Warranty (years)<input name="warranty-${index}" type="number" min="0" max="100" step="any" value="${item.warrantyYears ?? ''}"></label><label>Purchase cost (₦)<input name="cost-${index}" type="number" min="0" step="1" value="${item.purchaseCost ?? ''}"></label><label>Selling price (₦)<input name="price-${index}" type="number" min="0" step="1" value="${item.sellingPrice ?? ''}"></label></div>`;
+      const checkboxText = canUpdate ? `Update matched item ${index + 1}` : item.duplicateId ? `Possible duplicate ${index + 1} — skipped` : `Add new item ${index + 1}`;
+      return `<article class="catalog-import-row" data-import-spec-category="${esc(category)}" data-update-id="${canUpdate ? esc(existing.id) : ''}" data-source-spec-fields="${esc(Object.keys(item.technicalSpecs || {}).join(','))}"><header><label><input type="checkbox" name="include-${index}" ${item.duplicateId && !canUpdate ? 'disabled' : ''}><strong>${checkboxText}</strong></label><span class="catalog-confidence ${item.confidence < 0.65 ? 'low' : ''}">${Math.round(item.confidence * 100)}% confidence</span></header>${identity}${canUpdate || (window.SunwiseCatalogSpecs?.fieldsFor(category) || []).length ? `<div data-import-specs>${importTechnicalSpecsMarkup(category, extractedSpecs, index)}</div>` : ''}<p class="catalog-import-citation"><strong>Source:</strong> ${esc(item.sourceText || 'Source location not identified. Verify against the original file.')}</p>${item.duplicateId && !canUpdate ? `<p class="notice">Possible match: ${esc(existingLabel || item.name)}. This category has no structured technical fields in Sunwise, so it cannot be safely updated here. It is skipped to avoid adding a duplicate.</p>` : ''}</article>`;
     }).join('') || '<div class="empty-state">No catalog items were confidently extracted. Try a clearer source file.</div>'}</div></form>`;
   }
   document.addEventListener('sunwise:open-catalog-import', openCatalogImportModal);
@@ -213,22 +222,22 @@
     if (event.target.id === 'catalog-import-form') {
       event.preventDefault(); const form = event.target, file = form.elements.file.files?.[0];
       if (!file || !form.elements.consent.checked) { toast('Choose a supplier file and confirm the AI data notice.', true); return; }
-      if (file.size > 8 * 1024 * 1024) { toast('Choose a file no larger than 8 MB.', true); return; }
+      if (file.size > 24 * 1024 * 1024) { toast('Choose a file no larger than 24 MB.', true); return; }
       const button = document.querySelector('#modal-root button[form="catalog-import-form"]'); if (button) button.disabled = true;
       const finish = SunwiseFeedback.beginButton(button, 'Extracting catalog…');
       try {
         const response = await fetch('/api/catalog/import-preview', { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: file.name, contentType: file.type, data: await fileBase64(file), consent: true }) });
         const result = await response.json(); if (!response.ok) throw new Error(result.error || 'Could not prepare the catalog import.');
-        showModal('Review catalog import', `${result.items.length} item${result.items.length === 1 ? '' : 's'} extracted from ${result.sourceName}. Review before saving.`, importPreviewBody(result.items, result.sourceName), '<button class="button-quiet" data-action="close-modal">Cancel</button><button class="button-primary" type="submit" form="catalog-import-review-form">Save selected items</button>', true);
+        showModal('Review catalog import', `${result.items.length} item${result.items.length === 1 ? '' : 's'} extracted from ${result.sourceName}. Review each source and match before applying.`, importPreviewBody(result.items, result.sourceName), '<button class="button-quiet" data-action="close-modal">Cancel</button><button class="button-primary" type="submit" form="catalog-import-review-form">Apply selected changes</button>', true);
       } catch (error) { toast(error.message || 'Could not prepare the catalog import.', true); }
       finally { finish(); if (button?.isConnected) button.disabled = false; }
     }
     if (event.target.id === 'catalog-import-review-form') {
-      event.preventDefault(); const form = event.target, cards = [...form.querySelectorAll('.catalog-import-row')], selected = [];
+      event.preventDefault(); const form = event.target, cards = [...form.querySelectorAll('.catalog-import-row')], selected = [], updates = [];
       for (let index = 0; index < cards.length; index++) {
         if (!form.elements[`include-${index}`]?.checked) continue;
         const read = name => String(form.elements[`${name}-${index}`]?.value || '').trim();
-        let category = read('category');
+        let category = read('category') || cards[index].dataset.importSpecCategory || '';
         if (category === '__custom__') {
           category = prompt('Enter a category name for this item:')?.trim() || ''; if (!category) continue;
           const selector = cards[index].querySelector('[data-import-category]'), option = selector?.querySelector('[value="__custom__"]');
@@ -237,9 +246,27 @@
           const recognized = window.SunwiseCatalogValidation?.sizingCategory(category);
           if (recognized && cards[index].querySelector('.catalog-import-specs')) { cards[index].querySelector('.catalog-import-specs').open = true; toast(`Complete the ${recognized} datasheet fields, then save the import again.`, true); return; }
         }
-        const name = read('name'); if (!name) { toast('Every selected item needs a model or item name.', true); return; }
-        const row = cards[index], canonicalCategory = window.SunwiseCatalogValidation?.sizingCategory(category) || category;
+        const row = cards[index], updateId = row.dataset.updateId || '';
+        const name = read('name'); if (!updateId && !name) { toast('Every selected item needs a model or item name.', true); return; }
+        const canonicalCategory = window.SunwiseCatalogValidation?.sizingCategory(category) || category;
         const technicalSpecs = row._technicalSpecDraft?.[canonicalCategory] || importRowSpecs(row);
+        if (updateId) {
+          const existing = db.catalog.find(item => item.id === updateId);
+          const existingCategory = window.SunwiseCatalogValidation?.sizingCategory(existing?.category) || existing?.category;
+          if (!existing || existingCategory !== canonicalCategory) { toast('The matched inventory item changed. Close this preview and prepare it again.', true); return; }
+          const sourceFields = String(row.dataset.sourceSpecFields || '').split(',').filter(Boolean);
+          if (!sourceFields.length) { toast('The catalogue did not provide technical values for this matched item.', true); return; }
+          const mergedSpecs = { ...(existing.technicalSpecs || {}), ...technicalSpecs };
+          const partialValidation = window.SunwiseCatalogSpecs.normalize(canonicalCategory, mergedSpecs);
+          if (partialValidation.invalid.length) {
+            const details = row.querySelector('.catalog-import-specs'); if (details) details.open = true;
+            const field = partialValidation.invalid[0];
+            row.querySelector(`[data-import-spec-field="${CSS.escape(field)}"]`)?.focus();
+            toast(`${existing.name}: correct the highlighted datasheet value before applying this update.`, true); return;
+          }
+          updates.push({ id: existing.id, technicalSpecs: partialValidation.specs, sourceText: row.querySelector('.catalog-import-citation')?.textContent || '' });
+          continue;
+        }
         const validation = window.SunwiseCatalogValidation.validateCatalogItem({ category: canonicalCategory, technicalSpecs });
         if (!validation.valid) {
           const details = row.querySelector('.catalog-import-specs'); if (details) details.open = true;
@@ -250,11 +277,24 @@
         }
         selected.push({ category: canonicalCategory, brand: read('brand'), name, spec: read('spec'), capacity: read('capacity') ? Number(read('capacity')) : null, unit: read('unit'), warrantyYears: read('warranty') ? Number(read('warranty')) : null, cost: read('cost') ? Number(read('cost')) : 0, price: read('price') ? Number(read('price')) : 0, technicalSpecs: validation.specs, stock: 'In stock', icon: '▦', importSource: form.dataset.sourceName });
       }
-      if (!selected.length) { toast('Select at least one item to import.', true); return; }
+      if (!selected.length && !updates.length) { toast('Select at least one item to add or update.', true); return; }
       const existingCategories = allEquipmentCategories().map(value => value.toLowerCase());
       for (const item of selected) if (!existingCategories.includes(item.category.toLowerCase())) db.customCategories = [...normalizeCustomCategories(db.customCategories), item.category];
+      for (const update of updates) {
+        const existing = db.catalog.find(item => item.id === update.id);
+        if (!existing) continue;
+        existing.technicalSpecs = { ...(existing.technicalSpecs || {}), ...update.technicalSpecs };
+        existing.datasheetSource = form.dataset.sourceName;
+        existing.datasheetSourceText = update.sourceText;
+      }
       db.catalog.push(...selected.map(item => ({ id: `eq-${crypto.randomUUID()}`, ...item })));
-      saveState(`${selected.length} catalog item${selected.length === 1 ? '' : 's'} added.`); closeModal(); setView('catalog');
+      const summary = [updates.length ? `${updates.length} item${updates.length === 1 ? '' : 's'} updated` : '', selected.length ? `${selected.length} new item${selected.length === 1 ? '' : 's'} added` : ''].filter(Boolean).join(' and ');
+      const saveButton = document.querySelector('#modal-root button[form="catalog-import-review-form"]');
+      if (saveButton) saveButton.disabled = true;
+      const saved = await saveState(`${summary}.`);
+      if (saveButton?.isConnected) saveButton.disabled = false;
+      if (!saved) return;
+      closeModal(); setView('catalog');
     }
   });
 
