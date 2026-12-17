@@ -45,6 +45,7 @@ test('WhatsApp webhook verifies Meta callbacks, saves only verified senders once
   let outboundReplyId = '';
   let outboundReplyCount = 0;
   let sendEarlyDeliveryCallback = false;
+  let sendEarlyFailureCallback = false;
   let failNextWhatsAppReply = false;
   const makeStatusPayload = (messageId, status, timestamp = Math.floor(Date.now() / 1000), phoneNumberId = '1234567890') => Buffer.from(JSON.stringify({
     object: 'whatsapp_business_account',
@@ -84,6 +85,11 @@ test('WhatsApp webhook verifies Meta callbacks, saves only verified senders once
           sendEarlyDeliveryCallback = false;
           const callback = await postWebhook(makeStatusPayload(outboundReplyId, 'delivered'));
           assert.equal(callback.status, 200, 'Meta delivery status can arrive before the send API response is persisted');
+        }
+        if (sendEarlyFailureCallback) {
+          sendEarlyFailureCallback = false;
+          const callback = await postWebhook(makeStatusPayload(outboundReplyId, 'failed'));
+          assert.equal(callback.status, 200, 'Meta failure status can arrive before the send API response is persisted');
         }
         if (failNextWhatsAppReply) {
           failNextWhatsAppReply = false;
@@ -273,7 +279,32 @@ test('WhatsApp webhook verifies Meta callbacks, saves only verified senders once
     assert.equal(failedReply.status, 200);
     inboxResponse = await fetch(`${url}/api/whatsapp/inbox`, { headers: cookie });
     inbox = await inboxResponse.json();
-    assert.equal(inbox.messages.find(item => item.id === 'wamid.failed-reply-001').acknowledgementStatus, 'failed', 'failed acknowledgement sends are visible in the inbox');
+    const sendErrorMessage = inbox.messages.find(item => item.id === 'wamid.failed-reply-001');
+    assert.equal(sendErrorMessage.acknowledgementStatus, 'failed', 'failed acknowledgement sends are visible in the inbox');
+    assert.equal(sendErrorMessage.canRetryAcknowledgement, false, 'an ambiguous send API error cannot be retried because it may have been delivered');
+
+    sendEarlyFailureCallback = true;
+    const providerFailedReply = await postWebhook(makePayload('wamid.provider-failed-001', verifiedPhone.slice(1), '1234567890', 'A project update'));
+    assert.equal(providerFailedReply.status, 200);
+    inboxResponse = await fetch(`${url}/api/whatsapp/inbox`, { headers: cookie });
+    inbox = await inboxResponse.json();
+    const providerFailedMessage = inbox.messages.find(item => item.id === 'wamid.provider-failed-001');
+    assert.equal(providerFailedMessage.acknowledgementStatus, 'failed', 'an early signed Meta failure is linked to its outbound reply');
+    assert.equal(providerFailedMessage.canRetryAcknowledgement, true, 'only an explicit provider failure enables one retry');
+
+    const retryUrl = `${url}/api/whatsapp/inbox/wamid.provider-failed-001/retry-acknowledgement`;
+    const retriesBefore = outboundReplyCount;
+    const retried = await fetch(retryUrl, { method: 'POST', headers: { ...cookie, Origin: url } });
+    assert.equal(retried.status, 200);
+    assert.deepEqual(await retried.json(), { ok: true, status: 'accepted' });
+    inboxResponse = await fetch(`${url}/api/whatsapp/inbox`, { headers: cookie });
+    inbox = await inboxResponse.json();
+    const retriedMessage = inbox.messages.find(item => item.id === 'wamid.provider-failed-001');
+    assert.equal(retriedMessage.acknowledgementStatus, 'accepted');
+    assert.equal(retriedMessage.canRetryAcknowledgement, false, 'the retry action is removed after the single attempt');
+    assert.equal(outboundReplyCount, retriesBefore + 1);
+    assert.equal((await fetch(retryUrl, { method: 'POST', headers: { ...cookie, Origin: url } })).status, 409, 'replaying the retry request does not send a duplicate');
+    assert.equal(outboundReplyCount, retriesBefore + 1, 'a replay does not reach the WhatsApp provider');
   } finally {
     child.kill();
     fs.rmSync(dataDir, { recursive: true, force: true });

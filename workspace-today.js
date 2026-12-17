@@ -72,7 +72,9 @@
       const acknowledgement = acknowledgementLabels[item.acknowledgementStatus];
       const acknowledgementMarkup = acknowledgement
         ? `<small class="today-wa-delivery-status delivery-${esc(item.acknowledgementStatus)}" role="status">${esc(acknowledgement)}</small>` : '';
-      return `<article class="today-whatsapp-message"><div class="today-whatsapp-message-head"><strong>${item.status === 'reviewed' ? 'Reviewed' : 'Needs review'}</strong><small>${esc(when)}</small></div><p>${esc(item.message)}</p>${acknowledgementMarkup}${selectMarkup}<div class="today-wa-message-actions">${prepare}${markReviewed}</div>${surveyMarkup}</article>`;
+      const retryAcknowledgement = item.canRetryAcknowledgement
+        ? `<button type="button" class="button-secondary" data-action="retry-whatsapp-acknowledgement" data-id="${esc(item.id)}">Retry reply once</button>` : '';
+      return `<article class="today-whatsapp-message"><div class="today-whatsapp-message-head"><strong>${item.status === 'reviewed' ? 'Reviewed' : 'Needs review'}</strong><small>${esc(when)}</small></div><p>${esc(item.message)}</p>${acknowledgementMarkup}${selectMarkup}<div class="today-wa-message-actions">${prepare}${retryAcknowledgement}${markReviewed}</div>${surveyMarkup}</article>`;
     }).join('')}`;
   }
 
@@ -206,6 +208,25 @@
       await refreshWhatsAppInbox();
     } catch (error) {
       toast(error.message || 'Could not update message status.', true);
+    } finally { finish(); if (button.isConnected) button.disabled = false; }
+  });
+
+  document.addEventListener('click', async event => {
+    const button = event.target.closest('[data-action="retry-whatsapp-acknowledgement"]');
+    if (!button) return;
+    button.disabled = true;
+    const finish = SunwiseFeedback.beginButton(button, 'Retrying reply…');
+    try {
+      const response = await fetch(`/api/whatsapp/inbox/${encodeURIComponent(button.dataset.id)}/retry-acknowledgement`, {
+        method: 'POST', credentials: 'same-origin'
+      });
+      const result = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(result.error || 'Could not retry the WhatsApp reply.');
+      toast('WhatsApp accepted the retry. Delivery status will update automatically.');
+      await refreshWhatsAppInbox();
+    } catch (error) {
+      toast(error.message || 'Could not retry the WhatsApp reply.', true);
+      await refreshWhatsAppInbox();
     } finally { finish(); if (button.isConnected) button.disabled = false; }
   });
 

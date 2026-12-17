@@ -1158,6 +1158,36 @@ function queuePasswordResetEmail(req, email, token, tokenHash, installerId) {
     });
   });
 }
+function linkWhatsAppAcknowledgement(data, inboxItem, messageId, acceptedAt) {
+  inboxItem.acknowledgementMessageId = messageId;
+  inboxItem.acknowledgementStatus = 'accepted';
+  inboxItem.acknowledgementStatusAt = acceptedAt;
+  inboxItem.acknowledgementRetryAvailable = false;
+  inboxItem.acknowledgementFailureSource = null;
+  const now = Date.now();
+  data.whatsappDeliveryReceipts = Array.isArray(data.whatsappDeliveryReceipts)
+    ? data.whatsappDeliveryReceipts.filter(receipt => Date.parse(receipt.receivedAt || '') > now - 7 * 24 * 60 * 60 * 1000)
+    : [];
+  const earlyStatuses = data.whatsappDeliveryReceipts
+    .filter(receipt => receipt.messageId === messageId && receipt.phoneNumberId === whatsappPhoneNumberId)
+    .sort((left, right) => Date.parse(left.statusAt) - Date.parse(right.statusAt));
+  for (const receipt of earlyStatuses) {
+    const nextStatus = advanceWhatsAppDeliveryStatus(inboxItem.acknowledgementStatus, receipt.status);
+    const priorAt = Date.parse(inboxItem.acknowledgementStatusAt || '');
+    const receiptAt = Date.parse(receipt.statusAt || '');
+    if (!nextStatus || (nextStatus === inboxItem.acknowledgementStatus && receipt.status !== inboxItem.acknowledgementStatus)) continue;
+    if (inboxItem.acknowledgementStatus !== 'accepted' && Number.isFinite(priorAt) && receiptAt < priorAt) continue;
+    if (nextStatus === inboxItem.acknowledgementStatus && Number.isFinite(priorAt) && receiptAt <= priorAt) continue;
+    inboxItem.acknowledgementStatus = nextStatus;
+    inboxItem.acknowledgementStatusAt = receipt.statusAt;
+    if (nextStatus === 'failed') {
+      inboxItem.acknowledgementFailureSource = 'provider';
+      inboxItem.acknowledgementRetryAvailable = !inboxItem.acknowledgementRetryAttempted;
+    }
+  }
+  data.whatsappDeliveryReceipts = data.whatsappDeliveryReceipts.filter(receipt => receipt.messageId !== messageId);
+}
+
 async function handleWhatsAppWebhook(req, res) {
   if (!whatsappReceiveConfigured) return json(res, 503, { error: 'WhatsApp message intake is not configured.' });
   if (req.method === 'GET') {
@@ -1198,6 +1228,13 @@ async function handleWhatsAppWebhook(req, res) {
             if (nextStatus === currentStatus && Number.isFinite(currentAt) && Date.parse(statusAt) <= currentAt) continue;
             item.acknowledgementStatus = nextStatus;
             item.acknowledgementStatusAt = statusAt;
+            if (nextStatus === 'failed') {
+              item.acknowledgementFailureSource = 'provider';
+              item.acknowledgementRetryAvailable = !item.acknowledgementRetryAttempted;
+            } else {
+              item.acknowledgementFailureSource = null;
+              item.acknowledgementRetryAvailable = false;
+            }
           }
         }
         if (!matched) {
@@ -1268,6 +1305,8 @@ async function handleWhatsAppWebhook(req, res) {
                 const inboxItem = (account?.whatsappInbox || []).find(item => item.id === result.inboxMessageId);
                 if (!inboxItem || inboxItem.acknowledgementMessageId) return;
                 inboxItem.acknowledgementStatus = 'failed';
+                inboxItem.acknowledgementFailureSource = 'send-error';
+                inboxItem.acknowledgementRetryAvailable = false;
                 inboxItem.acknowledgementStatusAt = new Date().toISOString();
               });
             } catch {}
@@ -1281,27 +1320,7 @@ async function handleWhatsAppWebhook(req, res) {
               const account = (data.installers || []).find(item => item.id === result.installerId);
               const inboxItem = (account?.whatsappInbox || []).find(item => item.id === result.inboxMessageId);
               if (!inboxItem) return;
-              const now = new Date().toISOString();
-              inboxItem.acknowledgementMessageId = sent.messageId;
-              inboxItem.acknowledgementStatus = 'accepted';
-              inboxItem.acknowledgementStatusAt = now;
-              data.whatsappDeliveryReceipts = Array.isArray(data.whatsappDeliveryReceipts)
-                ? data.whatsappDeliveryReceipts.filter(receipt => Date.parse(receipt.receivedAt || '') > Date.now() - 7 * 24 * 60 * 60 * 1000)
-                : [];
-              const earlyStatuses = data.whatsappDeliveryReceipts
-                .filter(receipt => receipt.messageId === sent.messageId && receipt.phoneNumberId === whatsappPhoneNumberId)
-                .sort((left, right) => Date.parse(left.statusAt) - Date.parse(right.statusAt));
-              for (const receipt of earlyStatuses) {
-                const nextStatus = advanceWhatsAppDeliveryStatus(inboxItem.acknowledgementStatus, receipt.status);
-                const priorAt = Date.parse(inboxItem.acknowledgementStatusAt || '');
-                const receiptAt = Date.parse(receipt.statusAt || '');
-                if (!nextStatus || (nextStatus === inboxItem.acknowledgementStatus && receipt.status !== inboxItem.acknowledgementStatus)) continue;
-                if (inboxItem.acknowledgementStatus !== 'accepted' && Number.isFinite(priorAt) && receiptAt < priorAt) continue;
-                if (nextStatus === inboxItem.acknowledgementStatus && Number.isFinite(priorAt) && receiptAt <= priorAt) continue;
-                inboxItem.acknowledgementStatus = nextStatus;
-                inboxItem.acknowledgementStatusAt = receipt.statusAt;
-              }
-              data.whatsappDeliveryReceipts = data.whatsappDeliveryReceipts.filter(receipt => receipt.messageId !== sent.messageId);
+              linkWhatsAppAcknowledgement(data, inboxItem, sent.messageId, new Date().toISOString());
             });
           } catch {
             console.error(JSON.stringify({ event: 'whatsapp_receipt_status_persist_failed', provider: 'meta' }));
@@ -1761,6 +1780,8 @@ async function handleApi(req, res) {
         id: item.id, message: item.message, receivedAt: item.receivedAt, status: item.status === 'reviewed' ? 'reviewed' : 'new',
         acknowledgementStatus: ['accepted', 'sent', 'delivered', 'read', 'failed'].includes(item.acknowledgementStatus) ? item.acknowledgementStatus : null,
         acknowledgementStatusAt: typeof item.acknowledgementStatusAt === 'string' && Number.isFinite(Date.parse(item.acknowledgementStatusAt)) ? item.acknowledgementStatusAt : null,
+        canRetryAcknowledgement: item.acknowledgementStatus === 'failed' && item.acknowledgementFailureSource === 'provider'
+          && item.acknowledgementRetryAvailable === true && item.acknowledgementRetryAttempted !== true,
         surveyDraft: item.surveyDraft ? {
           draft: item.surveyDraft.draft || null,
           missing: Array.isArray(item.surveyDraft.missing) ? item.surveyDraft.missing : [],
@@ -1775,6 +1796,63 @@ async function handleApi(req, res) {
         aiConsentVersion: consent.version === WHATSAPP_AI_CONSENT_VERSION ? consent.version : null,
         messages
       });
+    }
+    const whatsappRetryAcknowledgementRoute = method === 'POST' && /^\/api\/whatsapp\/inbox\/([A-Za-z0-9._-]{8,200})\/retry-acknowledgement$/.exec(pathname);
+    if (whatsappRetryAcknowledgementRoute) {
+      if (!installer) return json(res, 401, { error: 'Sign in required.' });
+      if (!whatsappReplyConfigured) return json(res, 503, { error: 'WhatsApp replies are not configured.' });
+      const rate = await takePersistentRateLimit(`whatsapp-ack-retry:installer:${installer.id}`, 10, 60 * 60 * 1000);
+      if (!rate.allowed) return json(res, 429, { error: 'Too many WhatsApp reply retries. Try again later.' }, { 'Retry-After': String(rate.retryAfter) });
+      const claim = await updateStore(data => {
+        const account = (data.installers || []).find(item => item.id === installer.id);
+        const item = account?.whatsappInbox?.find(entry => entry.id === whatsappRetryAcknowledgementRoute[1]);
+        if (!account || !item) return { error: 'not-found' };
+        const profilePhone = normalizePhone(account.businessProfile?.phone);
+        const verifiedPhone = normalizePhone(account.contactVerification?.phone?.number);
+        if (!profilePhone || profilePhone !== verifiedPhone || !account.contactVerification?.phone?.verifiedAt) return { error: 'phone' };
+        if (item.acknowledgementStatus !== 'failed' || item.acknowledgementFailureSource !== 'provider'
+          || item.acknowledgementRetryAvailable !== true || item.acknowledgementRetryAttempted === true) return { error: 'not-retryable' };
+        item.acknowledgementRetryAttempted = true;
+        item.acknowledgementRetryAvailable = false;
+        item.acknowledgementRetryState = 'sending';
+        item.acknowledgementFailureSource = null;
+        item.acknowledgementMessageId = null;
+        item.acknowledgementStatus = 'accepted';
+        item.acknowledgementStatusAt = new Date().toISOString();
+        return { phone: verifiedPhone };
+      });
+      if (claim.error === 'not-found') return json(res, 404, { error: 'WhatsApp inbox message not found.' });
+      if (claim.error === 'phone') return json(res, 409, { error: 'The verified business phone changed. Verify the current number before retrying.' });
+      if (claim.error) return json(res, 409, { error: 'This reply is not eligible for another retry. Refresh the WhatsApp inbox.' });
+      let sent;
+      try {
+        sent = await sendTextMessage({
+          phoneNumberId: whatsappPhoneNumberId, accessToken: whatsappAccessToken,
+          graphApiVersion: whatsappGraphApiVersion, to: claim.phone, fetchImpl: whatsappFetchImpl,
+          text: 'Your message was saved to the WhatsApp inbox in Sunwise. Review it in Today before creating or changing a project or quotation.'
+        });
+      } catch {
+        await updateStore(data => {
+          const item = data.installers?.find(entry => entry.id === installer.id)?.whatsappInbox?.find(entry => entry.id === whatsappRetryAcknowledgementRoute[1]);
+          if (!item || item.acknowledgementRetryState !== 'sending') return false;
+          item.acknowledgementRetryState = 'uncertain';
+          item.acknowledgementStatus = 'failed';
+          item.acknowledgementFailureSource = 'retry-send-error';
+          item.acknowledgementRetryAvailable = false;
+          item.acknowledgementStatusAt = new Date().toISOString();
+          return true;
+        });
+        return json(res, 502, { error: 'The retry could not be confirmed. Refresh the inbox to check its status; another retry is disabled to avoid sending a duplicate.' });
+      }
+      const linked = await updateStore(data => {
+        const item = data.installers?.find(entry => entry.id === installer.id)?.whatsappInbox?.find(entry => entry.id === whatsappRetryAcknowledgementRoute[1]);
+        if (!item || item.acknowledgementRetryState !== 'sending') return false;
+        item.acknowledgementRetryState = 'complete';
+        linkWhatsAppAcknowledgement(data, item, sent.messageId, new Date().toISOString());
+        return true;
+      });
+      if (!linked) return json(res, 409, { error: 'The retry was sent, but its status could not be linked. Refresh the inbox before taking another action.' });
+      return json(res, 200, { ok: true, status: 'accepted' });
     }
     if (method === 'POST' && pathname === '/api/whatsapp/ai-consent') {
       if (!installer) return json(res, 401, { error: 'Sign in required.' });
