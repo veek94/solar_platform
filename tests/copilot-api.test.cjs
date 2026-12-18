@@ -9,7 +9,7 @@ const net = require('node:net');
 const os = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
-const { encodeStore } = require('../store-crypto');
+const { decodeStore, encodeStore } = require('../store-crypto');
 
 const serverPath = path.join(__dirname, '..', 'server.js');
 
@@ -36,6 +36,7 @@ test('copilot requires consent, limits actions to safe known workflows, minimize
   const port = await freePort();
   let providerRequest;
   let providerCallCount = 0;
+  let tokenCountCallCount = 0;
   const generated = {
     answer: 'I can open your account settings and this project quote for you to review.',
     actions: [
@@ -54,10 +55,16 @@ test('copilot requires consent, limits actions to safe known workflows, minimize
     req.setEncoding('utf8');
     req.on('data', chunk => { body += chunk; });
     req.on('end', () => {
-      providerCallCount++;
-      providerRequest = { headers: req.headers, body: JSON.parse(body) };
+      const parsedBody = JSON.parse(body);
       res.writeHead(200, { 'Content-Type': 'application/json' });
-      res.end(JSON.stringify({ status: 'completed', output_text: JSON.stringify(generated) }));
+      if (req.url.endsWith('/input_tokens')) {
+        tokenCountCallCount++;
+        res.end(JSON.stringify({ object: 'response.input_tokens', input_tokens: 100 }));
+        return;
+      }
+      providerCallCount++;
+      providerRequest = { headers: req.headers, body: parsedBody };
+      res.end(JSON.stringify({ status: 'completed', output_text: JSON.stringify(generated), usage: { input_tokens: 100, output_tokens: 200 } }));
     });
   });
   await new Promise((resolve, reject) => aiMock.listen(0, '127.0.0.1', error => error ? reject(error) : resolve()));
@@ -95,7 +102,9 @@ test('copilot requires consent, limits actions to safe known workflows, minimize
       ...process.env, NODE_ENV: 'test', HOST: '127.0.0.1', PORT: String(port),
       STORAGE_BACKEND: 'file', DATA_DIR: dataDir, DATABASE_URL: '', TEST_POSTGRES_URL: '',
       DATA_ENCRYPTION_KEY: encryptionKey.toString('base64'), PUBLIC_ORIGIN: '',
-      AI_CALLS_DAILY_LIMIT: '20',
+      AI_CALLS_DAILY_LIMIT: '22',
+      OPENAI_DAILY_BUDGET_USD: '100', OPENAI_INSTALLER_DAILY_BUDGET_USD: '100',
+      OPENAI_COST_RATES_JSON: JSON.stringify({ 'gpt-6-luna': { inputUsdPerMillion: '2', outputUsdPerMillion: '10' } }),
       OPENAI_API_KEY: 'test-openai-key', OPENAI_TEST_ENDPOINT: `http://127.0.0.1:${aiPort}/v1/responses`
     },
     stdio: ['ignore', 'pipe', 'pipe']
@@ -190,6 +199,79 @@ test('copilot requires consent, limits actions to safe known workflows, minimize
     });
     assert.equal(response.status, 409, 'a stale profile suggestion cannot overwrite a newer profile value');
 
+    generated.answer = 'I can prepare a business address update for review.';
+    generated.actions = [{ type: 'prepare_profile_change', projectId: null, view: null, label: 'Change business address', edits: null, profileField: 'address', profileValue: 'New address' }];
+    response = await fetch(`${url}/api/copilot`, {
+      method: 'POST', headers: requestHeaders,
+      body: JSON.stringify({ prompt: 'Prepare a business address change.', projectId: null, currentView: 'home' })
+    });
+    assert.equal(response.status, 200);
+    const addressProposalResult = await response.json();
+    assert.equal(addressProposalResult.actions[0]?.type, 'prepare_profile_change');
+
+    const storePath = path.join(dataDir, 'store.json');
+    const snapshot = decodeStore(fs.readFileSync(storePath, 'utf8'), encryptionKey);
+    const storedInstaller = snapshot.installers.find(item => item.id === installerId);
+    storedInstaller.contactVerification = {
+      ...(storedInstaller.contactVerification || {}),
+      phone: { number: storedInstaller.businessProfile.phone, verifiedAt: new Date().toISOString() }
+    };
+    fs.writeFileSync(storePath, encodeStore(snapshot, encryptionKey), { mode: 0o600 });
+    response = await fetch(`${url}/api/account/verification`, { headers: cookie });
+    assert.equal((await response.json()).phoneVerified, true, 'the test server must observe the verified business phone');
+
+    response = await fetch(`${url}/api/copilot/proposals/redeem`, {
+      method: 'POST', headers: requestHeaders,
+      body: JSON.stringify({ proposalId: addressProposalResult.actions[0].proposalId })
+    });
+    assert.equal(response.status, 409, 'a profile proposal prepared before verification cannot be opened after fields lock');
+    assert.match((await response.json()).error, /verified installer and business details are locked/i);
+
+    const lockedProfile = {
+      name: storedInstaller.name,
+      businessName: storedInstaller.businessProfile.businessName,
+      phone: storedInstaller.businessProfile.phone,
+      address: storedInstaller.businessProfile.address,
+      serviceArea: storedInstaller.businessProfile.serviceArea
+    };
+    for (const [field, value] of [
+      ['name', 'Changed Installer'],
+      ['businessName', 'Changed Business'],
+      ['address', 'Changed Address'],
+      ['serviceArea', 'Changed Service Area']
+    ]) {
+      response = await fetch(`${url}/api/account/profile`, {
+        method: 'PUT', headers: requestHeaders,
+        body: JSON.stringify({ ...lockedProfile, [field]: value })
+      });
+      assert.equal(response.status, 409, `verified ${field} must be rejected by the server`);
+    }
+    const kycVerifiedSnapshot = decodeStore(fs.readFileSync(storePath, 'utf8'), encryptionKey);
+    const kycVerifiedInstaller = kycVerifiedSnapshot.installers.find(item => item.id === installerId);
+    delete kycVerifiedInstaller.contactVerification.phone;
+    kycVerifiedInstaller.kyc = { status: 'Verified', method: 'human', reviewedAt: new Date().toISOString() };
+    fs.writeFileSync(storePath, encodeStore(kycVerifiedSnapshot, encryptionKey), { mode: 0o600 });
+    response = await fetch(`${url}/api/account/profile`, {
+      method: 'PUT', headers: requestHeaders,
+      body: JSON.stringify({ ...lockedProfile, businessName: 'Changed after KYC approval' })
+    });
+    assert.equal(response.status, 409, 'human identity approval locks business details even without a phone verification flag');
+    response = await fetch(`${url}/api/account/profile`, {
+      method: 'PUT', headers: requestHeaders, body: JSON.stringify(lockedProfile)
+    });
+    assert.equal(response.status, 200, 'saving an unchanged locked profile remains harmless');
+
+    generated.answer = 'I can explain how to request a correction.';
+    generated.actions = [{ type: 'prepare_profile_change', projectId: null, view: null, label: 'Change business name', edits: null, profileField: 'businessName', profileValue: 'Changed Business' }];
+    response = await fetch(`${url}/api/copilot`, {
+      method: 'POST', headers: requestHeaders,
+      body: JSON.stringify({ prompt: 'Change my verified business name.', projectId: null, currentView: 'home' })
+    });
+    assert.equal(response.status, 200);
+    const lockedProposalResponse = await response.json();
+    assert.deepEqual(lockedProposalResponse.actions, [], 'copilot must not propose edits to locked identity fields');
+    assert.match(lockedProposalResponse.content, /couldn't safely prepare/i);
+
     const adversarialEdits = [
       [{ operation: 'add', catalogId: 'catalog-invented-999', quantity: 1 }],
       [{ operation: 'add', catalogId: 'catalog-small-battery', quantity: 0 }],
@@ -248,12 +330,18 @@ test('copilot requires consent, limits actions to safe known workflows, minimize
     });
     assert.equal(response.status, 429, 'an AI provider call is refused after the daily account cap');
     assert.match((await response.json()).error, /daily request limit/);
-    assert.equal(providerCallCount, 20, 'requests over the daily cap do not reach the AI provider');
+    assert.equal(providerCallCount, 22, 'requests over the daily cap do not reach the AI provider');
+    assert.equal(tokenCountCallCount, providerCallCount, 'input tokens are counted before each billable generation');
 
     response = await fetch(`${url}/api/copilot/status`, { headers: cookie });
     const stored = await response.json();
     assert.equal(stored.consentAccepted, true);
     assert.ok(stored.messages.some(item => item.role === 'assistant' && item.actions.length === 4), 'validated actions are persisted with the ongoing conversation');
+    const savedStore = decodeStore(fs.readFileSync(path.join(dataDir, 'store.json'), 'utf8'), encryptionKey);
+    const savedSpendDays = Object.values(savedStore.aiSpendByDay || {});
+    assert.equal(savedSpendDays.length, 1);
+    assert.equal(savedSpendDays[0].usedMicros, providerCallCount * 2200, 'provider-reported token usage settles against the shared daily cap');
+    assert.equal(savedSpendDays[0].reservedMicros, 0, 'completed requests release unused reservations');
     response = await fetch(`${url}/api/copilot/consent`, {
       method: 'POST', headers: requestHeaders, body: JSON.stringify({ accepted: false })
     });

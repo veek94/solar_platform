@@ -44,9 +44,12 @@ test('WhatsApp webhook verifies Meta callbacks, saves only verified senders once
   let providerRequest;
   let outboundReplyId = '';
   let outboundReplyCount = 0;
+  const outboundTexts = [];
   let sendEarlyDeliveryCallback = false;
+  let sendEarlySurveyDeliveryCallback = false;
   let sendEarlyFailureCallback = false;
   let failNextWhatsAppReply = false;
+  let failNextSurveyReply = false;
   const makeStatusPayload = (messageId, status, timestamp = Math.floor(Date.now() / 1000), phoneNumberId = '1234567890') => Buffer.from(JSON.stringify({
     object: 'whatsapp_business_account',
     entry: [{ changes: [{ field: 'messages', value: {
@@ -91,12 +94,24 @@ test('WhatsApp webhook verifies Meta callbacks, saves only verified senders once
           const callback = await postWebhook(makeStatusPayload(outboundReplyId, 'failed'));
           assert.equal(callback.status, 200, 'Meta failure status can arrive before the send API response is persisted');
         }
+        const outboundText = JSON.parse(requestBody).text.body;
+        outboundTexts.push(outboundText);
+        if (outboundText.startsWith('Sunwise prepared a survey draft') && sendEarlySurveyDeliveryCallback) {
+          sendEarlySurveyDeliveryCallback = false;
+          const callback = await postWebhook(makeStatusPayload(outboundReplyId, 'delivered'));
+          assert.equal(callback.status, 200, 'the automatic review-link delivery callback can arrive before its message ID is saved');
+        }
+        if (outboundText.startsWith('Sunwise prepared a survey draft') && failNextSurveyReply) {
+          failNextSurveyReply = false;
+          res.writeHead(503, { 'Content-Type': 'application/json' });
+          return res.end(JSON.stringify({ error: { message: 'temporary survey reply failure' } }));
+        }
         if (failNextWhatsAppReply) {
           failNextWhatsAppReply = false;
           res.writeHead(503, { 'Content-Type': 'application/json' });
           return res.end(JSON.stringify({ error: { message: 'temporary failure' } }));
         }
-        assert.ok(JSON.parse(requestBody).text.body);
+        assert.ok(outboundText);
         res.writeHead(200, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify({ messages: [{ id: outboundReplyId }] }));
       })().catch(error => {
@@ -124,7 +139,7 @@ test('WhatsApp webhook verifies Meta callbacks, saves only verified senders once
     env: {
       ...process.env, NODE_ENV: 'test', HOST: '127.0.0.1', PORT: String(port),
       STORAGE_BACKEND: 'file', DATA_DIR: dataDir, DATABASE_URL: '', TEST_POSTGRES_URL: '',
-      DATA_ENCRYPTION_KEY: encryptionKey.toString('base64'), PUBLIC_ORIGIN: '',
+      DATA_ENCRYPTION_KEY: encryptionKey.toString('base64'), PUBLIC_ORIGIN: url,
       OPENAI_API_KEY: 'test-openai-key', OPENAI_TEST_ENDPOINT: `http://127.0.0.1:${aiPort}/v1/responses`,
       WHATSAPP_VERIFY_TOKEN: 'test-verify-token', WHATSAPP_APP_SECRET: appSecret,
       WHATSAPP_PHONE_NUMBER_ID: '1234567890', WHATSAPP_ACCESS_TOKEN: 'test-meta-token', WHATSAPP_GRAPH_API_VERSION: 'v99.0',
@@ -165,6 +180,18 @@ test('WhatsApp webhook verifies Meta callbacks, saves only verified senders once
     assert.equal((await postWebhook(raw)).status, 200);
 
     const cookie = { Cookie: `sunwise_session=${sessionToken}` };
+    const readInboxUntil = async (messageId, predicate, timeoutMs = 10_000) => {
+      const deadline = Date.now() + timeoutMs;
+      while (Date.now() < deadline) {
+        const response = await fetch(`${url}/api/whatsapp/inbox`, { headers: cookie });
+        assert.equal(response.status, 200);
+        const current = await response.json();
+        const message = current.messages.find(item => item.id === messageId);
+        if (message && predicate(message, current)) return { message, inbox: current };
+        await new Promise(resolve => setTimeout(resolve, 40));
+      }
+      throw new Error(`Timed out waiting for WhatsApp inbox message ${messageId}.`);
+    };
     let inboxResponse = await fetch(`${url}/api/whatsapp/inbox`, { headers: cookie });
     assert.equal(inboxResponse.status, 200);
     let inbox = await inboxResponse.json();
@@ -305,6 +332,50 @@ test('WhatsApp webhook verifies Meta callbacks, saves only verified senders once
     assert.equal(outboundReplyCount, retriesBefore + 1);
     assert.equal((await fetch(retryUrl, { method: 'POST', headers: { ...cookie, Origin: url } })).status, 409, 'replaying the retry request does not send a duplicate');
     assert.equal(outboundReplyCount, retriesBefore + 1, 'a replay does not reach the WhatsApp provider');
+
+    const renewedConsent = await fetch(`${url}/api/whatsapp/ai-consent`, {
+      method: 'POST', headers: requestHeaders, body: JSON.stringify({ accepted: true })
+    });
+    assert.equal(renewedConsent.status, 200);
+    const enableAutomaticDrafts = await fetch(`${url}/api/whatsapp/auto-draft`, {
+      method: 'POST', headers: requestHeaders, body: JSON.stringify({ enabled: true })
+    });
+    assert.equal(enableAutomaticDrafts.status, 200);
+    assert.deepEqual(await enableAutomaticDrafts.json(), { ok: true, autoDraftEnabled: true });
+    inboxResponse = await fetch(`${url}/api/whatsapp/inbox`, { headers: cookie });
+    inbox = await inboxResponse.json();
+    assert.equal(inbox.autoDraftAvailable, true);
+    assert.equal(inbox.autoDraftEnabled, true);
+
+    const automaticMessageId = 'wamid.auto-survey-001';
+    sendEarlySurveyDeliveryCallback = true;
+    assert.equal((await postWebhook(makePayload(automaticMessageId, verifiedPhone.slice(1), '1234567890', 'Two freezers, one TV'))).status, 200);
+    const automaticResult = await readInboxUntil(automaticMessageId, item => item.autoSurveyDraft?.status === 'complete');
+    assert.equal(automaticResult.message.surveyDraft.sourceMessageCount, 1);
+    assert.equal(automaticResult.message.autoSurveyDraft.replyStatus, 'delivered', 'early Meta delivery status is applied to the automatic review link');
+    assert.equal(Object.hasOwn(automaticResult.message.surveyDraft.draft, 'price'), false);
+    const surveyReviewReply = outboundTexts.find(text => text.startsWith('Sunwise prepared a survey draft'));
+    assert.ok(surveyReviewReply.includes(`${url}/workspace#whatsapp-draft=${automaticMessageId}`));
+    assert.match(surveyReviewReply, /No quote or invoice has been created/);
+
+    failNextSurveyReply = true;
+    const ambiguousMessageId = 'wamid.auto-survey-ambiguous-002';
+    assert.equal((await postWebhook(makePayload(ambiguousMessageId, verifiedPhone.slice(1), '1234567890', 'One freezer'))).status, 200);
+    const ambiguousResult = await readInboxUntil(ambiguousMessageId, item => item.autoSurveyDraft?.status === 'complete');
+    assert.equal(ambiguousResult.message.autoSurveyDraft.replyStatus, 'unknown');
+    assert.equal(outboundTexts.filter(text => text.startsWith('Sunwise prepared a survey draft')).length, 2,
+      'an ambiguous outbound result is recorded and is not automatically retried');
+
+    const disableAutomaticDrafts = await fetch(`${url}/api/whatsapp/auto-draft`, {
+      method: 'POST', headers: requestHeaders, body: JSON.stringify({ enabled: false })
+    });
+    assert.equal(disableAutomaticDrafts.status, 200);
+    assert.deepEqual(await disableAutomaticDrafts.json(), { ok: true, autoDraftEnabled: false });
+    const manualOnlyMessageId = 'wamid.auto-survey-disabled-003';
+    assert.equal((await postWebhook(makePayload(manualOnlyMessageId, verifiedPhone.slice(1), '1234567890', 'One television'))).status, 200);
+    const manualOnly = await readInboxUntil(manualOnlyMessageId, item => item.acknowledgementStatus === 'accepted');
+    assert.equal(manualOnly.message.autoSurveyDraft, null, 'turning automatic mode off leaves later messages in manual review');
+    assert.equal(manualOnly.message.surveyDraft, null);
   } finally {
     child.kill();
     fs.rmSync(dataDir, { recursive: true, force: true });

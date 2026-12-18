@@ -10,6 +10,10 @@ test('Today render adds accepted-quote and invoice actions with reviewable Whats
   const inboxSlot = { innerHTML: '' };
   const crumb = { textContent: '' };
   const badge = { textContent: '' };
+  let linkedDraftScrolled = false;
+  let replacedHistoryUrl = '';
+  let viewChanges = 0;
+  const linkedDraftCard = { scrollIntoView() { linkedDraftScrolled = true; }, classList: { add(name) { this.lastAdded = name; } } };
   const shareOutput = { html: '', querySelector: () => null, insertAdjacentHTML(_where, html) { this.html += html; } };
   const db = {
     projects: [
@@ -25,6 +29,7 @@ test('Today render adds accepted-quote and invoice actions with reviewable Whats
   };
   const window = {
     SunwiseAppHandlers: handlers,
+    addEventListener() {},
     SunwiseTodayQueue: todayQueue,
     SunwiseEngineeringUtils: {
       normalizeNgPhone: phone => phone,
@@ -33,11 +38,19 @@ test('Today render adds accepted-quote and invoice actions with reviewable Whats
   };
   const context = {
     window,
-    document: { querySelector: selector => ({ '#app-content': appContent, '#crumb-current': crumb, '#today-count': badge, '#today-whatsapp-inbox': inboxSlot, '.share-link-output': shareOutput })[selector] || null, addEventListener() {} },
+    document: {
+      querySelector: selector => ({ '#app-content': appContent, '#crumb-current': crumb, '#today-count': badge, '#today-whatsapp-inbox': inboxSlot, '.share-link-output': shareOutput })[selector] || null,
+      getElementById: id => id === 'whatsapp-message-wamid.survey-message-auto' ? linkedDraftCard : null,
+      addEventListener() {}
+    },
+    location: { hash: '#whatsapp-draft=wamid.survey-message-auto', pathname: '/workspace', search: '' },
+    history: { state: null, replaceState(_state, _title, url) { replacedHistoryUrl = url; } },
+    setTimeout, clearTimeout,
     db,
     activeInvoices: () => db.invoices,
     activeInstaller: { id: 'installer-1' },
-    currentView: 'today',
+    currentView: 'projects',
+    setView(view) { context.currentView = view; viewChanges++; },
     currentShareProjectId: 'accepted-1',
     currentShareUrl: 'https://example.test/customer/opaque-token',
     detailTab: 'overview',
@@ -45,10 +58,12 @@ test('Today render adds accepted-quote and invoice actions with reviewable Whats
     apiMode: true,
     fetch: async () => ({ ok: true, json: async () => ({
       receiveConfigured: true, replyConfigured: true, aiConfigured: true, aiConsentAccepted: true,
+      autoDraftAvailable: true, autoDraftEnabled: true,
       messages: [
         { id: 'wamid.survey-message-one', message: 'Two freezers on backup', receivedAt: '2026-12-16T10:00:00.000Z', status: 'new', acknowledgementStatus: 'delivered', surveyDraft: null },
         { id: 'wamid.survey-message-failed', message: 'Please confirm receipt', receivedAt: '2026-12-16T10:02:00.000Z', status: 'new', acknowledgementStatus: 'failed', canRetryAcknowledgement: true, surveyDraft: null },
-        { id: 'wamid.survey-message-two', message: 'Each freezer is 300 watts', receivedAt: '2026-12-16T10:01:00.000Z', status: 'new', surveyDraft: null }
+        { id: 'wamid.survey-message-two', message: 'Each freezer is 300 watts', receivedAt: '2026-12-16T10:01:00.000Z', status: 'new', surveyDraft: null },
+        { id: 'wamid.survey-message-auto', message: 'One freezer for the shop', receivedAt: '2026-12-16T10:03:00.000Z', status: 'new', autoSurveyDraft: { status: 'complete', replyStatus: 'delivered' }, surveyDraft: { draft: { customerName: null, customerPhone: null, projectName: null, address: null, city: null, state: null, appliances: [] }, missing: ['Freezer wattage'], sourceMessageCount: 1 } }
       ]
     }) }),
     pageHead: () => '<header>Today</header>',
@@ -59,6 +74,10 @@ test('Today render adds accepted-quote and invoice actions with reviewable Whats
 
   vm.runInNewContext(fs.readFileSync(path.join(__dirname, '..', 'workspace-today.js'), 'utf8'), context);
   handlers.render();
+  assert.equal(viewChanges, 1, 'a review link opens the Today inbox when the workspace first loads');
+  assert.equal(linkedDraftScrolled, true, 'the linked inbox message is brought into view');
+  assert.equal(linkedDraftCard.classList.lastAdded, 'is-linked-draft');
+  assert.equal(replacedHistoryUrl, '/workspace', 'the one-time review hash is removed after navigation');
   assert.match(appContent.innerHTML, /Create invoice for accepted quote/);
   assert.match(appContent.innerHTML, /data-action="create-invoice-from-accepted" data-id="accepted-1"/);
   assert.match(appContent.innerHTML, /Draft WhatsApp reminder/);
@@ -69,6 +88,8 @@ test('Today render adds accepted-quote and invoice actions with reviewable Whats
   assert.equal(crumb.textContent, 'Today');
   assert.equal(badge.textContent, '2');
   await new Promise(resolve => setImmediate(resolve));
+  assert.match(inboxSlot.innerHTML, /Turn off automatic drafts/);
+  assert.match(inboxSlot.innerHTML, /Draft ready; WhatsApp delivered the review link/);
   assert.match(inboxSlot.innerHTML, /Sunwise reply delivered/);
   assert.match(inboxSlot.innerHTML, /Retry reply once/);
   assert.match(inboxSlot.innerHTML, /data-action="retry-whatsapp-acknowledgement" data-id="wamid\.survey-message-failed"/);

@@ -21,7 +21,7 @@ const root = __dirname;
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 
 test('all shipped JavaScript files parse before deployment', () => {
-  for (const file of ['server.js', 'server/security.js', 'server/datasheet-lookup.js', 'server/whatsapp-cloud.js', 'postgres-store.js', 'migrate-to-postgres.js', 'rotate-postgres-key.js', 'store-crypto.js', 'shared/sizing.js', 'shared/utils.js', 'shared/today-queue.js', 'sizing-core.js', 'catalog-specs.js', 'quote-review.js', 'app.js', 'account-settings.js', 'catalog-restore.js', 'workspace-features.js', 'payment-match.js', 'workspace-today.js', 'landing.js', 'startup.js', 'dashboard-greeting.js', 'service-worker.js']) {
+  for (const file of ['server.js', 'server/security.js', 'server/agent-survey.js', 'server/datasheet-lookup.js', 'server/whatsapp-cloud.js', 'postgres-store.js', 'migrate-to-postgres.js', 'rotate-postgres-key.js', 'store-crypto.js', 'shared/sizing.js', 'shared/utils.js', 'shared/today-queue.js', 'sizing-core.js', 'catalog-specs.js', 'quote-review.js', 'app.js', 'account-settings.js', 'catalog-restore.js', 'workspace-features.js', 'payment-match.js', 'workspace-today.js', 'landing.js', 'startup.js', 'dashboard-greeting.js', 'service-worker.js']) {
     assert.doesNotThrow(() => new vm.Script(fs.readFileSync(path.join(root, file), 'utf8'), { filename: file }), file);
   }
   const server = fs.readFileSync(path.join(root, 'server.js'), 'utf8');
@@ -37,17 +37,17 @@ test('Today dashboard modules are shipped, publicly served, and ordered after pr
   const serviceWorker = fs.readFileSync(path.join(root, 'service-worker.js'), 'utf8');
   assert.match(html, /data-view="today"[\s\S]*?id="today-count"/);
   assert.match(html, /\/shared\/today-queue\.js\?v=1/);
-  assert.match(html, /\/workspace-today\.js\?v=5/);
+  assert.match(html, /\/workspace-today\.js\?v=7/);
   assert.ok(html.indexOf('workspace-features.js') < html.indexOf('workspace-today.js'), 'WhatsApp project actions extend the fully rendered project link card');
   assert.match(server, /'shared\/today-queue\.js'/);
   assert.match(server, /'workspace-today\.js'/);
-  assert.match(serviceWorker, /styles\.css\?v=122/);
-  assert.match(html, /styles\.css\?v=122/);
+  assert.match(serviceWorker, /styles\.css\?v=124/);
+  assert.match(html, /styles\.css\?v=124/);
   assert.match(serviceWorker, /app\.js\?v=132/);
   assert.match(html, /app\.js\?v=132/);
   assert.match(serviceWorker, /startup\.js\?v=2/);
   assert.match(html, /startup\.js\?v=2/);
-  assert.match(serviceWorker, /sunwise-shell-v146/);
+  assert.match(serviceWorker, /sunwise-shell-v150/);
   assert.match(serviceWorker, /survey-engineering\.js\?v=5/);
   assert.match(html, /survey-engineering\.js\?v=5/);
   assert.ok(html.indexOf('workspace-features.js') < html.indexOf('payment-match.js') && html.indexOf('payment-match.js') < html.indexOf('workspace-today.js'), 'payment matching extends the invoice screen after base features load');
@@ -55,11 +55,11 @@ test('Today dashboard modules are shipped, publicly served, and ordered after pr
   assert.match(server, /'payment-match\.css'/);
   assert.match(serviceWorker, /payment-match\.js\?v=2/);
   assert.match(serviceWorker, /payment-match\.css\?v=1/);
-  assert.match(serviceWorker, /account-settings\.js\?v=13/);
-  assert.match(html, /account-settings\.js\?v=13/);
-  assert.match(serviceWorker, /workspace-today\.js\?v=5/);
-  assert.match(serviceWorker, /workspace-features\.js\?v=13/);
-  assert.match(html, /workspace-features\.js\?v=13/);
+  assert.match(serviceWorker, /account-settings\.js\?v=14/);
+  assert.match(html, /account-settings\.js\?v=14/);
+  assert.match(serviceWorker, /workspace-today\.js\?v=7/);
+  assert.match(serviceWorker, /workspace-features\.js\?v=14/);
+  assert.match(html, /workspace-features\.js\?v=14/);
 });
 
 test('nested dialogs expose a back action that restores the prior dialog', () => {
@@ -623,6 +623,12 @@ test('inventory imports and Sunwise help stay reachable from pages and dialogs',
   assert.match(features, /\/api\/copilot\/status/);
   assert.match(features, /data-action="accept-copilot-consent"/);
   assert.match(features, /data-action="revoke-copilot-consent"/);
+  assert.match(features, /id="copilot-survey-form"/);
+  assert.match(features, /data-action="review-copilot-survey-draft"/);
+  assert.match(features, /Customer name, phone, address, and missing appliance values are left for you to complete/);
+  const server = fs.readFileSync(path.join(root, 'server.js'), 'utf8');
+  assert.match(server, /POST.*\/api\/copilot\/survey-drafts/);
+  assert.match(server, /normalizeSurveyNoteDraft/);
   assert.match(features, /account_settings/);
   assert.match(features, /edit_quote/);
   assert.match(features, /prepare_profile_change/);
@@ -1197,7 +1203,9 @@ test('AI features fail closed when no provider key is configured and load only i
   const serverSource = fs.readFileSync(path.join(root, 'server.js'), 'utf8');
   const featureSource = fs.readFileSync(path.join(root, 'workspace-features.js'), 'utf8');
   assert.match(serverSource, /store:\s*false/, 'AI requests should not store response state with the provider');
-  assert.match(serverSource, /sunwise_catalog_import',\s*\{\s*maxOutputTokens:\s*8000,\s*timeoutMs:\s*75_000\s*\}/, 'catalog extraction gets a longer timeout for image and document processing');
+  assert.match(serverSource, /sunwise_catalog_import',\s*\{\s*maxOutputTokens:\s*8000,\s*timeoutMs:\s*75_000,\s*installerId:\s*installer\.id\s*\}/, 'catalog extraction gets a longer timeout and an installer-scoped spend limit');
+  assert.match(serverSource, /responses\/input_tokens/, 'AI input is counted before generating provider-billed output');
+  assert.match(serverSource, /max_tool_calls:\s*3/, 'datasheet lookup bounds provider web-search calls');
   assert.match(serverSource, /setTimeout\(\(\) => controller\.abort\(\), timeoutMs\)/, 'AI request timeout is configurable per workflow');
   assert.match(serverSource, /providerCode:\s*safeCode\(providerError\.code\)/, 'provider failure logs should keep safe error codes for diagnosis');
   assert.match(serverSource, /incomplete catalog preview/, 'truncated model output should tell the installer how to retry');
@@ -1228,7 +1236,7 @@ test('AI features fail closed when no provider key is configured and load only i
   response = await api(server, '/api/catalog/import-preview', { method: 'POST', cookie, body: { consent: true, name: 'supplier.xlsx', contentType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', data: 'UEsDBA==' } });
   assert.equal(response.response.status, 503);
   const html = await (await fetch(`${server.base}/workspace`)).text();
-  assert.match(html, /workspace-features\.js\?v=13/);
+  assert.match(html, /workspace-features\.js\?v=14/);
   for (const route of ['/workspace-features.js', '/api/copilot/status']) {
     const result = route.startsWith('/api/') ? await api(server, route, { cookie }) : { response: await fetch(`${server.base}${route}`) };
     assert.equal(result.response.status, 200, `${route} must be available`);
@@ -1446,14 +1454,12 @@ test('account settings have a clear responsive verification layout and expose th
   assert.match(account, /A one-time SMS code will be sent via/);
   assert.match(account, /fetch\('\/api\/me'.*cache: 'no-store'/, 'reload the persisted installer profile when settings open');
   assert.match(account, /window\.saveInstallerProfileDraft = function/);
-  assert.match(account, /Changes save automatically while the fields are editable/);
+  assert.match(account, /Verified business details are locked\. Contact Sunwise support to request a correction\./);
   assert.match(account, /contacts\.emailVerified \? ' disabled/);
   assert.match(account, /contacts\.phoneVerified \? ' disabled/);
   assert.match(account, /businessDetailsLocked \? ' disabled/);
-  assert.match(account, /data-action="edit-business-profile"/);
-  assert.match(account, /data-action="finish-business-profile-edit"/);
-  assert.match(account, /data-action="cancel-business-profile-edit"/);
-  assert.match(account, /field\.disabled = false/);
+  assert.doesNotMatch(account, /data-action="(?:edit|finish|cancel)-business-profile-edit"/);
+  assert.match(account, /function setProfileIdentityLock\(locked\)[\s\S]*?if \(field\) field\.disabled = locked;/);
   assert.match(account, /if \(field\) field\.disabled = true/);
   assert.match(account, /\['Business details', contacts\.profileComplete/);
   assert.match(account, /data-action="edit-verified-contact"/);
@@ -1913,9 +1919,9 @@ test('production KYC requires a published notice and an existing dedicated revie
     const profileChange = await api(server, '/api/account/profile', {
       method: 'PUT', cookie: ownerCookie, body: { ...owner.businessProfile, name: 'Updated Installer' }
     });
-    assert.equal(profileChange.response.status, 200);
-    assert.equal((await api(server, '/api/workspace', { cookie: ownerCookie })).response.status, 403);
-    assert.equal((await getStatus()).data.kyc.status, 'Needs changes');
+    assert.equal(profileChange.response.status, 409, 'a human-approved identity stays locked after verification');
+    assert.equal((await api(server, '/api/workspace', { cookie: ownerCookie })).response.status, 200);
+    assert.equal((await getStatus()).data.kyc.status, 'Verified');
     const newInstaller = await api(server, '/api/register', {
       method: 'POST', body: { name: 'New Manual Installer', email: 'new-manual@example.test', password: 'Synthetic-new-manual-password-15' }
     });

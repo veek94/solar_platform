@@ -1,0 +1,252 @@
+'use strict';
+
+const { randomUUID } = require('node:crypto');
+
+const MAX_ATTEMPTS = 3;
+const LEASE_MS = 90_000;
+const REPLY_WINDOW_MS = 24 * 60 * 60 * 1000;
+const ACTIVE_STATES = new Set(['queued', 'extracting', 'replying']);
+const PUBLIC_STATES = new Set(['queued', 'extracting', 'replying', 'complete', 'failed', 'cancelled', 'expired']);
+
+function consentActive(installer, consentVersion) {
+  const consent = installer?.whatsappAiConsent || {};
+  return consent.version === consentVersion && !!consent.acceptedAt && !consent.revokedAt;
+}
+
+function verifiedPhone(installer, normalizePhone) {
+  const profilePhone = normalizePhone(installer?.businessProfile?.phone);
+  const verified = installer?.contactVerification?.phone || {};
+  const verifiedValue = normalizePhone(verified.number);
+  return profilePhone && profilePhone === verifiedValue && typeof verified.verifiedAt === 'string'
+    && Number.isFinite(Date.parse(verified.verifiedAt)) ? profilePhone : '';
+}
+
+function automaticDraftPhone(installer, consentVersion, normalizePhone) {
+  if (!consentActive(installer, consentVersion)) return '';
+  const phone = verifiedPhone(installer, normalizePhone);
+  const preference = installer?.whatsappAiConsent?.autoDraft || {};
+  return phone && normalizePhone(preference.phone) === phone && typeof preference.enabledAt === 'string'
+    && Number.isFinite(Date.parse(preference.enabledAt)) ? phone : '';
+}
+
+function setAutomaticDraftPreference(installer, enabled, phone, consentVersion, now = Date.now()) {
+  if (!consentActive(installer, consentVersion)) return false;
+  const consent = installer.whatsappAiConsent;
+  if (enabled) {
+    consent.autoDraft = { enabledAt: new Date(now).toISOString(), phone };
+  } else {
+    delete consent.autoDraft;
+    for (const item of installer.whatsappInbox || []) {
+      const job = item.autoSurveyDraft;
+      if (job && ACTIVE_STATES.has(job.status)) {
+        job.status = 'cancelled';
+        job.replyStatus = 'not_sent';
+        delete job.leaseId;
+        delete job.leaseUntil;
+      }
+    }
+  }
+  return true;
+}
+
+function enqueueAutomaticDraft(installer, item, senderPhone, consentVersion, normalizePhone, now = Date.now()) {
+  const phone = automaticDraftPhone(installer, consentVersion, normalizePhone);
+  const receivedAt = Date.parse(item?.receivedAt || '');
+  if (!phone || normalizePhone(senderPhone) !== phone || !Number.isFinite(receivedAt)
+    || receivedAt > now + 60_000 || now >= receivedAt + REPLY_WINDOW_MS) return false;
+  item.autoSurveyDraft = {
+    status: 'queued', attempts: 0, queuedAt: new Date(now).toISOString(), nextAt: now,
+    replyStatus: 'not_sent'
+  };
+  return true;
+}
+
+function cancelAutomaticDrafts(installer) {
+  delete installer.whatsappAiConsent?.autoDraft;
+  for (const item of installer.whatsappInbox || []) {
+    const job = item.autoSurveyDraft;
+    if (job && ACTIVE_STATES.has(job.status)) {
+      job.status = 'cancelled';
+      job.replyStatus = 'not_sent';
+      delete job.leaseId;
+      delete job.leaseUntil;
+    }
+  }
+}
+
+function publicAutomaticDraftState(job) {
+  if (!job || !PUBLIC_STATES.has(job.status)) return null;
+  return {
+    status: job.status,
+    replyStatus: ['not_sent', 'accepted', 'sent', 'delivered', 'read', 'failed', 'unknown'].includes(job.replyStatus) ? job.replyStatus : 'not_sent'
+  };
+}
+
+function retryable(error) {
+  return error?.name === 'AbortError' || error?.name === 'TimeoutError' || error?.name === 'TypeError'
+    || error?.providerStatus === 429 || error?.providerStatus >= 500;
+}
+
+function createWhatsAppAutoDraftWorker({
+  readStore, updateStore, consentVersion, normalizePhone, extractDraft, sendReply,
+  onError = () => {}, clock = Date.now
+}) {
+  if (typeof readStore !== 'function' || typeof updateStore !== 'function' || typeof normalizePhone !== 'function'
+    || typeof extractDraft !== 'function' || typeof sendReply !== 'function') throw new Error('WhatsApp auto-draft worker dependencies are invalid.');
+  let timer = null;
+  let working = null;
+  let stopped = false;
+
+  async function claimNext() {
+    const now = clock();
+    return updateStore(data => {
+      for (const installer of data.installers || []) {
+        const phone = automaticDraftPhone(installer, consentVersion, normalizePhone);
+        for (const item of installer.whatsappInbox || []) {
+          const job = item.autoSurveyDraft;
+          if (!job || !ACTIVE_STATES.has(job.status)) continue;
+          if (!phone) {
+            job.status = 'cancelled';
+            job.replyStatus = 'not_sent';
+            delete job.leaseId;
+            delete job.leaseUntil;
+            continue;
+          }
+          const receivedAt = Date.parse(item.receivedAt || '');
+          if (!Number.isFinite(receivedAt) || now >= receivedAt + REPLY_WINDOW_MS) {
+            job.status = 'expired';
+            job.replyStatus = 'not_sent';
+            delete job.leaseId;
+            delete job.leaseUntil;
+            continue;
+          }
+          if (job.status === 'replying') {
+            if (Number(job.leaseUntil) <= now) {
+              job.status = 'complete';
+              job.replyStatus = 'unknown';
+              delete job.leaseId;
+              delete job.leaseUntil;
+            }
+            continue;
+          }
+          const due = job.status === 'queued' && Number(job.nextAt) <= now;
+          const expiredLease = job.status === 'extracting' && Number(job.leaseUntil) <= now;
+          if (!due && !expiredLease) continue;
+          if (Number(job.attempts) >= MAX_ATTEMPTS) {
+            job.status = 'failed';
+            continue;
+          }
+          job.status = 'extracting';
+          job.attempts = (Number(job.attempts) || 0) + 1;
+          job.leaseId = randomUUID();
+          job.leaseUntil = now + LEASE_MS;
+          return {
+            installerId: installer.id, messageId: item.id, message: item.message,
+            receivedAt: item.receivedAt, phone, attempt: job.attempts, leaseId: job.leaseId
+          };
+        }
+      }
+      return null;
+    });
+  }
+
+  async function updateClaim(job, update) {
+    return updateStore(data => {
+      const installer = (data.installers || []).find(account => account.id === job.installerId);
+      const item = installer?.whatsappInbox?.find(entry => entry.id === job.messageId);
+      const state = item?.autoSurveyDraft;
+      if (!item || !state || state.leaseId !== job.leaseId || !automaticDraftPhone(installer, consentVersion, normalizePhone)) return null;
+      return update(installer, item, state);
+    });
+  }
+
+  async function processOne() {
+    const job = await claimNext();
+    if (!job) return false;
+    let extracted;
+    try {
+      extracted = await extractDraft(job);
+    } catch (error) {
+      try {
+        await updateClaim(job, (_installer, _item, state) => {
+          delete state.leaseId;
+          delete state.leaseUntil;
+          if (retryable(error) && job.attempt < MAX_ATTEMPTS) {
+            state.status = 'queued';
+            state.nextAt = clock() + (15_000 * job.attempt);
+          } else {
+            state.status = 'failed';
+          }
+        });
+      } catch (saveError) { onError({ phase: 'save-extraction-failure', error: saveError.name || 'Error' }); }
+      onError({ phase: 'extract', error: error.name || 'Error' });
+      return true;
+    }
+
+    const replyClaim = await updateClaim(job, (_installer, item, state) => {
+      item.surveyDraft = {
+        version: 1, createdAt: new Date(clock()).toISOString(), draft: extracted.draft,
+        missing: extracted.missing, sourceMessageIds: [item.id], sourceMessageCount: 1, autoPrepared: true
+      };
+      state.status = 'replying';
+      state.replyStatus = 'not_sent';
+      state.leaseId = randomUUID();
+      state.leaseUntil = clock() + LEASE_MS;
+      return { installerId: job.installerId, messageId: item.id, phone: verifiedPhone(_installer, normalizePhone), leaseId: state.leaseId };
+    });
+    if (!replyClaim) return true;
+
+    try {
+      const sent = await sendReply({ ...replyClaim, draft: extracted.draft });
+      await updateClaim({ ...job, leaseId: replyClaim.leaseId }, (_installer, _item, state) => {
+        state.status = 'complete';
+        if (!['sent', 'delivered', 'read', 'failed'].includes(state.replyStatus)) state.replyStatus = 'accepted';
+        if (sent?.messageId) state.replyMessageId = sent.messageId;
+        delete state.leaseId;
+        delete state.leaseUntil;
+      });
+    } catch (error) {
+      try {
+        await updateClaim({ ...job, leaseId: replyClaim.leaseId }, (_installer, _item, state) => {
+          state.status = 'complete';
+          state.replyStatus = 'unknown';
+          delete state.leaseId;
+          delete state.leaseUntil;
+        });
+      } catch (saveError) { onError({ phase: 'save-reply-failure', error: saveError.name || 'Error' }); }
+      onError({ phase: 'send-reply', error: error.name || 'Error' });
+    }
+    return true;
+  }
+
+  function kick() {
+    if (stopped || working) return working;
+    working = (async () => {
+      while (!stopped && await processOne()) { /* Drain due jobs serially. */ }
+    })().catch(error => onError({ phase: 'worker', error: error.name || 'Error' })).finally(() => { working = null; });
+    return working;
+  }
+
+  function start() {
+    if (timer || stopped) return;
+    timer = setInterval(kick, 2000);
+    timer.unref?.();
+    kick();
+  }
+
+  async function stop() {
+    stopped = true;
+    clearInterval(timer);
+    timer = null;
+    await working;
+  }
+
+  return { start, stop, kick, processOne };
+}
+
+module.exports = {
+  ACTIVE_STATES, MAX_ATTEMPTS, LEASE_MS, REPLY_WINDOW_MS,
+  consentActive, verifiedPhone, automaticDraftPhone, setAutomaticDraftPreference,
+  enqueueAutomaticDraft, cancelAutomaticDrafts, publicAutomaticDraftState,
+  createWhatsAppAutoDraftWorker
+};

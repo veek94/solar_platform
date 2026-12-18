@@ -43,6 +43,18 @@
     const max = limits ? Number(limits[2]) : window.SunwiseEngineeringSizing.windowHours(windowChoice.start, windowChoice.end).length;
     return `The standby time for ${name} must be 0 to ${max} hours for this backup window. Reduce it or choose a longer backup window.`;
   }
+  function renderSizingError(preview, error, form) {
+    if (!preview) return;
+    preview.querySelector('.sizing-input-error')?.remove();
+    const previousEstimate = preview.querySelector('.sizing-result');
+    const notice = document.createElement('div');
+    notice.className = 'notice sizing-input-error';
+    notice.setAttribute('role', 'status');
+    notice.textContent = friendlySizingError(error, form)
+      + (previousEstimate ? ' The previous estimate remains visible until you correct the survey inputs.' : '');
+    if (previousEstimate) preview.prepend(notice);
+    else preview.replaceChildren(notice);
+  }
   function selectedProfile(form) {
     const pct = key => number(form, `profile${key[0].toUpperCase()}${key.slice(1)}`, { night: 25, day: 50, evening: 25 }[key]);
     const raw = { night: pct('night'), day: pct('day'), evening: pct('evening') };
@@ -163,6 +175,7 @@
   }
   window.SunwiseSurveyEngineering = Object.freeze({
     friendlySizingError,
+    renderSizingError,
     calculateDesign: calculateDesignForSurvey,
     calculateAggregateLoadDesign: calculateAggregateDesignForSurvey
   });
@@ -208,7 +221,7 @@
     try { const result = next(...args); appendLiveSizingBasis(form); return result; }
     catch (error) {
       const preview = form?.querySelector('#sizing-preview');
-      if (preview) preview.innerHTML = `<div class="notice">${esc(friendlySizingError(error, form))}</div>`;
+      renderSizingError(preview, error, form);
     }
   });
 
@@ -217,7 +230,7 @@
     try { const result = next(form); appendLiveSizingBasis(form); return result; }
     catch (error) {
       const preview = form?.querySelector('#sizing-preview');
-      if (preview) preview.innerHTML = `<div class="notice">${esc(friendlySizingError(error, form))}</div>`;
+      renderSizingError(preview, error, form);
     }
   });
 

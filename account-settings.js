@@ -62,12 +62,6 @@ window.openAccountSettings = async function openAccountSettings(profileDraft = n
     ? 'This business number is verified.'
     : contacts.phoneConfigured ? `A one-time SMS code will be sent via ${phoneProviderName}.` : 'SMS codes are unavailable until Messaging.ng or Twilio is configured.';
   businessDetailsLocked = !!(contacts.phoneVerified || kyc?.status === 'Verified');
-  businessDetailsEditing = false;
-  businessDetailsSnapshot = {
-    businessName: String(profile.businessName || ''),
-    serviceArea: String(profile.serviceArea || ''),
-    address: String(profile.address || '')
-  };
   const inPersonInstructions = `
     ${intakePaused ? '<div class="kyc-empty" role="status">In-person identity checks are paused.</div>' : '' }
     ${!intakePaused && !isKycReviewer ? `
@@ -81,24 +75,19 @@ window.openAccountSettings = async function openAccountSettings(profileDraft = n
       <section class="settings-section">
         <div class="settings-section-heading"><div><h3>Personal account</h3><p>Your name and sign-in email.</p></div></div>
         <div class="form-grid account-profile-grid">
-          <label class="form-field"><span>Installer name</span><input name="name" required minlength="2" maxlength="100" autocomplete="name" value="${esc(activeInstaller.name || '')}"></label>
+          <label class="form-field"><span>Installer name</span><input name="name" required minlength="2" maxlength="100" autocomplete="name" value="${esc(activeInstaller.name || '')}"${businessDetailsLocked ? ' disabled aria-describedby="profile-identity-lock-note"' : ''}><small id="profile-identity-lock-note" class="auth-hint" data-profile-identity-lock-note${businessDetailsLocked ? '' : ' hidden'}>Verified installer details are locked. Contact Sunwise support to request a correction.</small></label>
           <div class="form-field contact-field"><label for="profile-account-email">Account email</label><input id="profile-account-email" type="email" name="email" required maxlength="254" autocomplete="email" value="${esc(activeInstaller.email || '')}"${contacts.emailVerified ? ' disabled aria-describedby="profile-email-note"' : ''}><div class="contact-action-row"><button type="button" class="button-secondary" data-action="edit-verified-contact" data-kind="email"${contacts.emailVerified ? '' : ' hidden'}>Change email</button><button type="button" class="button-secondary contact-code-send" data-action="send-contact-code" data-kind="email"${contacts.emailVerified ? ' hidden' : ''}${contacts.emailConfigured ? '' : ' disabled'}>Send verification code</button></div><small id="profile-email-note" class="auth-hint" data-email-status>${emailMessage}</small><div class="contact-code-entry" data-contact-code="email" hidden><input inputmode="numeric" autocomplete="one-time-code" maxlength="6" pattern="[0-9]{6}" placeholder="6-digit code" aria-label="Email verification code"><button type="button" class="button-primary" data-action="confirm-contact-code" data-kind="email">Confirm email</button></div></div>
         </div>
       </section>
       <section class="settings-section">
-        <div class="settings-section-heading"><div><h3>Business profile</h3><p>These details appear on customer quotations and invoices.</p><small class="auth-hint" data-profile-save-status aria-live="polite">Changes save automatically while the fields are editable.</small></div></div>
+        <div class="settings-section-heading"><div><h3>Business profile</h3><p>These details appear on customer quotations and invoices.</p><small class="auth-hint" data-profile-save-status aria-live="polite">${businessDetailsLocked ? 'Verified business details are locked.' : 'Changes save automatically.'}</small></div></div>
         <div class="form-grid account-profile-grid">
           <label class="form-field full"><span>Business name</span><input name="businessName" maxlength="120" autocomplete="organization" value="${esc(profile.businessName || '')}" placeholder="Registered or trading name"${businessDetailsLocked ? ' disabled' : ''}></label>
           <div class="form-field contact-field"><label for="profile-business-phone">Business phone</label><input id="profile-business-phone" name="phone" maxlength="40" autocomplete="tel" value="${esc(profile.phone || '')}" placeholder="+234 801 234 5678"${contacts.phoneVerified ? ' disabled aria-describedby="profile-phone-note"' : ''}><div class="contact-action-row"><button type="button" class="button-secondary" data-action="edit-verified-contact" data-kind="phone"${contacts.phoneVerified ? '' : ' hidden'}>Change phone</button><button type="button" class="button-secondary contact-code-send" data-action="send-contact-code" data-kind="phone"${contacts.phoneVerified ? ' hidden' : ''}${contacts.phoneConfigured ? '' : ' disabled'}>Send verification code</button></div><small id="profile-phone-note" class="auth-hint" data-phone-status>${phoneMessage}</small><div class="contact-code-entry" data-contact-code="phone" hidden><input inputmode="numeric" autocomplete="one-time-code" maxlength="6" pattern="[0-9]{6}" placeholder="6-digit code" aria-label="Phone verification code"><button type="button" class="button-primary" data-action="confirm-contact-code" data-kind="phone">Confirm phone</button></div></div>
           <label class="form-field"><span>Service area</span><input name="serviceArea" maxlength="300" value="${esc(profile.serviceArea || '')}" placeholder="States or cities served"${businessDetailsLocked ? ' disabled' : ''}></label>
           <label class="form-field full"><span>Business address</span><textarea name="address" maxlength="200" autocomplete="street-address"${businessDetailsLocked ? ' disabled' : ''}>${esc(profile.address || '')}</textarea></label>
         </div>
-        <div class="business-profile-controls" data-business-profile-controls${businessDetailsLocked ? '' : ' hidden'}>
-          <p class="auth-hint" data-business-profile-lock-note>${businessDetailsLocked ? 'Your business phone is verified. These details are locked. Choose Edit to make an update.' : ''}</p>
-          <button type="button" class="button-secondary" data-action="edit-business-profile">Edit business details</button>
-          <button type="button" class="button-primary" data-action="finish-business-profile-edit" hidden>Save business details</button>
-          <button type="button" class="button-secondary" data-action="cancel-business-profile-edit" hidden>Cancel changes</button>
-        </div>
+        <p class="auth-hint verified-profile-lock" role="status" data-profile-identity-lock-note${businessDetailsLocked ? '' : ' hidden'}>Verified business details are locked. Contact Sunwise support to request a correction.</p>
       </section>
     </form>
     <section class="account-kyc">
@@ -122,8 +111,6 @@ window.openAccountSettings = async function openAccountSettings(profileDraft = n
     if (field) {
       if (['email', 'phone'].includes(profileDraft.field) && contacts[`${profileDraft.field}Verified`]) {
         document.querySelector(`[data-action="edit-verified-contact"][data-kind="${profileDraft.field}"]`)?.click();
-      } else if (businessDetailFieldNames.includes(profileDraft.field) && businessDetailsLocked) {
-        document.querySelector('[data-action="edit-business-profile"]')?.click();
       }
       if (!field.disabled) {
         field.value = profileDraft.value;
@@ -133,7 +120,7 @@ window.openAccountSettings = async function openAccountSettings(profileDraft = n
         if (['email', 'phone'].includes(profileDraft.field)) {
           field.closest('.contact-field')?.scrollIntoView({ block: 'center', behavior: 'smooth' });
         }
-      } else toast('This verified field is locked. Use its Change control in account settings first.', true);
+      } else toast('Verified installer and business details are locked. Contact Sunwise support to request a correction.', true);
     }
   }
 };
@@ -160,28 +147,19 @@ document.addEventListener('click', async event => {
 let profileSaveQueue = Promise.resolve();
 let profileDraftRevision = 0;
 let businessDetailsLocked = false;
-let businessDetailsEditing = false;
-let businessDetailsSnapshot = null;
 const businessDetailFieldNames = ['businessName', 'serviceArea', 'address'];
-function updateBusinessDetailsLock(locked) {
+const identityFieldNames = ['name', ...businessDetailFieldNames];
+function setProfileIdentityLock(locked) {
   businessDetailsLocked = locked;
   const form = document.getElementById('installer-profile-form');
-  const controls = document.querySelector('[data-business-profile-controls]');
-  const editButton = document.querySelector('[data-action="edit-business-profile"]');
-  const finishButton = document.querySelector('[data-action="finish-business-profile-edit"]');
-  const cancelButton = document.querySelector('[data-action="cancel-business-profile-edit"]');
-  const note = document.querySelector('[data-business-profile-lock-note]');
-  if (controls) controls.hidden = !locked;
-  for (const name of businessDetailFieldNames) {
+  for (const name of identityFieldNames) {
     const field = form?.elements.namedItem(name);
-    if (field) field.disabled = locked && !businessDetailsEditing;
+    if (field) field.disabled = locked;
   }
-  if (editButton) editButton.hidden = !locked || businessDetailsEditing;
-  if (finishButton) finishButton.hidden = !locked || !businessDetailsEditing;
-  if (cancelButton) cancelButton.hidden = !locked || !businessDetailsEditing;
-  if (note) note.textContent = businessDetailsEditing
-    ? 'Changes are not saved until you select Save business details.'
-    : locked ? 'Your business phone is verified. These details are locked. Choose Edit to make an update.' : '';
+  const notes = document.querySelectorAll('[data-profile-identity-lock-note]');
+  for (const note of notes) note.hidden = !locked;
+  const saveStatus = document.querySelector('[data-profile-save-status]');
+  if (saveStatus && locked) saveStatus.textContent = 'Verified business details are locked.';
 }
 function profileDraftFromForm(form) {
   const verifiedPhone = activeInstaller?.contactVerification?.phoneVerified ? String(activeInstaller.businessProfile?.phone || '') : null;
@@ -247,12 +225,8 @@ window.saveInstallerProfileDraft = function saveInstallerProfileDraft(form) {
 document.addEventListener('input', event => {
   const field = event.target;
   if (field?.form?.id !== 'installer-profile-form' || !['name', 'businessName', 'phone', 'address', 'serviceArea'].includes(field.name)) return;
-  if (businessDetailFieldNames.includes(field.name) && businessDetailsLocked && !businessDetailsEditing) return;
+  if (identityFieldNames.includes(field.name) && businessDetailsLocked) return;
   profileDraftRevision++;
-  if (businessDetailFieldNames.includes(field.name) && businessDetailsEditing) {
-    setProfileSaveStatus('Unsaved changes. Select Save business details to apply them.');
-    return;
-  }
   setProfileSaveStatus('Unsaved changes. Saving automatically…');
   if (profileAutosaveTimer) clearTimeout(profileAutosaveTimer);
   const form = field.form;
@@ -262,45 +236,8 @@ document.addEventListener('input', event => {
 document.addEventListener('change', event => {
   const field = event.target;
   if (field?.form?.id === 'installer-profile-form' && ['name', 'businessName', 'phone', 'address', 'serviceArea'].includes(field.name)
-    && !(businessDetailFieldNames.includes(field.name) && businessDetailsLocked)) {
+    && !(identityFieldNames.includes(field.name) && businessDetailsLocked)) {
     window.saveInstallerProfileDraft(field.form).catch(() => {});
-  }
-});
-
-document.addEventListener('click', event => {
-  const editButton = event.target.closest('[data-action="edit-business-profile"]');
-  if (editButton && businessDetailsLocked) {
-    const form = document.getElementById('installer-profile-form');
-    businessDetailsSnapshot = Object.fromEntries(businessDetailFieldNames.map(name => [name, String(form?.elements.namedItem(name)?.value || '')]));
-    businessDetailsEditing = true;
-    updateBusinessDetailsLock(true);
-    form?.elements.namedItem('businessName')?.focus();
-    return;
-  }
-  const cancelButton = event.target.closest('[data-action="cancel-business-profile-edit"]');
-  if (cancelButton) {
-    const form = document.getElementById('installer-profile-form');
-    for (const name of businessDetailFieldNames) {
-      const field = form?.elements.namedItem(name);
-      if (field && businessDetailsSnapshot) field.value = businessDetailsSnapshot[name] || '';
-    }
-    businessDetailsEditing = false;
-    updateBusinessDetailsLock(true);
-    setProfileSaveStatus('Changes discarded.');
-    return;
-  }
-  const finishButton = event.target.closest('[data-action="finish-business-profile-edit"]');
-  if (finishButton) {
-    const form = document.getElementById('installer-profile-form');
-    if (!form) return;
-    finishButton.disabled = true;
-    const finish = SunwiseFeedback.beginButton(finishButton, 'Saving details…');
-    window.saveInstallerProfileDraft(form).then(() => {
-      businessDetailsSnapshot = Object.fromEntries(businessDetailFieldNames.map(name => [name, String(form.elements.namedItem(name)?.value || '')]));
-      businessDetailsEditing = false;
-      updateBusinessDetailsLock(true);
-      setProfileSaveStatus('Business details saved.', 'success');
-    }).catch(() => {}).finally(() => { finish(); finishButton.disabled = false; });
   }
 });
 
@@ -369,7 +306,7 @@ document.addEventListener('click', event => {
     const field = document.querySelector(kind === 'email' ? '#profile-account-email' : '#profile-business-phone');
     const editButton = document.querySelector(`[data-action="edit-verified-contact"][data-kind="${kind}"]`);
     if (field) field.disabled = true;
-    if (kind === 'phone') updateBusinessDetailsLock(true);
+    if (kind === 'phone') setProfileIdentityLock(true);
     if (editButton) {
       editButton.hidden = false;
       editButton.dataset.editing = 'false';

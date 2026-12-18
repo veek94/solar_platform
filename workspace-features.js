@@ -13,6 +13,7 @@
   let journalImageUrls = [];
   let journalPhotoObserver = null;
   let copilotMessages = [];
+  let copilotSurveyDrafts = [];
   let copilotActions = [];
   let copilotProjectId = '';
   let pendingCopilotQuoteProposal = null;
@@ -322,16 +323,18 @@
   function closeCopilotPanel() { el('#sunwise-copilot-overlay')?.remove(); }
   function openCopilot() {
     closeCopilotPanel();
-    copilotMessages = []; copilotActions = []; copilotProjectId = detailProjectId && findProject(detailProjectId) ? detailProjectId : '';
-    document.body.insertAdjacentHTML('beforeend', `<div class="modal-backdrop sunwise-copilot-overlay" id="sunwise-copilot-overlay"><section class="modal wide copilot-modal" role="dialog" aria-modal="true" aria-labelledby="sunwise-copilot-title"><div class="modal-head"><div><h2 id="sunwise-copilot-title">Sunwise AI copilot</h2><p>Your ongoing installer workspace conversation. You review every suggested change.</p></div><button class="modal-close" type="button" data-action="close-copilot" aria-label="Close help">×</button></div><div class="modal-body"><div id="copilot-gate" class="copilot-disclosure" hidden><strong>One-time AI data agreement</strong><p>Your messages and the selected project's name, status, basic survey, inventory items and customer-facing prices may be sent to the configured AI provider. Chat messages are saved to this installer account so you can continue later. We don't include account email or phone, internal costs, government IDs, payment details, or journal photos. Anything you type is sent as written, so don't include sensitive details. You can delete the saved chat and withdraw consent at any time.</p><button class="button-primary" type="button" data-action="accept-copilot-consent">Accept and continue</button></div><div id="copilot-unavailable" class="notice" hidden>AI assistance is not configured on this server yet. Workspace navigation and account settings remain available from their usual controls.</div><div id="copilot-thread" class="copilot-thread" aria-live="polite"></div><form id="copilot-chat-form" hidden><label for="copilot-prompt">Message Sunwise</label><textarea id="copilot-prompt" name="prompt" maxlength="2000" required placeholder="For example: Update the quotation for the project I'm viewing"></textarea><button class="button-primary" type="submit">Send message</button></form></div><div class="modal-foot"><button class="button-quiet" type="button" data-action="close-copilot">Close</button><button class="button-quiet copilot-revoke" type="button" data-action="revoke-copilot-consent" hidden>Delete chat &amp; withdraw consent</button></div></section></div>`);
+    copilotMessages = []; copilotSurveyDrafts = []; copilotActions = []; copilotProjectId = detailProjectId && findProject(detailProjectId) ? detailProjectId : '';
+    document.body.insertAdjacentHTML('beforeend', `<div class="modal-backdrop sunwise-copilot-overlay" id="sunwise-copilot-overlay"><section class="modal wide copilot-modal" role="dialog" aria-modal="true" aria-labelledby="sunwise-copilot-title"><div class="modal-head"><div><h2 id="sunwise-copilot-title">Sunwise AI copilot</h2><p>Your ongoing installer workspace conversation. You review every suggested change.</p></div><button class="modal-close" type="button" data-action="close-copilot" aria-label="Close help">×</button></div><div class="modal-body"><div id="copilot-gate" class="copilot-disclosure" hidden><strong>One-time AI data agreement</strong><p>Your messages and the selected project's name, status, basic survey, inventory items and customer-facing prices may be sent to the configured AI provider. Chat messages are saved to this installer account so you can continue later. We don't include account email or phone, internal costs, government IDs, payment details, or journal photos. Anything you type is sent as written, so don't include sensitive details. You can delete the saved chat and withdraw consent at any time.</p><button class="button-primary" type="button" data-action="accept-copilot-consent">Accept and continue</button></div><div id="copilot-unavailable" class="notice" hidden>AI assistance is not configured on this server yet. Workspace navigation and account settings remain available from their usual controls.</div><div id="copilot-thread" class="copilot-thread" aria-live="polite"></div><div id="copilot-survey-drafts" class="copilot-survey-drafts" aria-live="polite"></div><button id="copilot-survey-launch" class="button-secondary" type="button" data-action="open-copilot-survey-notes" hidden>Prepare a survey draft from notes</button><form id="copilot-survey-form" class="copilot-survey-form" hidden><label for="copilot-survey-notes">Paste survey notes</label><textarea id="copilot-survey-notes" name="notes" maxlength="3000" required placeholder="For example: Two freezers, each 180 W, used 8 hours daily and needed for 5 hours during outages."></textarea><small>Submitting sends the notes to AI for extraction. Leave out customer names, phone numbers, email addresses and street addresses; enter those directly in the project form. The raw notes are not saved; the extracted draft is kept for 7 days. Unknown appliance values stay blank for your review.</small><div class="copilot-survey-form-actions"><button class="button-quiet" type="button" data-action="cancel-copilot-survey-notes">Back to chat</button><button class="button-primary" type="submit">Prepare draft</button></div></form><form id="copilot-chat-form" hidden><label for="copilot-prompt">Message Sunwise</label><textarea id="copilot-prompt" name="prompt" maxlength="2000" required placeholder="For example: Update the quotation for the project I'm viewing"></textarea><button class="button-primary" type="submit">Send message</button></form></div><div class="modal-foot"><button class="button-quiet" type="button" data-action="close-copilot">Close</button><button class="button-quiet copilot-revoke" type="button" data-action="revoke-copilot-consent" hidden>Delete chat &amp; withdraw consent</button></div></section></div>`);
     const status = el('#copilot-thread'); if (status) status.innerHTML = '<p class="muted">Loading your private chat…</p>';
     fetch('/api/copilot/status', { credentials: 'same-origin', cache: 'no-store' }).then(async response => {
       const state = await response.json(); if (!response.ok) throw new Error(state.error || 'Could not load your copilot session.');
-      copilotConfigured = Boolean(state.configured); copilotConsentAccepted = Boolean(state.consentAccepted); copilotMessages = Array.isArray(state.messages) ? state.messages : [];
+      copilotConfigured = Boolean(state.configured); copilotConsentAccepted = Boolean(state.consentAccepted); copilotMessages = Array.isArray(state.messages) ? state.messages : []; copilotSurveyDrafts = Array.isArray(state.surveyDrafts) ? state.surveyDrafts : [];
       el('#copilot-gate').hidden = copilotConsentAccepted;
       el('#copilot-chat-form').hidden = !copilotConsentAccepted || !copilotConfigured;
+      el('#copilot-survey-launch').hidden = !copilotConsentAccepted || !copilotConfigured;
       el('#copilot-unavailable').hidden = copilotConfigured;
       el('.copilot-revoke').hidden = !copilotConsentAccepted;
+      renderCopilotSurveyDrafts();
       if (!copilotConsentAccepted) { el('#copilot-thread').innerHTML = '<p class="muted">Accept the agreement to start a chat. You will only be asked once for this installer account.</p>'; }
       else if (!copilotMessages.length) { copilotMessages.push({ role: 'assistant', content: 'Hi! I can guide you through Sunwise, open account settings, help with a project quotation, or prepare an invoice for your review.' }); renderCopilotThread(); }
       else renderCopilotThread();
@@ -342,6 +345,57 @@
     const root = el('#copilot-thread'); if (!root) return;
     root.innerHTML = copilotMessages.map((message, index) => `<div class="copilot-message ${message.role === 'user' ? 'user' : 'assistant'}"><div class="copilot-message-byline"><strong>${message.role === 'user' ? 'You' : 'Sunwise'}</strong>${message.createdAt && Number.isFinite(Date.parse(message.createdAt)) ? `<time>${esc(new Date(message.createdAt).toLocaleString())}</time>` : ''}</div><p>${esc(message.content)}</p>${message.role === 'assistant' && message.actions?.length ? `<div class="copilot-actions">${message.actions.map((action, actionIndex) => `<button type="button" class="button-secondary" data-action="run-copilot-action" data-message-index="${index}" data-action-index="${actionIndex}">${esc(action.label || action.type)}</button>`).join('')}</div>` : ''}</div>`).join('');
     root.scrollTop = root.scrollHeight;
+  }
+  function renderCopilotSurveyDrafts() {
+    const root = el('#copilot-survey-drafts');
+    if (!root) return;
+    const drafts = copilotSurveyDrafts.filter(item => item && typeof item.id === 'string');
+    root.innerHTML = drafts.length ? `<section class="copilot-survey-draft-list"><h3>Saved survey drafts</h3>${drafts.map(draft => `<article class="copilot-survey-draft"><div><strong>${esc(draft.projectName || 'Survey draft')}</strong><small>${draft.createdAt && Number.isFinite(Date.parse(draft.createdAt)) ? `Prepared ${esc(new Date(draft.createdAt).toLocaleDateString())} · expires after 7 days` : 'Review required'}</small>${draft.missing?.length ? `<small>Still needed: ${esc(draft.missing.join(', '))}</small>` : ''}</div><button type="button" class="button-secondary" data-action="review-copilot-survey-draft" data-id="${esc(draft.id)}">Review in new project</button></article>`).join('')}</section>` : '';
+  }
+  async function openCopilotSurveyDraft(id, button) {
+    if (!/^[0-9a-f-]{36}$/i.test(String(id || ''))) { toast('This survey draft link is invalid.', true); return; }
+    if (button) button.disabled = true;
+    const finish = button ? SunwiseFeedback.beginButton(button, 'Loading draft…') : () => {};
+    try {
+      const response = await fetch(`/api/copilot/survey-drafts/${encodeURIComponent(id)}`, { credentials: 'same-origin', cache: 'no-store' });
+      const result = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(result.error || 'This survey draft is unavailable.');
+      if (!result.draft || !Array.isArray(result.draft.appliances)) throw new Error('The survey draft is incomplete. Prepare another draft from your notes.');
+      closeCopilotPanel();
+      if (typeof newProjectModal !== 'function') throw new Error('The project survey form could not be opened.');
+      newProjectModal();
+      requestAnimationFrame(() => {
+        const form = document.querySelector('#new-project-form');
+        if (!form) { toast('The project survey form could not be opened.', true); return; }
+        const draft = result.draft;
+        const setValue = (name, value) => { if (value != null && form.elements[name]) form.elements[name].value = value; };
+        setValue('name', draft.projectName);
+        setValue('city', draft.city);
+        setValue('type', draft.type);
+        if (draft.state && form.elements.state) {
+          const option = [...form.elements.state.options].find(entry => entry.value.toLocaleLowerCase() === draft.state.toLocaleLowerCase());
+          if (option) form.elements.state.value = option.value;
+        }
+        const list = form.querySelector('.appliance-list');
+        if (list && typeof applianceRow === 'function') {
+          list.innerHTML = draft.appliances.length ? draft.appliances.map((item, index) => applianceRow({
+            name: item.name, qty: item.qty ?? '', watts: item.watts ?? '', hours: item.hoursPerDay ?? '', backupHours: item.backupHours ?? ''
+          }, index)).join('') : applianceRow({ name: '', qty: '', watts: '', hours: '', backupHours: '' }, 0);
+        }
+        form.dataset.copilotSurveyDraft = 'true';
+        const notice = document.createElement('div');
+        notice.className = 'notice copilot-survey-review-notice';
+        notice.textContent = 'AI extracted only stated survey facts. Customer name, phone, address, and missing appliance values are left for you to complete. Review every field and sizing assumption; nothing is saved until you submit this project form.';
+        form.prepend(notice);
+        const complete = draft.appliances.length > 0 && draft.appliances.every(item => item.qty !== null && item.watts !== null && item.hoursPerDay !== null && item.backupHours !== null);
+        if (complete && typeof updateSizing === 'function') updateSizing();
+        else {
+          const preview = form.querySelector('#sizing-preview');
+          if (preview) preview.innerHTML = '<div class="notice">Complete each appliance row before reviewing the system estimate.</div>';
+        }
+      });
+    } catch (error) { toast(error.message || 'Could not open this survey draft.', true); }
+    finally { finish(); if (button?.isConnected) button.disabled = false; }
   }
   function reviewCopilotQuoteProposal(proposal) {
     pendingCopilotQuoteProposal = proposal;
@@ -361,16 +415,30 @@
     if (event.target.closest('[data-action="open-sunwise-copilot"]')) { openCopilot(); return; }
     if (event.target.id === 'sunwise-copilot-overlay') { closeCopilotPanel(); return; }
     if (event.target.closest('[data-action="close-copilot"]')) { closeCopilotPanel(); return; }
+    if (event.target.closest('[data-action="open-copilot-survey-notes"]')) {
+      el('#copilot-chat-form').hidden = true;
+      el('#copilot-survey-form').hidden = false;
+      el('#copilot-survey-notes')?.focus();
+      return;
+    }
+    if (event.target.closest('[data-action="cancel-copilot-survey-notes"]')) {
+      el('#copilot-survey-form').hidden = true;
+      el('#copilot-chat-form').hidden = !copilotConfigured || !copilotConsentAccepted;
+      el('#copilot-prompt')?.focus();
+      return;
+    }
+    const surveyDraftReview = event.target.closest('[data-action="review-copilot-survey-draft"]');
+    if (surveyDraftReview) { openCopilotSurveyDraft(surveyDraftReview.dataset.id, surveyDraftReview); return; }
     const acceptConsent = event.target.closest('[data-action="accept-copilot-consent"]');
     if (acceptConsent) {
       acceptConsent.disabled = true;
-      fetch('/api/copilot/consent', { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ accepted: true }) }).then(async response => { const result = await response.json(); if (!response.ok) throw new Error(result.error || 'Could not save your choice.'); copilotConsentAccepted = true; el('#copilot-gate').hidden = true; el('#copilot-chat-form').hidden = !copilotConfigured; el('.copilot-revoke').hidden = false; copilotMessages = []; copilotMessages.push({ role: 'assistant', content: 'Hi! I can guide you through Sunwise, open account settings, help with a project quotation, or prepare an invoice for your review.' }); renderCopilotThread(); el('#copilot-prompt')?.focus(); }).catch(error => toast(error.message, true)).finally(() => { if (acceptConsent.isConnected) acceptConsent.disabled = false; });
+      fetch('/api/copilot/consent', { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ accepted: true }) }).then(async response => { const result = await response.json(); if (!response.ok) throw new Error(result.error || 'Could not save your choice.'); copilotConsentAccepted = true; el('#copilot-gate').hidden = true; el('#copilot-chat-form').hidden = !copilotConfigured; el('#copilot-survey-launch').hidden = !copilotConfigured; el('.copilot-revoke').hidden = false; copilotMessages = []; copilotSurveyDrafts = []; copilotMessages.push({ role: 'assistant', content: 'Hi! I can guide you through Sunwise, open account settings, help with a project quotation, or prepare an invoice for your review.' }); renderCopilotThread(); renderCopilotSurveyDrafts(); el('#copilot-prompt')?.focus(); }).catch(error => toast(error.message, true)).finally(() => { if (acceptConsent.isConnected) acceptConsent.disabled = false; });
       return;
     }
     const revokeConsent = event.target.closest('[data-action="revoke-copilot-consent"]');
     if (revokeConsent) {
       revokeConsent.disabled = true;
-      fetch('/api/copilot/consent', { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ accepted: false }) }).then(async response => { const result = await response.json(); if (!response.ok) throw new Error(result.error || 'Could not delete the chat.'); copilotConsentAccepted = false; copilotMessages = []; el('#copilot-gate').hidden = false; el('#copilot-chat-form').hidden = true; el('#copilot-thread').innerHTML = '<p class="muted">Your saved chat was deleted and consent withdrawn.</p>'; el('.copilot-revoke').hidden = true; }).catch(error => toast(error.message, true)).finally(() => { if (revokeConsent.isConnected) revokeConsent.disabled = false; });
+      fetch('/api/copilot/consent', { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ accepted: false }) }).then(async response => { const result = await response.json(); if (!response.ok) throw new Error(result.error || 'Could not delete the chat.'); copilotConsentAccepted = false; copilotMessages = []; copilotSurveyDrafts = []; el('#copilot-gate').hidden = false; el('#copilot-chat-form').hidden = true; el('#copilot-survey-launch').hidden = true; el('#copilot-survey-form').hidden = true; el('#copilot-survey-drafts').innerHTML = ''; el('#copilot-thread').innerHTML = '<p class="muted">Your saved chat was deleted and consent withdrawn.</p>'; el('.copilot-revoke').hidden = true; }).catch(error => toast(error.message, true)).finally(() => { if (revokeConsent.isConnected) revokeConsent.disabled = false; });
       return;
     }
     const actionButton = event.target.closest('[data-action="run-copilot-action"]'); if (!actionButton) return;
@@ -421,6 +489,33 @@
     if (event.key === 'Escape' && el('#sunwise-copilot-overlay')) { event.preventDefault(); closeCopilotPanel(); }
   });
   document.addEventListener('submit', async event => {
+    if (event.target.id === 'copilot-survey-form') {
+      event.preventDefault();
+      if (!copilotConsentAccepted) { toast('Accept the AI data agreement before preparing survey drafts.', true); return; }
+      const form = event.target, input = form.elements.notes, notes = String(input.value || '').trim();
+      if (!notes) return;
+      const button = form.querySelector('button[type="submit"]');
+      input.disabled = true; button.disabled = true;
+      const finish = SunwiseFeedback.beginButton(button, 'Preparing draft…');
+      try {
+        const response = await fetch('/api/copilot/survey-drafts', {
+          method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ notes })
+        });
+        const result = await response.json().catch(() => ({}));
+        if (!response.ok) throw new Error(result.error || 'Could not prepare a survey draft.');
+        copilotSurveyDrafts = [...copilotSurveyDrafts.filter(item => item.id !== result.id), {
+          id: result.id, projectName: result.draft?.projectName || '', createdAt: result.createdAt, missing: result.missing || []
+        }].slice(-20);
+        form.reset();
+        form.hidden = true;
+        el('#copilot-chat-form').hidden = !copilotConfigured || !copilotConsentAccepted;
+        renderCopilotSurveyDrafts();
+        toast('Survey draft saved for your review. No project or quotation was created.');
+      } catch (error) { toast(error.message || 'Could not prepare a survey draft.', true); }
+      finally { finish(); if (input.isConnected) { input.disabled = false; button.disabled = false; } }
+      return;
+    }
     if (event.target.id !== 'copilot-chat-form') return;
     event.preventDefault(); const form = event.target;
     if (!copilotConsentAccepted) { toast('Accept the AI data agreement before chatting.', true); return; }
