@@ -83,6 +83,14 @@
     return result;
   });
 
+  window.SunwiseAppHandlers.extend("equipmentCard", next => function (item) {
+    const card = next(item);
+    if (!item || item.supplierImportOnly !== true) return card;
+    const marker = `<button class="small-action" data-action="open-price-history" data-id="${esc(item.id)}">Price history</button>`;
+    const action = `<button class="small-action" data-action="promote-supplier-draft" data-id="${esc(item.id)}">Make available</button>`;
+    return card.replace(marker, `${action}${marker}`);
+  });
+
   window.SunwiseAppHandlers.extend("closeModal", next => function (...args) {
     journalPhotoObserver?.disconnect();
     journalImageUrls.forEach(URL.revokeObjectURL);
@@ -162,6 +170,171 @@
   async function fileBase64(file) {
     return new Promise((resolve, reject) => { const reader = new FileReader(); reader.onload = () => resolve(String(reader.result).split(',')[1] || ''); reader.onerror = () => reject(new Error('Could not read the selected file.')); reader.readAsDataURL(file); });
   }
+  function openSupplierPriceImportModal() {
+    if (!apiMode) { toast('Supplier price imports require a synced installer workspace.', true); return; }
+    const template = 'sku,name,brand,kind,price_ngn,valid_from%0AS-001,Hybrid X 5K,Acme,inverter,250000,2026-12-01';
+    showModal('Import supplier prices', 'Upload a supplier CSV. Sunwise compares it with your inventory first; nothing changes until you confirm selected rows.', `<form id="supplier-price-import-preview-form"><label class="form-field"><span>Supplier CSV file</span><input name="csvFile" type="file" accept=".csv,text/csv" required><small>UTF-8 CSV · maximum 1 MB and 2,000 rows. Required columns: sku, name, brand, kind, price_ngn, valid_from.</small></label><p class="auth-hint">Use the official <a href="data:text/csv;charset=utf-8,${template}" download="sunwise-supplier-price-template.csv">CSV template</a>. Imported amounts update private purchase cost only; selling prices are unchanged.</p><p class="notice">New records remain supplier drafts marked “On order” until you complete and verify their datasheet. They cannot be added to a quote while incomplete.</p></form>`, '<button class="button-quiet" data-action="close-modal">Cancel</button><button class="button-primary" type="submit" form="supplier-price-import-preview-form">Preview price changes</button>', true);
+  }
+  function supplierPriceRowsMarkup(result) {
+    const formatNgn = value => value == null ? '—' : `₦${Number(value).toLocaleString('en-NG', { maximumFractionDigits: 2 })}`;
+    const statuses = { added: 'New supplier draft', changed: 'Purchase cost changes', unchanged: 'No change', rejected: 'Rejected' };
+    return `<div class="supplier-price-summary">${Object.entries(result.summary || {}).map(([key, count]) => `<span><strong>${Number(count) || 0}</strong> ${esc(statuses[key] || key)}</span>`).join('')}</div><p class="auth-hint">Review rows before applying. Cost changes stay private to this installer account; the supplier file does not set customer-facing selling prices.</p><form id="supplier-price-import-review-form"><input type="hidden" name="token" value="${esc(result.token)}"><div class="supplier-price-table-wrap"><table class="supplier-price-table"><thead><tr><th>Apply</th><th>Supplier row</th><th>Inventory item</th><th>Previous purchase cost</th><th>Imported purchase cost</th><th>Valid from</th><th>Status</th></tr></thead><tbody>${(result.rows || []).map(row => {
+      const selectable = ['added', 'changed'].includes(row.status);
+      const label = [row.brand, row.name].filter(Boolean).join(' ');
+      const statusText = row.status === 'rejected' ? `${statuses[row.status]} · ${row.reason || 'Check this row.'}` : statuses[row.status] || row.status;
+      return `<tr><td>${selectable ? `<input type="checkbox" name="selectedRows" value="${Number(row.rowNumber)}" checked aria-label="Apply row ${Number(row.rowNumber)}">` : '—'}</td><td>${Number(row.rowNumber)}${row.sku ? `<small>${esc(row.sku)}</small>` : ''}</td><td>${esc(label)}<small>${esc(row.category || '')}</small></td><td>${formatNgn(row.previousCostNgn)}</td><td>${formatNgn(row.priceNgn)}</td><td>${esc(row.validFrom || '—')}</td><td><span class="supplier-price-status is-${esc(row.status)}">${esc(statusText)}</span></td></tr>`;
+    }).join('')}</tbody></table></div></form>`;
+  }
+  async function showSupplierPricePreview(result) {
+    showModal('Review supplier prices', `${result.rows.length} supplier row${result.rows.length === 1 ? '' : 's'} checked. Select only the new records and purchase-cost updates you want to apply.`, supplierPriceRowsMarkup(result), '<button class="button-quiet" data-action="back-modal">Back</button><button class="button-primary" type="submit" form="supplier-price-import-review-form">Apply selected rows</button>', true);
+  }
+  function openSupplierDraftPromotion(item) {
+    const validation = window.SunwiseCatalogValidation.validateCatalogItem(item);
+    if (!validation.valid) {
+      const detail = [...(validation.missing || []), ...(validation.invalid || []).map(field => `${field} (invalid)`)];
+      toast(`Complete the datasheet fields${detail.length ? `: ${detail.join(', ')}` : ''} before making this item available.`, true);
+      addEquipmentModal(item.id);
+      return;
+    }
+    const label = [item.brand, item.name].filter(Boolean).join(' ');
+    const body = `<form id="supplier-draft-promote-form" data-item-id="${esc(item.id)}"><div class="form-grid"><div class="form-field full"><label for="supplier-draft-selling-price">Customer selling price (₦)</label><input id="supplier-draft-selling-price" name="sellingPriceNgn" type="number" min="0.01" step="0.01" required placeholder="Enter the price customers will see"></div><div class="form-field full"><label for="supplier-draft-stock">Availability</label><select id="supplier-draft-stock" name="stock" required><option value="">Choose availability</option><option>In stock</option><option>Low stock</option></select></div></div><label class="ai-data-consent"><input name="confirmDatasheet" type="checkbox" required><span>I checked this exact model’s technical data against its manufacturer datasheet and confirmed the selected stock availability.</span></label><p class="notice">The supplier import provided a private purchase cost only. It did not set a selling price or verify stock. This item becomes selectable in quotations after you confirm.</p></form>`;
+    showModal('Add to available inventory', label, body, '<button class="button-quiet" data-action="back-modal">Back</button><button class="button-primary" type="submit" form="supplier-draft-promote-form">Confirm and make available</button>', true);
+  }
+  document.addEventListener('click', async event => {
+    if (event.target.closest('[data-action="open-supplier-price-import"]')) { openSupplierPriceImportModal(); return; }
+    const promoteButton = event.target.closest('[data-action="promote-supplier-draft"]');
+    if (promoteButton) {
+      const item = db.catalog.find(entry => String(entry.id) === String(promoteButton.dataset.id));
+      if (!item || item.supplierImportOnly !== true) { toast('This supplier draft is no longer available. Refresh the inventory.', true); return; }
+      if (!apiMode) { toast('Adding a supplier draft to available inventory requires a synced workspace.', true); return; }
+      openSupplierDraftPromotion(item);
+      return;
+    }
+    const historyButton = event.target.closest('[data-action="open-price-history"]');
+    if (historyButton) {
+      historyButton.disabled = true;
+      try {
+        const response = await fetch(`/api/catalog/prices/history?catalogItemId=${encodeURIComponent(historyButton.dataset.id || '')}`, { credentials: 'same-origin', cache: 'no-store' });
+        const result = await response.json();
+        if (!response.ok) throw new Error(result.error || 'Could not load price history.');
+        const format = value => value == null ? 'Not set' : `₦${Number(value).toLocaleString('en-NG', { maximumFractionDigits: 2 })}`;
+        const sourceNames = { installer: 'Inventory price update', distributor_import: 'Distributor price list', supplier_import: 'Supplier price list' };
+        const rows = (result.history || []).map(entry => {
+          const recorded = new Date(entry.recordedAt);
+          const recordedLabel = Number.isFinite(recorded.getTime()) ? new Intl.DateTimeFormat('en-NG', { dateStyle: 'medium', timeStyle: 'short' }).format(recorded) : 'Date unavailable';
+          return `<tr><td>${esc(entry.validFrom || '—')}<small>Recorded ${esc(recordedLabel)}</small></td><td>${format(entry.purchaseCostNgn)}</td><td>${format(entry.sellingPriceNgn)}</td><td>${esc(sourceNames[entry.source] || 'Inventory price update')}</td></tr>`;
+        }).join('');
+        const content = `<p class="auth-hint">Purchase costs are private to this installer workspace. Historical entries are retained for comparison, even if their inventory item is later removed.</p>${rows ? `<div class="supplier-price-table-wrap"><table class="supplier-price-table"><thead><tr><th>Effective date</th><th>Purchase cost</th><th>Selling price</th><th>Source</th></tr></thead><tbody>${rows}</tbody></table></div>` : '<p class="empty-state">No price changes have been recorded for this inventory item yet.</p>'}${result.truncated ? '<p class="auth-hint">Showing the most recent 100 records.</p>' : ''}`;
+        showModal('Price history', [result.item.brand, result.item.name].filter(Boolean).join(' '), content, '<button class="button-primary" data-action="close-modal">Done</button>', true);
+      } catch (error) { toast(error.message || 'Could not load price history.', true); }
+      finally { historyButton.disabled = false; }
+      return;
+    }
+    if (!event.target.closest('[data-action="open-price-benchmarks"]')) return;
+    if (!apiMode) { toast('Price benchmarks require a synced installer workspace.', true); return; }
+    const button = event.target.closest('[data-action="open-price-benchmarks"]');
+    button.disabled = true;
+    try {
+      const response = await fetch('/api/catalog/price-benchmarks', { credentials: 'same-origin', cache: 'no-store' });
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.error || 'Could not load price comparisons.');
+      const comparisons = result.comparisons || [];
+      const rows = comparisons.map(comparison => {
+        const item = db.catalog.find(entry => String(entry.id) === String(comparison.catalogItemId));
+        if (!item) return '';
+        const current = `Your selling price: ₦${Number(item.price || 0).toLocaleString('en-NG')}`;
+        if (comparison.status !== 'available') return `<li><strong>${esc([item.brand, item.name].filter(Boolean).join(' '))}</strong><span>${current} · not enough shared price data yet</span></li>`;
+        const direction = comparison.percentVsMedian === 0 ? 'at' : comparison.percentVsMedian > 0 ? `${comparison.percentVsMedian}% above` : `${Math.abs(comparison.percentVsMedian)}% below`;
+        return `<li><strong>${esc([item.brand, item.name].filter(Boolean).join(' '))}</strong><span>${current} · ${direction} the ₦${(comparison.medianSellingPriceKobo / 100).toLocaleString('en-NG')} median · ${esc(comparison.region)} · ${esc(comparison.month)}</span></li>`;
+      }).filter(Boolean).join('');
+      const contributionNote = result.dataUseConsent
+        ? '<p>Your eligible selling-price history can contribute to anonymous medians. Turn sharing off any time in account settings.</p>'
+        : '<div class="notice">Price sharing is off for your account. You can still view qualifying market medians; opt in from account settings if you want your eligible selling prices to contribute.</div><button type="button" class="button-secondary" data-action="open-price-data-settings">Review sharing preference</button>';
+      const body = `${contributionNote}<p>Only anonymized selling-price medians are shown, and only for a product and region with at least five consenting installers. Purchase costs and other installers’ identities are never shown.</p><ul class="price-benchmark-list">${rows || '<li>No comparable inventory items yet.</li>'}</ul>`;
+      showModal('Price benchmarks', 'Compare your selling prices with a privacy-protected market median.', body, '<button class="button-primary" data-action="close-modal">Done</button>', true);
+    } catch (error) { toast(error.message || 'Could not load price comparisons.', true); }
+    finally { button.disabled = false; }
+  });
+  document.addEventListener('click', event => {
+    if (!event.target.closest('[data-action="open-price-data-settings"]')) return;
+    closeModal();
+    window.openAccountSettings?.();
+  });
+  document.addEventListener('submit', async event => {
+    if (event.target.id === 'supplier-draft-promote-form') {
+      event.preventDefault();
+      const form = event.target, item = db.catalog.find(entry => String(entry.id) === String(form.dataset.itemId));
+      if (!item || item.supplierImportOnly !== true) { toast('This supplier draft is no longer available. Refresh the inventory.', true); return; }
+      if (!apiMode) { toast('Adding a supplier draft to available inventory requires a synced workspace.', true); return; }
+      if (syncFailed) { toast('Resolve the pending workspace sync before changing inventory.', true); return; }
+      const button = document.querySelector('#modal-root button[form="supplier-draft-promote-form"]');
+      if (button) button.disabled = true;
+      const finish = SunwiseFeedback.beginButton(button, 'Updating inventory…');
+      try {
+        await syncQueue;
+        if (syncFailed) throw new Error('Resolve the pending workspace sync before changing inventory.');
+        const response = await fetch('/api/catalog/supplier-drafts/promote', {
+          method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ catalogItemId: item.id, baseVersion: apiVersion, stock: form.elements.stock.value, sellingPriceNgn: Number(form.elements.sellingPriceNgn.value), confirmDatasheet: form.elements.confirmDatasheet.checked })
+        });
+        const result = await response.json();
+        if (response.status === 409) {
+          closeModal();
+          await refreshWorkspaceFromServer();
+          throw new Error(result.error || 'Inventory changed in another tab. The latest inventory has been loaded.');
+        }
+        if (!response.ok) throw new Error(result.error || 'Could not make this inventory item available.');
+        Object.assign(item, result.item);
+        apiVersion = result.version;
+        syncFailed = false;
+        setWorkspaceSyncStatus('All changes saved', 'success');
+        closeModal();
+        render();
+        toast('Item is now available for quotations.');
+      } catch (error) { toast(error.message || 'Could not make this inventory item available.', true); }
+      finally { finish(); if (button?.isConnected) button.disabled = false; }
+      return;
+    }
+    if (event.target.id === 'supplier-price-import-preview-form') {
+      event.preventDefault();
+      const form = event.target, file = form.elements.csvFile.files?.[0];
+      if (!file || !/\.csv$/i.test(file.name)) { toast('Choose a CSV price list.', true); return; }
+      if (file.size > 1_000_000) { toast('Supplier CSV files must be 1 MB or smaller.', true); return; }
+      const button = document.querySelector('#modal-root button[form="supplier-price-import-preview-form"]');
+      if (button) button.disabled = true;
+      const finish = SunwiseFeedback.beginButton(button, 'Checking rows…');
+      try {
+        await syncQueue;
+        const response = await fetch('/api/catalog/prices/import-preview', { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ csv: await file.text() }) });
+        const result = await response.json();
+        if (!response.ok) throw new Error(result.error || 'Could not read the supplier CSV.');
+        await showSupplierPricePreview(result);
+      } catch (error) { toast(error.message || 'Could not prepare supplier price preview.', true); }
+      finally { finish(); if (button?.isConnected) button.disabled = false; }
+      return;
+    }
+    if (event.target.id !== 'supplier-price-import-review-form') return;
+    event.preventDefault();
+    const form = event.target, token = String(form.elements.token?.value || ''), selectedRows = [...form.querySelectorAll('input[name="selectedRows"]:checked')].map(input => Number(input.value));
+    if (!selectedRows.length) { toast('Select at least one new row or purchase-cost update.', true); return; }
+    const button = document.querySelector('#modal-root button[form="supplier-price-import-review-form"]');
+    if (button) button.disabled = true;
+    const finish = SunwiseFeedback.beginButton(button, 'Applying selected rows…');
+    try {
+      await syncQueue;
+      const response = await fetch('/api/catalog/prices/import-confirm', { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ token, selectedRows }) });
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.error || 'Could not apply the supplier price import.');
+      db.catalog = result.catalog;
+      apiVersion = result.version;
+      clearServerWorkspaceCaches();
+      closeModal();
+      render();
+      const parts = [result.added ? `${result.added} supplier draft${result.added === 1 ? '' : 's'} added` : '', result.changed ? `${result.changed} private purchase cost${result.changed === 1 ? '' : 's'} updated` : ''].filter(Boolean);
+      toast(parts.join(' · ') || 'No selected price changes were needed.');
+    } catch (error) { toast(error.message || 'Could not apply the supplier price import.', true); }
+    finally { finish(); if (button?.isConnected) button.disabled = false; }
+  });
   function importTechnicalSpecsMarkup(category, specs = {}, index) {
     const fields = window.SunwiseCatalogSpecs?.fieldsFor(category) || [];
     if (!fields.length) return '';

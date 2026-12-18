@@ -133,6 +133,7 @@ function buildLegacyInstallerRow(installer, { fieldKeys, activeKid } = {}) {
     phone_verified_at: phoneVerifiedAt,
     verified_at: verifiedAt,
     data_use_consent: installer.dataUseConsent === true,
+    data_use_consent_at: installer.dataUseConsent === true ? timestamp(installer.dataUseConsentAt, 'data-use consent') : null,
     version,
     created_at: createdAt,
     first_quote_reached_customer_at: timestamp(installer.firstQuoteReachedCustomerAt, 'first quote access')

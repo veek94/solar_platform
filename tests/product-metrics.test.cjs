@@ -45,3 +45,20 @@ test('metrics use null for empty denominators and reject invalid or excessively 
   assert.throws(() => parseMetricsWindow('2026-01-01', '2027-01-03', now), /one year or less/);
   assert.throws(() => createProductEvent('untrusted_event', now.toISOString()), /Unknown product event/);
 });
+
+test('quote metrics distinguish revisions and match acceptance to the sent revision', () => {
+  const events = [
+    event('quote_sent', '2026-11-02T00:00:00.000Z', 'installer-a', 'project-revised', { quoteRevision: 1 }),
+    event('quote_sent', '2026-11-03T00:00:00.000Z', 'installer-a', 'project-revised', { quoteRevision: 2 }),
+    event('quote_accepted', '2026-11-04T00:00:00.000Z', 'installer-a', 'project-revised', { quoteRevision: 1 })
+  ];
+  const { metrics } = calculateProductMetrics({ installers: installers.slice(0, 1), events, from: '2026-11-01', to: '2026-12-01', now });
+  const result = Object.fromEntries(metrics.map(item => [item.key, item]));
+  assert.equal(result.quotes_per_active_installer.numerator, 2);
+  assert.equal(result.quotes_per_active_installer.value, 2);
+  assert.equal(result.quote_to_accepted.numerator, 1);
+  assert.equal(result.quote_to_accepted.denominator, 2);
+  assert.equal(result.quote_to_accepted.value, 0.5);
+  assert.equal(events[1].quoteRevision, 2);
+  assert.equal(JSON.stringify(events).includes('project-revised'), false, 'revision-aware analytics keep raw project IDs out of events');
+});

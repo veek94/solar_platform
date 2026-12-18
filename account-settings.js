@@ -90,6 +90,10 @@ window.openAccountSettings = async function openAccountSettings(profileDraft = n
         <p class="auth-hint verified-profile-lock" role="status" data-profile-identity-lock-note${businessDetailsLocked ? '' : ' hidden'}>Verified business details are locked. Contact Sunwise support to request a correction.</p>
       </section>
     </form>
+    <section class="settings-section price-data-sharing-section">
+      <div class="settings-section-heading"><div><h3>Optional price benchmarks</h3><p>Choose whether Sunwise may use your selling-price history in anonymous regional comparisons.</p></div></div>
+      <form id="price-data-consent-form"><label class="price-data-consent-option"><input type="checkbox" name="enabled" ${activeInstaller.dataUseConsent === true ? 'checked' : ''}><span><strong>Contribute eligible selling prices</strong><small>When enabled, Sunwise uses the product model, broad region, month, and selling price for a regional median. A result appears only after at least five installers contribute. Your identity, customer details, and purchase costs are excluded. You can turn this off later.</small></span></label><p class="auth-hint" data-price-consent-status role="status">${activeInstaller.dataUseConsent === true ? 'Price sharing is on.' : 'Price sharing is off. Your pricing history stays in your account.'}</p><button class="button-secondary" type="submit">Save sharing preference</button></form>
+    </section>
     <section class="account-kyc">
       <div class="settings-section-heading"><div><h3>Identity verification</h3><p>${inPerson ? 'A reviewer checks your original ID in person. Sunwise saves the review result.' : 'A designated reviewer verifies installer identities.'}</p></div></div>
       ${verificationSummary}
@@ -144,6 +148,31 @@ document.addEventListener('click', async event => {
     button.disabled = false;
   }
 });
+document.addEventListener('submit', async event => {
+  if (event.target.id !== 'price-data-consent-form') return;
+  event.preventDefault();
+  const form = event.target, checkbox = form.elements.enabled, button = form.querySelector('button[type="submit"]');
+  if (!checkbox || !button) return;
+  button.disabled = true;
+  const finish = SunwiseFeedback.beginButton(button, 'Saving preference…');
+  try {
+    const response = await fetch('/api/account/data-use-consent', {
+      method: 'PUT', credentials: 'same-origin', cache: 'no-store',
+      headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ enabled: checkbox.checked })
+    });
+    const result = await response.json();
+    if (!response.ok) throw new Error(result.error || 'Could not save your price-sharing preference.');
+    activeInstaller = { ...activeInstaller, dataUseConsent: result.dataUseConsent, dataUseConsentVersion: result.dataUseConsentVersion, dataUseConsentAt: result.dataUseConsentAt };
+    const status = form.querySelector('[data-price-consent-status]');
+    if (status) status.textContent = result.dataUseConsent ? 'Price sharing is on. You can turn it off here at any time.' : 'Price sharing is off. Your pricing history stays in your account.';
+    toast(result.dataUseConsent ? 'Price-sharing preference saved.' : 'Price-sharing turned off.');
+  } catch (error) {
+    const status = form.querySelector('[data-price-consent-status]');
+    if (status) status.textContent = error.message || 'Could not save your price-sharing preference.';
+    toast(error.message || 'Could not save your price-sharing preference.', true);
+  } finally { finish(); button.disabled = false; }
+});
+
 let profileSaveQueue = Promise.resolve();
 let profileDraftRevision = 0;
 let businessDetailsLocked = false;

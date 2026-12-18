@@ -59,8 +59,46 @@ function catalogKind(value) {
 
 function productKey(item) {
   const label = [item.brand, item.name].filter(value => typeof value === 'string' && value.trim()).join(' ');
-  const normalized = label.normalize('NFKC').trim().toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
+  const normalized = label.normalize('NFKC').trim().replace(/\s+/g, ' ').toLocaleLowerCase('en');
   return normalized || null;
+}
+
+function priceHistoryRows(installer, catalogIds, catalogByLegacyId) {
+  const entries = Array.isArray(installer.priceHistory) ? installer.priceHistory : [];
+  return entries.map(entry => {
+    if (!isRecord(entry)) throw new Error('Legacy price history record is invalid.');
+    const legacyCatalogId = String(entry.catalogItemId || '');
+    const catalogItemId = catalogIds.get(legacyCatalogId) || null;
+    const catalogItem = catalogByLegacyId.get(legacyCatalogId);
+    const expectedProductKey = catalogItem ? productKey(catalogItem) : null;
+    const storedProductKey = String(entry.productKey || expectedProductKey || '').normalize('NFKC').trim().replace(/\s+/g, ' ').toLocaleLowerCase('en');
+    if (!storedProductKey || (expectedProductKey && storedProductKey !== expectedProductKey)) throw new Error('Legacy price history product key does not match its inventory item.');
+    const region = String(entry.region || 'NG').trim().toUpperCase();
+    if (!/^[A-Z0-9_-]{1,40}$/.test(region)) throw new Error('Legacy price history region is invalid.');
+    const source = String(entry.source || 'installer');
+    if (!['installer', 'distributor_import', 'supplier_import'].includes(source)) throw new Error('Legacy price history source is invalid.');
+    const kobo = (value, label) => {
+      const number = Number(value);
+      if (!Number.isSafeInteger(number) || number < 0) throw new Error(`Legacy price history ${label} is invalid.`);
+      return number;
+    };
+    const validFrom = String(entry.validFrom || '').trim();
+    const parsedValidFrom = isoTimestamp(validFrom, 'price history valid-from', { dateOnly: true });
+    if (!parsedValidFrom) throw new Error('Legacy price history valid-from date is missing.');
+    const recordedAt = isoTimestamp(String(entry.recordedAt || ''), 'price history recorded-at');
+    if (!recordedAt) throw new Error('Legacy price history recorded-at timestamp is missing.');
+    return {
+      installer_id: installer.id,
+      catalog_item_id: catalogItemId,
+      product_key: expectedProductKey || storedProductKey,
+      region,
+      cost_kobo: kobo(entry.costKobo, 'cost'),
+      price_kobo: kobo(entry.priceKobo, 'selling price'),
+      source,
+      valid_from: parsedValidFrom.slice(0, 10),
+      recorded_at: recordedAt
+    };
+  });
 }
 
 function catalogSpecs(item) {
@@ -144,11 +182,13 @@ function buildLegacyCoreRows(installer, { fieldKeys, activeKid, idMap } = {}) {
   }
 
   const catalogByLegacyId = new Map();
+  const catalogSourceByLegacyId = new Map();
   const catalogItems = workspace.catalog.map(item => {
     if (!isRecord(item) || typeof item.id !== 'string' || !item.id.trim()) throw new Error('Legacy catalog item ID is invalid.');
     const id = mappedLegacyId(installer.id, 'catalog_item', item.id, idMap);
     if (catalogByLegacyId.has(item.id)) throw new Error('Legacy catalog item ID is duplicated.');
     catalogByLegacyId.set(item.id, id);
+    catalogSourceByLegacyId.set(item.id, item);
     const kind = catalogKind(item.category);
     if (!kind) throw new Error('Legacy catalog category cannot be mapped.');
     const name = requiredText(item.name, 'catalog item name', 200);
@@ -280,13 +320,16 @@ function buildLegacyCoreRows(installer, { fieldKeys, activeKid, idMap } = {}) {
     }
   }
 
+  const priceHistory = priceHistoryRows(installer, catalogByLegacyId, catalogSourceByLegacyId);
+
   return {
     customers: [...customerRows.values()].map(record => record.row),
     projects: projectRows,
     appliances: applianceRowsFlat,
     catalogItems,
+    priceHistory,
     designs
   };
 }
 
-module.exports = { buildLegacyCoreRows, catalogSpecs, catalogKind, warrantyMonths };
+module.exports = { buildLegacyCoreRows, catalogSpecs, catalogKind, warrantyMonths, productKey, priceHistoryRows };

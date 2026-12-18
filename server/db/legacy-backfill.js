@@ -132,6 +132,7 @@ function assertInstallerMatches(existing, installer, expected, fieldKeys) {
     && comparableTimestamp(existing.phone_verified_at) === comparableTimestamp(expected.phone_verified_at)
     && comparableTimestamp(existing.verified_at) === comparableTimestamp(expected.verified_at)
     && existing.data_use_consent === expected.data_use_consent
+    && comparableTimestamp(existing.data_use_consent_at) === comparableTimestamp(expected.data_use_consent_at)
     && existing.whatsapp_e164 === expected.whatsapp_e164
     && Number(existing.version) === Number(expected.version)
     && comparableTimestamp(existing.created_at) === comparableTimestamp(expected.created_at)
@@ -160,6 +161,18 @@ async function insertRows(client, table, rows) {
   }
 }
 
+async function insertPriceHistoryRows(client, schema, rows) {
+  for (const row of rows) {
+    const result = await client.query(
+      `INSERT INTO ${schema}."price_history"
+        (installer_id, catalog_item_id, product_key, region, cost_kobo, price_kobo, source, valid_from, recorded_at)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING id`,
+      [row.installer_id, row.catalog_item_id, row.product_key, row.region, row.cost_kobo, row.price_kobo, row.source, row.valid_from, row.recorded_at]
+    );
+    if (result.rowCount !== 1) throw new Error('Legacy price history could not be inserted; reconcile before retrying.');
+  }
+}
+
 async function rowExistsForInstaller(client, schema, table, installerId) {
   const result = await client.query(
     `SELECT EXISTS (SELECT 1 FROM ${schema}."${table}" WHERE installer_id = $1) AS present`,
@@ -174,6 +187,8 @@ async function ensureEmptyInstallerDataset(client, schema, installerId) {
       throw new Error(`Normalized ${table} already exist for this installer without a backfill receipt; reconcile before running backfill.`);
     }
   }
+  const priceHistory = await client.query(`SELECT EXISTS (SELECT 1 FROM ${schema}."price_history" WHERE installer_id = $1) AS present`, [installerId]);
+  if (priceHistory.rows[0]?.present === true) throw new Error('Normalized price history already exists for this installer without a backfill receipt; reconcile before running backfill.');
 }
 
 function reconciliationQuery(schema) {
@@ -181,6 +196,7 @@ function reconciliationQuery(schema) {
     installers: `SELECT COUNT(*)::int FROM ${schema}."installers" WHERE id = $1`,
     customers: `SELECT COUNT(*)::int FROM ${schema}."customers" WHERE installer_id = $1`,
     catalog_items: `SELECT COUNT(*)::int FROM ${schema}."catalog_items" WHERE installer_id = $1`,
+    price_history: `SELECT COUNT(*)::int FROM ${schema}."price_history" WHERE installer_id = $1`,
     projects: `SELECT COUNT(*)::int FROM ${schema}."projects" WHERE installer_id = $1`,
     project_appliances: `SELECT COUNT(*)::int FROM ${schema}."project_appliances" a JOIN ${schema}."projects" p ON p.id = a.project_id WHERE p.installer_id = $1`,
     designs: `SELECT COUNT(*)::int FROM ${schema}."designs" d JOIN ${schema}."projects" p ON p.id = d.project_id WHERE p.installer_id = $1`,
@@ -330,6 +346,7 @@ function expectedBackfillCounts({ installer, sessions = [], fieldKeys, activeKid
     sessions: sessionRows.length,
     customers: core.customers.length,
     catalog_items: core.catalogItems.length,
+    price_history: core.priceHistory.length,
     projects: core.projects.length,
     project_appliances: core.appliances.length,
     designs: core.designs.length,
@@ -539,6 +556,7 @@ async function backfillLegacyInstaller({ pool, installer, sessions = [], fieldKe
 
     await insertRows(client, `${schemaIdentifier}."customers"`, core.customers);
     await insertRows(client, `${schemaIdentifier}."catalog_items"`, core.catalogItems);
+    await insertPriceHistoryRows(client, schemaIdentifier, core.priceHistory);
     await insertRows(client, `${schemaIdentifier}."projects"`, core.projects);
     await insertRows(client, `${schemaIdentifier}."project_appliances"`, core.appliances);
     await insertRows(client, `${schemaIdentifier}."designs"`, core.designs);
@@ -562,6 +580,7 @@ async function backfillLegacyInstaller({ pool, installer, sessions = [], fieldKe
       sessions: sessionRows.length,
       customers: core.customers.length,
       catalog_items: core.catalogItems.length,
+      price_history: core.priceHistory.length,
       projects: core.projects.length,
       project_appliances: core.appliances.length,
       designs: core.designs.length,
@@ -601,5 +620,5 @@ async function backfillLegacyInstaller({ pool, installer, sessions = [], fieldKe
 
 module.exports = {
   backfillLegacyInstaller, verifyLegacyBackfill, expectedBackfillCounts, sourceHash, stableJson, uniqueMediaRecords,
-  insertRows, ensureEmptyInstallerDataset, persistMediaRows
+  insertRows, insertPriceHistoryRows, ensureEmptyInstallerDataset, persistMediaRows
 };

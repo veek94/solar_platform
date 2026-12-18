@@ -24,6 +24,10 @@ function createProductEvent(name, createdAt = new Date().toISOString(), context 
   for (const [field, source] of [['installerKey', 'installerId'], ['projectKey', 'projectId'], ['invoiceKey', 'invoiceId']]) {
     if (context[source]) event[field] = privacyKey(source, String(context[source]));
   }
+  if (['quote_sent', 'quote_accepted'].includes(name) && event.projectKey) {
+    const revision = context.quoteRevision;
+    event.quoteRevision = Number.isSafeInteger(revision) && revision >= 1 ? revision : 1;
+  }
   if (Number.isSafeInteger(context.amountKobo) && context.amountKobo >= 0) event.amountKobo = context.amountKobo;
   if (typeof context.method === 'string' && PAYMENT_METHODS.has(context.method)) event.method = context.method;
   if (typeof context.fullyPaid === 'boolean') event.fullyPaid = context.fullyPaid;
@@ -50,8 +54,9 @@ function calculateProductMetrics({ installers = [], events = [], from, to, now =
   const inWindow = event => timestamp(event) >= window.start && timestamp(event) < window.endExclusive;
   const safeEvents = Array.isArray(events) ? events.filter(event => event && ALLOWED_EVENT_NAMES.has(event.name) && Number.isFinite(timestamp(event))) : [];
   const sent = safeEvents.filter(event => event.name === 'quote_sent' && event.installerKey && event.projectKey);
+  const quoteKey = event => `${event.installerKey}:${event.projectKey}:${Number.isSafeInteger(event.quoteRevision) && event.quoteRevision >= 1 ? event.quoteRevision : 1}`;
   const accepted = new Set(safeEvents.filter(event => event.name === 'quote_accepted' && event.installerKey && event.projectKey)
-    .map(event => `${event.installerKey}:${event.projectKey}`));
+    .map(quoteKey));
   const accounts = Array.isArray(installers) ? installers.filter(item => item && typeof item.id === 'string' && Number.isFinite(Date.parse(item.createdAt))) : [];
   const accountByKey = new Map(accounts.map(item => [privacyKey('installerId', item.id), item]));
   const matureCohort = accounts.filter(item => {
@@ -63,9 +68,9 @@ function calculateProductMetrics({ installers = [], events = [], from, to, now =
     return sent.some(event => event.installerKey === key && timestamp(event) >= createdAt && timestamp(event) <= createdAt + 7 * DAY_MS);
   }).length;
   const sentInWindow = sent.filter(inWindow);
-  const sentProjectKeys = new Set(sentInWindow.map(event => `${event.installerKey}:${event.projectKey}`));
+  const sentQuoteKeys = new Set(sentInWindow.map(quoteKey));
   const activeKeysInWindow = new Set(sentInWindow.map(event => event.installerKey));
-  const acceptedQuotes = [...sentProjectKeys].filter(key => accepted.has(key)).length;
+  const acceptedQuotes = [...sentQuoteKeys].filter(key => accepted.has(key)).length;
 
   const payments = safeEvents.filter(event => event.name === 'payment_recorded' && inWindow(event) && Number.isSafeInteger(event.amountKobo) && event.amountKobo >= 0);
   const totalReceipts = payments.reduce((sum, event) => sum + event.amountKobo, 0);
@@ -108,8 +113,8 @@ function calculateProductMetrics({ installers = [], events = [], from, to, now =
     window: { from: window.from, toExclusive: window.to, days: window.days },
     metrics: [
       { key: 'activation_7d', label: '7-day activation', value: ratio(activated, matureCohort.length), kind: 'ratio', numerator: activated, denominator: matureCohort.length, target: 0.6, targetLabel: 'Hypothesis: ≥60%' },
-      { key: 'quotes_per_active_installer', label: 'Quotes per active installer', value: ratio(sentProjectKeys.size, activeKeysInWindow.size), kind: 'number', numerator: sentProjectKeys.size, denominator: activeKeysInWindow.size, target: 3, targetLabel: 'Hypothesis: ≥3 / month' },
-      { key: 'quote_to_accepted', label: 'Quote-to-accepted rate', value: ratio(acceptedQuotes, sentProjectKeys.size), kind: 'ratio', numerator: acceptedQuotes, denominator: sentProjectKeys.size, target: null, targetLabel: 'Establish a baseline' },
+      { key: 'quotes_per_active_installer', label: 'Quotes per active installer', value: ratio(sentQuoteKeys.size, activeKeysInWindow.size), kind: 'number', numerator: sentQuoteKeys.size, denominator: activeKeysInWindow.size, target: 3, targetLabel: 'Hypothesis: ≥3 / month' },
+      { key: 'quote_to_accepted', label: 'Quote-to-accepted rate', value: ratio(acceptedQuotes, sentQuoteKeys.size), kind: 'ratio', numerator: acceptedQuotes, denominator: sentQuoteKeys.size, target: null, targetLabel: 'Establish a baseline' },
       { key: 'share_via_sunwise', label: 'Receipt value through Sunwise', value: ratio(SunwiseReceipts, totalReceipts), kind: 'ratio', numeratorKobo: SunwiseReceipts, denominatorKobo: totalReceipts, target: 0.3, targetLabel: 'Phase 2 hypothesis: ≥30%' },
       { key: 'median_days_to_paid', label: 'Median days to fully paid', value: medianDays, kind: 'days', numerator: paymentDurations.length, denominator: paymentDurations.length, target: null, targetLabel: 'Baseline' },
       { key: 'paid_conversion', label: 'Paid conversion of active installers', value: ratio(paidRecent, activeRecent.size), kind: 'ratio', numerator: paidRecent, denominator: activeRecent.size, target: 0.3, targetLabel: 'Hypothesis: ≥30%' },

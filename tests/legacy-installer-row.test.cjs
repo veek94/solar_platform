@@ -45,6 +45,20 @@ test('installer row conversion preserves verified profile and serializes the sup
   assert.equal(row.service_area, 'Lagos');
 });
 
+test('installer row conversion persists explicit data-use consent timestamp only when consent is enabled', () => {
+  const optedIn = fixture();
+  optedIn.dataUseConsent = true;
+  optedIn.dataUseConsentAt = '2026-12-03T09:15:00.000Z';
+  const row = buildLegacyInstallerRow(optedIn, { fieldKeys: keys, activeKid: 1 });
+  assert.equal(row.data_use_consent, true);
+  assert.equal(row.data_use_consent_at, optedIn.dataUseConsentAt);
+  const optedOut = buildLegacyInstallerRow(fixture(), { fieldKeys: keys, activeKid: 1 });
+  assert.equal(optedOut.data_use_consent, false);
+  assert.equal(optedOut.data_use_consent_at, null);
+  optedIn.dataUseConsentAt = 'invalid';
+  assert.throws(() => buildLegacyInstallerRow(optedIn, { fieldKeys: keys, activeKid: 1 }), /data-use consent timestamp is invalid/);
+});
+
 test('installer row conversion refuses absent field encryption keys for business contacts', () => {
   assert.throws(() => buildLegacyInstallerRow(fixture()), /FIELD_KEYS/);
 });

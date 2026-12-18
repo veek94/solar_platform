@@ -35,6 +35,17 @@ const SURGE_DEFAULTS = Object.freeze({
   washing_machine: 3, fan: 2, other_motor: 3
 });
 
+// Name-based defaults are a planning aid only. Manufacturer starting-current
+// data or a qualified installer's measured value takes precedence.
+function inferredSurgeMultiplier(name) {
+  const value = String(name || '').toLowerCase();
+  if (/refrigerator|fridge|freezer|water pump|borehole|compressor/.test(value)) return 5;
+  if (/inverter.?ac|inverter air/.test(value)) return 2;
+  if (/air.?condition|washing machine|washer/.test(value)) return 3;
+  if (/fan/.test(value)) return 2;
+  return 0;
+}
+
 const BREAKER_SIZES_A = Object.freeze([6, 10, 16, 20, 25, 32, 40, 50, 63, 80, 100, 125, 160, 200, 250, 315, 400]);
 const CABLE_CSA_MM2 = Object.freeze([1.5, 2.5, 4, 6, 10, 16, 25, 35, 50, 70, 95, 120]);
 
@@ -462,5 +473,5 @@ function sizeSystem(input, catalog, assumptions = {}) {
   };
 }
 
-  return { SIZING_VERSION, DESIGN_SIZING_VERSION, DEFAULTS, DEFAULT_SIZING_PARAMS, SURGE_DEFAULTS, BREAKER_SIZES_A, CABLE_CSA_MM2, BUCKETS, FLAT_PROFILE, ValidationError, num, roundUpToStandard, windowHours, hourlyFromProfile, batteryShareFromProfile, computeLoads, computeLoadsAggregate, requiredInverter, selectInverter, requiredBattery, buildBatteryBank, requiredPvWp, tempAdjust, designArray, breakerFor, cableFor, installationCost, margin, calculateDesign, calculateAggregateLoadDesign, isSizingParamsValid, normalizeSizingDefaults, sizeSystem };
+  return { SIZING_VERSION, DESIGN_SIZING_VERSION, DEFAULTS, DEFAULT_SIZING_PARAMS, SURGE_DEFAULTS, inferredSurgeMultiplier, BREAKER_SIZES_A, CABLE_CSA_MM2, BUCKETS, FLAT_PROFILE, ValidationError, num, roundUpToStandard, windowHours, hourlyFromProfile, batteryShareFromProfile, computeLoads, computeLoadsAggregate, requiredInverter, selectInverter, requiredBattery, buildBatteryBank, requiredPvWp, tempAdjust, designArray, breakerFor, cableFor, installationCost, margin, calculateDesign, calculateAggregateLoadDesign, isSizingParamsValid, normalizeSizingDefaults, sizeSystem };
 });

@@ -40,6 +40,8 @@ const {
 } = require('./server/ai-spend-budget');
 const { surveyNoteSchema, normalizeSurveyNoteDraft, surveyNoteMissingFields } = require('./server/agent-survey');
 const { publicSizingEstimate } = require('./server/public-sizing');
+const { parseSupplierPriceCsv, previewSupplierPriceRows, normalizeProductKey } = require('./server/price-import');
+const { benchmarkComparisons } = require('./server/price-benchmarks');
 
 const root = __dirname;
 const peakSunHoursConfig = (() => { try { return JSON.parse(fs.readFileSync(path.join(root, 'peak-sun-hours.json'), 'utf8')); } catch { return { states: {} }; } })();
@@ -392,9 +394,11 @@ function updateStore(update) {
 function appendPlatformEvent(data, name, createdAt = new Date().toISOString(), context = {}) {
   data.events = Array.isArray(data.events) ? data.events.filter(event => event && Date.parse(event.createdAt) >= Date.now() - 180 * 24 * 60 * 60 * 1000) : [];
   const event = createProductEvent(name, createdAt, context);
+  const isQuoteRevisionEvent = event.name === 'quote_sent' || event.name === 'quote_accepted';
   if (context.unique && data.events.some(existing => existing.name === event.name
     && existing.installerKey === event.installerKey
     && (!event.projectKey || existing.projectKey === event.projectKey)
+    && (!isQuoteRevisionEvent || (Number.isSafeInteger(existing.quoteRevision) && existing.quoteRevision >= 1 ? existing.quoteRevision : 1) === event.quoteRevision)
     && (!event.invoiceKey || existing.invoiceKey === event.invoiceKey))) return false;
   data.events.push(event);
   if (data.events.length > 50000) data.events.splice(0, data.events.length - 50000);
@@ -410,6 +414,27 @@ const kycRetentionCleanup = production && (kycRetentionDays || inPersonMode)
   : null;
 kycRetentionCleanup?.unref();
 function sha256(value) { return crypto.createHash('sha256').update(value).digest('hex'); }
+const PRICE_DATA_CONSENT_VERSION = 'price-benchmarks-v1';
+function installerPriceRegion(installer) {
+  const states = peakSunHoursConfig.states || {};
+  for (const raw of [installer?.businessProfile?.stateCode, installer?.businessProfile?.serviceArea]) {
+    const normalized = String(raw || '').normalize('NFKD').replace(/[^a-z0-9]/gi, '').toUpperCase();
+    if (normalized && Object.hasOwn(states, normalized)) return normalized;
+  }
+  return 'NG';
+}
+function appendInstallerPriceHistory(installer, item, { source = 'installer', validFrom = new Date().toISOString().slice(0, 10), region = installerPriceRegion(installer), recordedAt = new Date().toISOString() } = {}) {
+  const productKey = normalizeProductKey(item?.brand, item?.name);
+  if (!productKey) return;
+  const costKobo = Math.round(Number(item.cost) * 100), priceKobo = Math.round(Number(item.price) * 100);
+  if (!Number.isSafeInteger(costKobo) || costKobo < 0 || !Number.isSafeInteger(priceKobo) || priceKobo < 0) return;
+  const history = Array.isArray(installer.priceHistory) ? installer.priceHistory : [];
+  history.push({
+    catalogItemId: String(item.id), productKey, region,
+    costKobo, priceKobo, source, validFrom, recordedAt
+  });
+  installer.priceHistory = history.slice(-10000);
+}
 function contactVerificationStatus(installer) {
   const profile = installer?.businessProfile || {}, verified = installer?.contactVerification || {};
   const emailVerified = verified.email?.address === installer?.email && !!verified.email?.verifiedAt;
@@ -716,12 +741,36 @@ function validateCatalogChanges(previousCatalog = [], nextCatalog = []) {
   const previous = new Map(previousCatalog.map(item => [String(item?.id || ''), item]));
   for (const item of nextCatalog) {
     const result = validateCatalogItem(item);
-    if (result.valid) continue;
     const old = previous.get(String(item?.id || ''));
+    if (old?.supplierImportOnly === true && item?.supplierImportOnly !== true) {
+      return 'Use the explicit “Make available” review action to promote a supplier draft.';
+    }
+    if (item?.supplierImportOnly === true) {
+      if (!old?.supplierImportOnly) return 'Supplier-only inventory records can only be created by the supplier price-list import.';
+      if (item.stock !== 'On order') return 'Complete and verify this supplier draft’s datasheet before marking it available for quotations.';
+      continue;
+    }
+    if (result.valid) continue;
     if (old && (isDeepStrictEqual(old, item) || canEditIncompletePanel(old, item))) continue;
     const missing = result.missing.map(key => key).join(', ');
     const invalid = result.invalid.map(key => key).join(', ');
     return `${String(item?.name || item?.brand || result.category).slice(0, 120)}: complete valid ${result.category} datasheet specifications before saving this inventory item${missing ? `. Missing: ${missing}` : ''}${invalid ? `. Invalid: ${invalid}` : ''}.`;
+  }
+  return '';
+}
+function validateSupplierDraftQuoteLines(workspace) {
+  const draftIds = new Set((workspace?.catalog || []).filter(item => item?.supplierImportOnly === true).map(item => String(item.id)));
+  const usesDraft = lines => (Array.isArray(lines) ? lines : []).some(line => draftIds.has(String(line?.catalogId || '')));
+  for (const project of workspace?.projects || []) {
+    const revisions = Array.isArray(project?.revisions) ? project.revisions : [];
+    if (usesDraft(project?.items) || revisions.some(revision => usesDraft(revision?.items))) {
+      return `Project ${String(project.name || project.id || '').slice(0, 80)} includes a supplier-only draft. Complete its datasheet and add it to available inventory before quoting.`;
+    }
+  }
+  for (const invoice of workspace?.invoices || []) {
+    if (usesDraft(invoice?.items)) {
+      return `Invoice ${String(invoice.id || '').slice(0, 80)} includes a supplier-only draft. Complete its datasheet and add it to available inventory before invoicing.`;
+    }
   }
   return '';
 }
@@ -822,7 +871,7 @@ const copilotReplySchema = {
 function copilotContext(installer, projectId, currentView) {
   const workspace = installer.workspace || {};
   const projects = Array.isArray(workspace.projects) ? workspace.projects : [];
-  const catalog = Array.isArray(workspace.catalog) ? workspace.catalog : [];
+    const catalog = Array.isArray(workspace.catalog) ? workspace.catalog : [];
   const project = projectId ? projects.find(item => item.id === projectId) : null;
   const safeProject = item => ({
     id: item.id, name: String(item.name || '').slice(0, 120), status: String(item.status || '').slice(0, 40), quoteRevision: Number(item.quoteRevision) || 1,
@@ -853,7 +902,7 @@ function prepareCopilotQuoteProposal(installer, action, now = Date.now()) {
   for (const edit of action.edits) {
     if (!edit || !['add', 'remove', 'set_quantity'].includes(edit.operation) || typeof edit.catalogId !== 'string' || changed.has(edit.catalogId)) return null;
     const product = catalog.find(item => item.id === edit.catalogId);
-    if (!product || !['Inverter', 'Battery', 'Solar panel', 'Breaker', 'Cable', 'Mounting hardware', 'Other'].includes(product.category)) return null;
+    if (!product || product.supplierImportOnly === true || !['Inverter', 'Battery', 'Solar panel', 'Breaker', 'Cable', 'Mounting hardware', 'Other'].includes(product.category)) return null;
     const matches = items.map((item, index) => item.catalogId === product.id ? index : -1).filter(index => index >= 0);
     changed.add(edit.catalogId);
     if (edit.operation === 'add') {
@@ -1851,7 +1900,7 @@ async function handleApi(req, res) {
           const currentMatch = locateCustomerProject(current, customerRoute[1]);
           if (!currentMatch || !(currentMatch.project.items || []).some(item => Number(item?.qty) > 0 && Number(item?.price) > 0)) return;
           const reachedAt = new Date().toISOString();
-          appendPlatformEvent(current, 'quote_sent', reachedAt, { installerId: currentMatch.installer.id, projectId: currentMatch.project.id, unique: true });
+          appendPlatformEvent(current, 'quote_sent', reachedAt, { installerId: currentMatch.installer.id, projectId: currentMatch.project.id, quoteRevision: Number(currentMatch.project.quoteRevision) || 1, unique: true });
           if (!currentMatch.installer.firstQuoteReachedCustomerAt) {
             currentMatch.installer.firstQuoteReachedCustomerAt = reachedAt;
             appendPlatformEvent(current, 'first_quote_sent', reachedAt, { installerId: currentMatch.installer.id, projectId: currentMatch.project.id, unique: true });
@@ -1872,7 +1921,7 @@ async function handleApi(req, res) {
           const items=Array.isArray(project.items)?project.items:[],total=items.reduce((sum,item)=>sum+(Number(item?.qty)||0)*(Number(item?.price)||0),0);
           if(!items.some(item=>Number(item?.qty)>0&&Number(item?.price)>0)||total<=0)return{emptyQuote:true};
           project.status='Customer accepted';project.customerAcceptedAt=now;project.customerMessages.push({from:'Customer',message:'Accepted the quotation.',createdAt:now});
-          appendPlatformEvent(data, 'quote_accepted', now, { installerId: installer.id, projectId: project.id, unique: true });
+          appendPlatformEvent(data, 'quote_accepted', now, { installerId: installer.id, projectId: project.id, quoteRevision: Number(project.quoteRevision) || 1, unique: true });
         }else if(action==='requests'){
           const message=String(body.message||'').trim().slice(0,2000);const budget=Number(body.budget)||0;const offer=body.offerId?(project.budgetOffers||[]).find(o=>o.id===String(body.offerId)):null;if(body.offerId&&!offer)return{invalidInput:true};if(!message&&!budget&&!offer)return{invalidInput:true};
           project.customerRequest={message,budget,items:(project.items||[]).map(i=>({...i})),selectedOfferId:offer?.id||null,selectedOfferTitle:offer?.title||null,selectedOfferAmount:offer?.amount||null,status:'Pending review',submitted:now};project.status='Awaiting installer review';project.customerMessages.push({from:'Customer',message:message||(offer?`Interested in: ${offer.title}`:`Budget: ₦${budget}`),createdAt:now});
@@ -1906,7 +1955,7 @@ async function handleApi(req, res) {
     }
     const installer = await installerFor(req);
     const identityRoute = pathname === '/api/me'
-      || /^\/api\/account\/(?:verification(?:\/(?:email|phone)\/(?:request|confirm))?|profile|kyc(?:\/request)?)$/.test(pathname)
+      || /^\/api\/account\/(?:verification(?:\/(?:email|phone)\/(?:request|confirm))?|profile|data-use-consent|kyc(?:\/request)?)$/.test(pathname)
       || /^\/api\/admin\/kyc(?:\/(?:document|review))?$/.test(pathname);
     if (installer && !identityRoute && workspaceIdentityAccess(installer).identityVerificationRequired) return rejectUnverifiedWorkspace(res);
     if (method === 'POST' && pathname === '/api/payments/transfer-match/proposal') {
@@ -2183,7 +2232,7 @@ async function handleApi(req, res) {
       });
       return saved ? json(res, 200, { ok: true }) : json(res, 404, { error: 'WhatsApp message not found.' });
     }
-    if (method === 'GET' && pathname === '/api/me') return installer ? json(res, 200, { id: installer.id, name: installer.name, email: installer.email, businessProfile: installer.businessProfile || {}, contactVerification: contactVerificationStatus(installer), platformMetricsAdmin: !!metricsAdminInstallerId && installer.id.toLowerCase() === metricsAdminInstallerId, ...workspaceIdentityAccess(installer) }) : json(res, 401, { error: 'Sign in required.' });
+    if (method === 'GET' && pathname === '/api/me') return installer ? json(res, 200, { id: installer.id, name: installer.name, email: installer.email, businessProfile: installer.businessProfile || {}, dataUseConsent: installer.dataUseConsent === true, dataUseConsentVersion: installer.dataUseConsent === true ? installer.dataUseConsentVersion || null : null, dataUseConsentAt: installer.dataUseConsent === true ? installer.dataUseConsentAt || null : null, contactVerification: contactVerificationStatus(installer), platformMetricsAdmin: !!metricsAdminInstallerId && installer.id.toLowerCase() === metricsAdminInstallerId, ...workspaceIdentityAccess(installer) }) : json(res, 401, { error: 'Sign in required.' });
     if (!installer) return json(res, 401, { error: 'Sign in required.' });
     if (method === 'GET' && pathname === '/api/account/verification') return json(res, 200, { ...contactVerificationStatus(installer), email: installer.email, phone: installer.businessProfile?.phone || '' });
     const contactVerificationRoute = pathname.match(/^\/api\/account\/verification\/(email|phone)\/(request|confirm)$/);
@@ -2501,6 +2550,175 @@ async function handleApi(req, res) {
         return json(res, 502, { error: 'The datasheet search could not be completed. Try again or enter the values from the manufacturer document.' });
       }
     }
+    if (method === 'POST' && pathname === '/api/catalog/prices/import-preview') {
+      const body = await requestJson(req, 1_100_000);
+      if (!body || Object.keys(body).some(key => key !== 'csv') || typeof body.csv !== 'string') {
+        return json(res, 400, { error: 'Send the supplier CSV text only.' });
+      }
+      const rate = await takePersistentRateLimit(`supplier-price-preview:installer:${installer.id}`, 10, 60 * 60 * 1000);
+      if (!rate.allowed) return json(res, 429, { error: 'Supplier price-list preview limit reached. Try again later.' }, { 'Retry-After': String(rate.retryAfter) });
+      let preview;
+      try {
+        const parsed = parseSupplierPriceCsv(body.csv);
+        preview = previewSupplierPriceRows(parsed, installer.workspace.catalog || []);
+      } catch (error) {
+        return json(res, 422, { error: error.message || 'The supplier CSV could not be read.' });
+      }
+      const token = crypto.randomBytes(32).toString('base64url');
+      const now = new Date().toISOString();
+      const expiresAt = new Date(Date.now() + 15 * 60 * 1000).toISOString();
+      const saved = await updateStore(data => {
+        const target = data.installers.find(item => item.id === installer.id);
+        if (!target) return { missing: true };
+        if (Number(target.version) !== Number(installer.version)) return { conflict: true, version: target.version };
+        target.priceImportPreviews = (Array.isArray(target.priceImportPreviews) ? target.priceImportPreviews : [])
+          .filter(item => Date.parse(item.expiresAt) > Date.now()).slice(-2);
+        target.priceImportPreviews.push({ tokenHash: sha256(token), baseVersion: Number(target.version) || 1, createdAt: now, expiresAt, rows: preview.rows });
+        return { ok: true };
+      });
+      if (saved.missing) return json(res, 401, { error: 'Sign in again to prepare a supplier import.' });
+      if (saved.conflict) return json(res, 409, { error: 'Inventory changed while the preview was prepared. Refresh inventory and try again.', version: saved.version });
+      const rows = preview.rows.map(row => ({
+        rowNumber: row.rowNumber, status: row.status, reason: row.reason || '',
+        ...(row.sku ? { sku: row.sku } : {}), ...(row.name ? { name: row.name } : {}),
+        ...(row.brand ? { brand: row.brand } : {}), ...(row.category ? { category: row.category } : {}),
+        ...(row.priceNgn != null ? { priceNgn: row.priceNgn } : {}),
+        ...(row.previousCost != null ? { previousCostNgn: row.previousCost / 100 } : {}),
+        ...(row.validFrom ? { validFrom: row.validFrom } : {})
+      }));
+      return json(res, 200, { token, expiresAt, summary: preview.summary, rows, priceField: 'purchase_cost' });
+    }
+    if (method === 'POST' && pathname === '/api/catalog/prices/import-confirm') {
+      const body = await requestJson(req, 12000);
+      if (!body || Object.keys(body).some(key => !['token', 'selectedRows'].includes(key))
+        || typeof body.token !== 'string' || body.token.length < 32 || body.token.length > 100
+        || !Array.isArray(body.selectedRows) || body.selectedRows.length < 1 || body.selectedRows.length > 2000
+        || body.selectedRows.some(row => !Number.isInteger(row) || row < 2 || row > 2001)
+        || new Set(body.selectedRows).size !== body.selectedRows.length) {
+        return json(res, 400, { error: 'Choose valid supplier rows from the current preview.' });
+      }
+      const selectedRows = new Set(body.selectedRows);
+      const result = await updateStore(data => {
+        const target = data.installers.find(item => item.id === installer.id);
+        if (!target) return { missing: true };
+        const previews = Array.isArray(target.priceImportPreviews) ? target.priceImportPreviews : [];
+        const previewIndex = previews.findIndex(item => item.tokenHash === sha256(body.token));
+        if (previewIndex < 0) return { expired: true };
+        const preview = previews[previewIndex];
+        if (!(Date.parse(preview.expiresAt) > Date.now())) { previews.splice(previewIndex, 1); target.priceImportPreviews = previews; return { expired: true }; }
+        if (Number(target.version) !== Number(preview.baseVersion)) { previews.splice(previewIndex, 1); target.priceImportPreviews = previews; return { conflict: true, version: target.version }; }
+        const catalog = target.workspace?.catalog;
+        if (!Array.isArray(catalog)) return { invalidWorkspace: true };
+        const chosen = preview.rows.filter(row => selectedRows.has(row.rowNumber));
+        if (chosen.length !== selectedRows.size || chosen.some(row => !['added', 'changed'].includes(row.status))) return { invalidSelection: true };
+        if (catalog.length + chosen.filter(row => row.status === 'added').length > 5000) return { tooMany: true };
+        const updates = chosen.map(row => {
+          if (row.status !== 'changed') return { row, item: null };
+          const item = catalog.find(entry => String(entry.id) === row.existingId);
+          return { row, item };
+        });
+        if (updates.some(({ row, item }) => row.status === 'changed' && (!item || normalizeProductKey(item.brand, item.name) !== row.productKey))) {
+          previews.splice(previewIndex, 1);
+          target.priceImportPreviews = previews;
+          return { conflict: true, version: target.version };
+        }
+        const region = installerPriceRegion(target), recordedAt = new Date().toISOString();
+        let added = 0, changed = 0;
+        for (const { row, item: matchedItem } of updates) {
+          let item = matchedItem;
+          if (row.status === 'added') {
+            item = {
+              id: `eq-${crypto.randomUUID()}`, category: row.category, brand: row.brand, name: row.name,
+              spec: '', capacity: null, unit: '', warrantyYears: null, cost: row.costKobo / 100,
+              price: 0, technicalSpecs: {}, stock: 'On order', icon: '▦', supplierImportOnly: true,
+              supplierSku: row.sku, supplierValidFrom: row.validFrom
+            };
+            catalog.push(item);
+            added += 1;
+          } else {
+            item.cost = row.costKobo / 100;
+            item.supplierSku = row.sku;
+            item.supplierValidFrom = row.validFrom;
+            changed += 1;
+          }
+          appendInstallerPriceHistory(target, item, { source: 'supplier_import', validFrom: row.validFrom, region, recordedAt });
+        }
+        target.priceImportPreviews = previews.filter(item => item.tokenHash !== sha256(body.token));
+        target.version = (Number(target.version) || 0) + 1;
+        return { ok: true, added, changed, catalog, version: target.version };
+      });
+      if (result.missing) return json(res, 401, { error: 'Sign in again to apply this supplier import.' });
+      if (result.expired) return json(res, 410, { error: 'This preview expired. Upload the CSV again to prepare a new review.' });
+      if (result.conflict) return json(res, 409, { error: 'Inventory changed after this preview. Prepare a new supplier import.', version: result.version });
+      if (result.invalidWorkspace) return json(res, 409, { error: 'The inventory is unavailable. Refresh and prepare the import again.' });
+      if (result.invalidSelection) return json(res, 400, { error: 'Only added or changed rows from this preview can be applied.' });
+      if (result.tooMany) return json(res, 413, { error: 'This import would exceed the 5,000-item inventory limit.' });
+      return json(res, 200, { added: result.added, changed: result.changed, catalog: result.catalog, version: result.version });
+    }
+    if (method === 'POST' && pathname === '/api/catalog/supplier-drafts/promote') {
+      const body = await requestJson(req, 8000);
+      if (!body || Object.keys(body).some(key => !['catalogItemId', 'baseVersion', 'stock', 'sellingPriceNgn', 'confirmDatasheet'].includes(key))
+        || typeof body.catalogItemId !== 'string' || !body.catalogItemId.trim() || body.catalogItemId.length > 200
+        || !Number.isSafeInteger(body.baseVersion) || body.baseVersion < 1
+        || !['In stock', 'Low stock'].includes(body.stock)
+        || typeof body.sellingPriceNgn !== 'number' || !Number.isFinite(body.sellingPriceNgn)
+        || !Number.isSafeInteger(Math.round(body.sellingPriceNgn * 100)) || Math.round(body.sellingPriceNgn * 100) < 1
+        || body.confirmDatasheet !== true) {
+        return json(res, 400, { error: 'Confirm the datasheet review, choose availability, and enter a valid selling price.' });
+      }
+      const result = await updateStore(data => {
+        const target = data.installers.find(item => item.id === installer.id);
+        if (!target) return { installerMissing: true };
+        if (Number(target.version) !== body.baseVersion) return { conflict: true, version: target.version };
+        const item = (target.workspace?.catalog || []).find(entry => String(entry.id) === body.catalogItemId);
+        if (!item) return { itemMissing: true };
+        if (item.supplierImportOnly !== true) return { alreadyAvailable: true, version: target.version };
+        const validation = validateCatalogItem(item);
+        if (!validation.valid) return { incomplete: true, category: validation.category, missingFields: validation.missing, invalid: validation.invalid };
+        item.price = Math.round(body.sellingPriceNgn * 100) / 100;
+        item.stock = body.stock;
+        delete item.supplierImportOnly;
+        appendInstallerPriceHistory(target, item);
+        target.version = (Number(target.version) || 0) + 1;
+        return { ok: true, version: target.version, item: { ...item } };
+      });
+      if (result.installerMissing) return json(res, 401, { error: 'Sign in again before updating inventory.' });
+      if (result.conflict) return json(res, 409, { error: 'Inventory changed in another tab. Refresh and review this supplier draft again.', version: result.version });
+      if (result.itemMissing) return json(res, 404, { error: 'Supplier draft not found. Refresh inventory and try again.' });
+      if (result.alreadyAvailable) return json(res, 409, { error: 'This supplier draft has already been added to available inventory.', version: result.version });
+      if (result.incomplete) return json(res, 422, { error: `Complete the ${result.category || 'item'} datasheet before making it available. Missing: ${(result.missingFields || []).join(', ') || '—'}${result.invalid?.length ? `. Invalid: ${result.invalid.join(', ')}` : ''}.` });
+      return json(res, 200, result);
+    }
+    if (method === 'GET' && pathname === '/api/catalog/price-benchmarks') {
+      const data = await readStore();
+      return json(res, 200, {
+        dataUseConsent: installer.dataUseConsent === true,
+        region: installerPriceRegion(installer),
+        comparisons: benchmarkComparisons(installer, data.installers || [], { knownRegions: Object.keys(peakSunHoursConfig.states || {}) })
+      });
+    }
+    if (method === 'GET' && pathname === '/api/catalog/prices/history') {
+      const params = new URL(req.url, 'http://localhost').searchParams;
+      const catalogItemId = params.get('catalogItemId') || '';
+      if (!catalogItemId || catalogItemId.length > 200) return json(res, 400, { error: 'Choose an inventory item to view its price history.' });
+      const catalogItem = (installer.workspace?.catalog || []).find(item => String(item.id) === catalogItemId);
+      if (!catalogItem) return json(res, 404, { error: 'Inventory item not found.' });
+      const entries = (Array.isArray(installer.priceHistory) ? installer.priceHistory : [])
+        .filter(entry => String(entry?.catalogItemId || '') === catalogItemId)
+        .sort((left, right) => String(right.recordedAt || '').localeCompare(String(left.recordedAt || '')));
+      const rows = entries.slice(0, 100).map(entry => ({
+        source: ['installer', 'distributor_import', 'supplier_import'].includes(entry.source) ? entry.source : 'installer',
+        validFrom: entry.validFrom,
+        recordedAt: entry.recordedAt,
+        purchaseCostNgn: Number(entry.costKobo) / 100,
+        sellingPriceNgn: Number(entry.priceKobo) > 0 ? Number(entry.priceKobo) / 100 : null
+      }));
+      return json(res, 200, {
+        item: { id: String(catalogItem.id), brand: String(catalogItem.brand || ''), name: String(catalogItem.name || '') },
+        history: rows,
+        truncated: entries.length > rows.length
+      });
+    }
     if (method === 'POST' && pathname === '/api/catalog/import-preview') {
       if (!openAiApiKey) return json(res, 503, { error: 'AI catalog import is not configured yet. Set OPENAI_API_KEY in the hosting environment.' });
       const body = await requestJson(req, 35_000_000);
@@ -2758,6 +2976,29 @@ async function handleApi(req, res) {
       });
       return result.notFound ? json(res, 401, { error: 'Sign in again to remove verification documents.' }) : json(res, 200, result);
     }
+    if (method === 'PUT' && pathname === '/api/account/data-use-consent') {
+      const body = await requestJson(req, 4000);
+      if (!body || Object.keys(body).some(key => key !== 'enabled') || typeof body.enabled !== 'boolean') {
+        return json(res, 400, { error: 'Choose whether to share anonymous price data.' });
+      }
+      const result = await updateStore(data => {
+        const target = data.installers.find(item => item.id === installer.id);
+        if (!target) return { missing: true };
+        const previous = target.dataUseConsent === true;
+        if (previous !== body.enabled) {
+          const recordedAt = new Date().toISOString();
+          target.dataUseConsent = body.enabled;
+          target.dataUseConsentVersion = PRICE_DATA_CONSENT_VERSION;
+          target.dataUseConsentAt = body.enabled ? recordedAt : null;
+          target.dataUseConsentHistory = Array.isArray(target.dataUseConsentHistory) ? target.dataUseConsentHistory : [];
+          target.dataUseConsentHistory.push({ kind: 'data_use', version: PRICE_DATA_CONSENT_VERSION, enabled: body.enabled, recordedAt });
+          if (target.dataUseConsentHistory.length > 100) target.dataUseConsentHistory.splice(0, target.dataUseConsentHistory.length - 100);
+        }
+        return { ok: true, dataUseConsent: target.dataUseConsent === true, dataUseConsentVersion: target.dataUseConsent ? target.dataUseConsentVersion : null, dataUseConsentAt: target.dataUseConsent ? target.dataUseConsentAt : null };
+      });
+      if (result.missing) return json(res, 401, { error: 'Sign in again to update your data-sharing preference.' });
+      return json(res, 200, result);
+    }
     if (method === 'PUT' && pathname === '/api/account/profile') {
       const body = await requestJson(req, 12000);
       const name = String(body.name || '').trim();
@@ -2909,6 +3150,8 @@ async function handleApi(req, res) {
       if (!safeWorkspace(body.workspace)) return json(res, 400, { error: 'Workspace data is invalid or too large.' });
       const catalogError = validateCatalogChanges(installer.workspace.catalog, body.workspace.catalog);
       if (catalogError) return json(res, 422, { error: catalogError });
+      const supplierDraftQuoteError = validateSupplierDraftQuoteLines(body.workspace);
+      if (supplierDraftQuoteError) return json(res, 422, { error: supplierDraftQuoteError });
       const pricing = await loadPricingConfig();
       const authoritativeWorkspace = recalculateWorkspaceDesigns(body.workspace);
       let removedProjectIds = [];
@@ -2943,6 +3186,16 @@ async function handleApi(req, res) {
               installerId: target.id, projectId: String(invoice.projectId || ''), invoiceId: invoiceKey,
               amountKobo, method, fullyPaid: currentPaid >= (Number(invoice.amount) || Infinity)
             });
+          }
+        }
+        const previousCatalog = new Map((target.workspace.catalog || []).map(item => [String(item?.id || ''), item]));
+        for (const item of authoritativeWorkspace.catalog || []) {
+          if (item?.supplierImportOnly === true) continue;
+          const previous = previousCatalog.get(String(item?.id || ''));
+          if (!previous || ['brand', 'name', 'cost', 'price'].some(key => Number.isFinite(Number(previous[key])) && Number.isFinite(Number(item[key]))
+            ? Number(previous[key]) !== Number(item[key])
+            : String(previous[key] || '') !== String(item[key] || ''))) {
+            appendInstallerPriceHistory(target, item);
           }
         }
         target.workspace = { ...authoritativeWorkspace, customCategories: Array.isArray(authoritativeWorkspace.customCategories) ? [...new Set(authoritativeWorkspace.customCategories.map(category => category.trim().replace(/\s+/g, ' ')).filter(category => category.length >= 2 && category.length <= 50))] : [] };

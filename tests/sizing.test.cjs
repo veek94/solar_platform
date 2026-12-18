@@ -10,6 +10,17 @@ const close = (a, b, eps = 0.5) => assert.ok(Math.abs(a - b) <= eps, `${a} !~ ${
 test('browser compatibility facade delegates to the single shared design implementation', () => {
   assert.equal(Core.calculateDesign, S.calculateDesign);
   assert.equal(Core.calculateAggregateLoadDesign, S.calculateAggregateLoadDesign);
+  assert.equal(Core.inferredSurgeMultiplier, S.inferredSurgeMultiplier);
+});
+
+test('shared name-based surge defaults cover common motor loads and return zero for non-motors', () => {
+  for (const name of ['Refrigerator', 'fridge', 'Freezer', 'water pump', 'borehole pump', 'compressor']) {
+    assert.equal(S.inferredSurgeMultiplier(name), 5, name);
+  }
+  for (const name of ['inverter AC', 'inverter air conditioner']) assert.equal(S.inferredSurgeMultiplier(name), 2, name);
+  for (const name of ['air conditioner', 'washing machine', 'washer']) assert.equal(S.inferredSurgeMultiplier(name), 3, name);
+  assert.equal(S.inferredSurgeMultiplier('ceiling fan'), 2);
+  for (const name of ['television', 'LED lamp', '', null, undefined]) assert.equal(S.inferredSurgeMultiplier(name), 0, String(name));
 });
 
 test('workspace sizing defaults migrate legacy PF once and preserve versioned user choices', () => {

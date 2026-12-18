@@ -162,7 +162,7 @@
     const { profile } = refreshSurveyGuidance(form || document.createElement('form'));
     if (profile.error) throw new RangeError(profile.error);
     return window.SunwiseSizing.calculateDesign(appliances.map((appliance, index) => {
-      const inferred = inferredSurgeMultiplier(appliance.name);
+      const inferred = window.SunwiseSizing.inferredSurgeMultiplier(appliance.name);
       return { ...appliance, isMotor: appliance.isMotor ?? (inferred > 0), surgeMult: (appliance.surgeMult ?? inferred) || 1,
         name: appliance.name || `Appliance ${index + 1}` };
     }), chosenPsh, params || currentSizingDefaults(), contextFor(form));

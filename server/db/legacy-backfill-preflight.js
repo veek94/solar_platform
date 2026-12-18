@@ -81,7 +81,7 @@ function jsonWithinLimit(value, maxBytes) {
  */
 function analyzeLegacyBackfill(store, { availableMediaIds, mediaInPostgres = false, trustMediaInPostgres = false, dataEncryptionKey = '', now = Date.now() } = {}) {
   const blockers = [];
-  const counts = { installers: 0, accountStates: 0, identitySubmissions: 0, sessions: 0, projects: 0, appliances: 0, catalogItems: 0, quotes: 0, quoteVersions: 0, quoteLines: 0, invoices: 0, invoiceLines: 0, payments: 0, messages: 0, notices: 0, customerLinks: 0, designs: 0, journalEntries: 0, photos: 0 };
+  const counts = { installers: 0, accountStates: 0, identitySubmissions: 0, sessions: 0, projects: 0, appliances: 0, catalogItems: 0, priceHistory: 0, quotes: 0, quoteVersions: 0, quoteLines: 0, invoices: 0, invoiceLines: 0, payments: 0, messages: 0, notices: 0, customerLinks: 0, designs: 0, journalEntries: 0, photos: 0 };
   let currentInstallerRow = 0;
   const add = (entity, row, code) => blockers.push({ entity, row, code, ...(currentInstallerRow ? { installerRow: currentInstallerRow } : {}) });
   if (!isRecord(store) || !Array.isArray(store.installers)) {
@@ -172,6 +172,7 @@ function analyzeLegacyBackfill(store, { availableMediaIds, mediaInPostgres = fal
     if (businessPhone.length > 40) add('installer', installerRow, 'invalid_business_phone');
     if (businessAddress.length > 200) add('installer', installerRow, 'invalid_business_address');
     if (serviceArea.length > 300) add('installer', installerRow, 'invalid_service_area');
+    if (installer.dataUseConsent === true && !validIsoTimestamp(installer.dataUseConsentAt)) add('installer', installerRow, 'invalid_data_use_consent_date');
     const emailVerification = installer.contactVerification?.email;
     if (emailVerification?.verifiedAt && emailVerification.address !== installer.email) add('installer', installerRow, 'email_verification_target_mismatch');
     else if (emailVerification?.verifiedAt && !validIsoTimestamp(emailVerification.verifiedAt)) add('installer', installerRow, 'invalid_email_verification_date');
@@ -190,6 +191,26 @@ function analyzeLegacyBackfill(store, { availableMediaIds, mediaInPostgres = fal
     workspace.catalog.forEach(item => {
       if (isRecord(item) && typeof item.id === 'string' && item.id.trim() && item.id.length <= 200) catalogIds.add(item.id);
     });
+    if (installer.priceHistory != null && !Array.isArray(installer.priceHistory)) add('price_history', 0, 'invalid_price_history');
+    else {
+      const productsById = new Map(workspace.catalog.filter(isRecord).map(item => [String(item.id || ''), item]));
+      (installer.priceHistory || []).forEach((entry, index) => {
+        const row = index + 1;
+        const item = isRecord(entry) ? productsById.get(String(entry.catalogItemId || '')) : null;
+        const itemKey = item ? [item.brand, item.name].filter(value => typeof value === 'string' && value.trim())
+          .join(' ').normalize('NFKC').trim().replace(/\s+/g, ' ').toLocaleLowerCase('en') : '';
+        const entryKey = typeof entry?.productKey === 'string'
+          ? entry.productKey.normalize('NFKC').trim().replace(/\s+/g, ' ').toLocaleLowerCase('en') : '';
+        const validKobo = value => Number.isSafeInteger(value) && value >= 0;
+        if (!isRecord(entry) || (item ? (!itemKey || entryKey !== itemKey) : !entryKey)
+          || !/^[A-Z0-9_-]{1,40}$/.test(String(entry.region || ''))
+          || !['installer', 'distributor_import', 'supplier_import'].includes(entry.source)
+          || !validKobo(entry.costKobo) || !validKobo(entry.priceKobo)
+          || !validIsoDate(entry.validFrom) || !validIsoTimestamp(entry.recordedAt)) {
+          add('price_history', row, 'invalid_price_history_row');
+        } else counts.priceHistory += 1;
+      });
+    }
     counts.projects += workspace.projects.length;
     counts.catalogItems += workspace.catalog.length;
     counts.invoices += workspace.invoices.length;

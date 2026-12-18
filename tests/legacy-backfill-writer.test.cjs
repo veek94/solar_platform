@@ -126,6 +126,27 @@ test('transactional backfill writes dependencies in order and records a retry re
   assert.doesNotMatch(payloads, /One Example Road|\+2348012345678|\+2348098765432|customer@example\.test/);
 });
 
+test('transactional backfill inserts and reconciles installer price history after catalog items', async () => {
+  const snapshot = structuredClone(installer);
+  snapshot.priceHistory = [{
+    catalogItemId: 'catalog-1', productKey: 'battery', region: 'NG',
+    costKobo: 70_000, priceKobo: 100_000, source: 'installer',
+    validFrom: '2026-12-01', recordedAt: '2026-12-04T10:00:00.000Z'
+  }];
+  const { client, pool } = fakePool({ currentStore: { installers: [snapshot], sessions: [] } });
+  const result = await backfillLegacyInstaller({ pool, installer: snapshot, ...encryption, schema: 'sunwise_test' });
+  assert.equal(result.entityCounts.priceHistory, 1);
+  const inserted = client.queries.find(query => query.sql.includes('INSERT INTO "sunwise_test"."price_history"'));
+  assert.ok(inserted);
+  assert.equal(inserted.values[0], installer.id);
+  assert.deepEqual(inserted.values.slice(2), ['battery', 'NG', 70_000, 100_000, 'installer', '2026-12-01', '2026-12-04T10:00:00.000Z']);
+  const tables = client.queries.filter(query => query.sql.includes('INSERT INTO "sunwise_test".'))
+    .map(query => query.sql.match(/INSERT INTO "sunwise_test"\."([a-z_]+)"/)?.[1]).filter(Boolean);
+  assert.ok(tables.indexOf('catalog_items') < tables.indexOf('price_history'));
+  assert.ok(client.queries.some(query => query.sql.includes('AS "price_history"')));
+  assert.equal(expectedBackfillCounts({ installer: snapshot, ...encryption }).price_history, 1);
+});
+
 test('transactional backfill refuses a stale source snapshot before writing normalized rows', async () => {
   const current = structuredClone(installer);
   current.workspace.projects[0].status = 'Installation in progress';

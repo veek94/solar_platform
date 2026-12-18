@@ -84,6 +84,35 @@ test('legacy core rows preserve aggregate survey quantities without inventing mi
   assert.equal(rows.projects[0].psh_design, null);
 });
 
+test('legacy core rows preserve price history against mapped inventory IDs', () => {
+  const source = fixture();
+  source.priceHistory = [{
+    catalogItemId: 'eq-1', productKey: 'sunwise hybrid 5 kVA', region: 'LAGOS',
+    costKobo: 33_000_000, priceKobo: 38_000_000, source: 'installer',
+    validFrom: '2026-12-01', recordedAt: '2026-12-04T10:00:00.000Z'
+  }];
+  const rows = buildLegacyCoreRows(source, { fieldKeys, activeKid: 1 });
+  assert.deepEqual(rows.priceHistory, [{
+    installer_id: installerId,
+    catalog_item_id: deterministicLegacyUuid(installerId, 'catalog_item', 'eq-1'),
+    product_key: 'sunwise hybrid 5 kVA'.toLocaleLowerCase('en'), region: 'LAGOS',
+    cost_kobo: 33_000_000, price_kobo: 38_000_000, source: 'installer',
+    valid_from: '2026-12-01', recorded_at: '2026-12-04T10:00:00.000Z'
+  }]);
+});
+
+test('legacy core rows retain deleted-item history by product key and reject invalid history dates', () => {
+  const unknownProduct = fixture();
+  unknownProduct.priceHistory = [{ catalogItemId: 'eq-missing', productKey: 'sunwise hybrid 5 kVA', region: 'LAGOS', costKobo: 1, priceKobo: 2, source: 'installer', validFrom: '2026-12-01', recordedAt: '2026-12-04T10:00:00.000Z' }];
+  const retained = buildLegacyCoreRows(unknownProduct, { fieldKeys, activeKid: 1 }).priceHistory[0];
+  assert.equal(retained.catalog_item_id, null);
+  assert.equal(retained.product_key, 'sunwise hybrid 5 kva');
+
+  const badDate = fixture();
+  badDate.priceHistory = [{ catalogItemId: 'eq-1', productKey: 'sunwise hybrid 5 kVA', region: 'LAGOS', costKobo: 1, priceKobo: 2, source: 'installer', validFrom: '2026-02-30', recordedAt: '2026-12-04T10:00:00.000Z' }];
+  assert.throws(() => buildLegacyCoreRows(badDate, { fieldKeys, activeKid: 1 }), /valid-from timestamp is invalid/);
+});
+
 test('legacy core rows require encryption keys and reject conflicting shared customer identities', () => {
   assert.throws(() => buildLegacyCoreRows(fixture()), /FIELD_KEYS/);
   const source = fixture();

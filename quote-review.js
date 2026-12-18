@@ -178,7 +178,7 @@
       return { version: 'catalog-plan-1', selected, warnings: ['The catalog sizing plan could not run because design inputs are incomplete.'] };
     }
 
-    const available = catalog.filter(item => item && ['In stock','Low stock'].includes(item.stock))
+    const available = catalog.filter(item => item && item.supplierImportOnly !== true && ['In stock','Low stock'].includes(item.stock))
       .map(item => /^(?:lithium|lead[ –-]acid) battery$/i.test(item.category) ? {...item,category:'Battery'} : item);
     const candidates = category => available.filter(item => item.category === category).map(product => {
       const input = { ...(product.technicalSpecs || {}) };

@@ -43,13 +43,15 @@ test('Today dashboard modules are shipped, publicly served, and ordered after pr
   assert.match(server, /'workspace-today\.js'/);
   assert.match(serviceWorker, /styles\.css\?v=124/);
   assert.match(html, /styles\.css\?v=124/);
-  assert.match(serviceWorker, /app\.js\?v=132/);
-  assert.match(html, /app\.js\?v=132/);
+  assert.match(serviceWorker, /app\.js\?v=133/);
+  assert.match(html, /app\.js\?v=133/);
   assert.match(serviceWorker, /startup\.js\?v=2/);
   assert.match(html, /startup\.js\?v=2/);
-  assert.match(serviceWorker, /sunwise-shell-v150/);
-  assert.match(serviceWorker, /survey-engineering\.js\?v=5/);
-  assert.match(html, /survey-engineering\.js\?v=5/);
+  assert.match(serviceWorker, /sunwise-shell-v151/);
+  assert.match(serviceWorker, /shared\/sizing\.js\?v=3/);
+  assert.match(html, /shared\/sizing\.js\?v=3/);
+  assert.match(serviceWorker, /survey-engineering\.js\?v=6/);
+  assert.match(html, /survey-engineering\.js\?v=6/);
   assert.ok(html.indexOf('workspace-features.js') < html.indexOf('payment-match.js') && html.indexOf('payment-match.js') < html.indexOf('workspace-today.js'), 'payment matching extends the invoice screen after base features load');
   assert.match(server, /'payment-match\.js'/);
   assert.match(server, /'payment-match\.css'/);
@@ -588,9 +590,11 @@ test('catalog backup restore validates entries and merges without replacing live
 
 test('every rendered data-action control has a delegated action route', () => {
   const source = fs.readFileSync(path.join(root, 'app.js'), 'utf8');
+  const featureSource = fs.readFileSync(path.join(root, 'workspace-features.js'), 'utf8');
+  const actionSources = `${source}\n${featureSource}`;
   const rendered = new Set([...source.matchAll(/data-action\\?=["']([a-z0-9-]+)\\?["']/g)].map(match => match[1]));
-  const comparisons = new Set([...source.matchAll(/(?:===|==)\s*["']([a-z0-9-]+)["']/g)].map(match => match[1]));
-  const closestSelectors = source.split(/\.closest\(/).map(section => section.slice(0, 320));
+  const comparisons = new Set([...actionSources.matchAll(/(?:===|==)\s*["']([a-z0-9-]+)["']/g)].map(match => match[1]));
+  const closestSelectors = actionSources.split(/\.closest\(/).map(section => section.slice(0, 320));
   for (const action of rendered) {
     assert.ok(comparisons.has(action) || closestSelectors.some(selector => selector.includes(action)), `No delegated click route for data-action="${action}"`);
   }
@@ -1712,7 +1716,7 @@ test('workspace save feedback waits for a confirmed result', async () => {
   const html = fs.readFileSync(path.join(root, 'index.html'), 'utf8');
   const worker = fs.readFileSync(path.join(root, 'service-worker.js'), 'utf8');
   const css = fs.readFileSync(path.join(root, 'action-feedback.css'), 'utf8');
-  assert.ok(html.indexOf('/action-feedback.js?v=1') > 0 && html.indexOf('/action-feedback.js?v=1') < html.indexOf('/app.js?v=132'));
+  assert.ok(html.indexOf('/action-feedback.js?v=1') > 0 && html.indexOf('/action-feedback.js?v=1') < html.indexOf('/app.js?v=133'));
   assert.match(worker, /action-feedback\.css\?v=1.*action-feedback\.js\?v=1/);
   assert.match(css, /prefers-reduced-motion: no-preference/);
   const start = app.indexOf('function setWorkspaceSyncStatus(');

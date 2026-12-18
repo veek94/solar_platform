@@ -35,9 +35,30 @@ function fixture() {
 test('relational backfill preflight counts safe legacy entities without exposing their values', () => {
   const report = analyzeLegacyBackfill(fixture());
   assert.equal(report.readyForMapping, true);
-  assert.deepEqual(report.counts, { installers: 1, accountStates: 1, identitySubmissions: 0, sessions: 0, projects: 1, appliances: 0, catalogItems: 1, quotes: 2, quoteVersions: 2, quoteLines: 1, invoices: 1, invoiceLines: 1, payments: 1, messages: 0, notices: 0, customerLinks: 0, designs: 0, journalEntries: 0, photos: 0 });
+  assert.deepEqual(report.counts, { installers: 1, accountStates: 1, identitySubmissions: 0, sessions: 0, projects: 1, appliances: 0, catalogItems: 1, priceHistory: 0, quotes: 2, quoteVersions: 2, quoteLines: 1, invoices: 1, invoiceLines: 1, payments: 1, messages: 0, notices: 0, customerLinks: 0, designs: 0, journalEntries: 0, photos: 0 });
   assert.deepEqual(report.blockers, []);
   assert.doesNotMatch(JSON.stringify(report), /installer@example|Demo customer|Example inverter|TX-1/);
+});
+
+test('preflight validates and counts normalized catalog price history without exposing values', () => {
+  const store = fixture();
+  store.installers[0].priceHistory = [{
+    catalogItemId: 'eq-1', productKey: 'example inverter', region: 'NG',
+    costKobo: 80_000, priceKobo: 100_000, source: 'installer',
+    validFrom: '2026-12-01', recordedAt: '2026-12-04T10:00:00.000Z'
+  }];
+  const valid = analyzeLegacyBackfill(store);
+  assert.equal(valid.readyForMapping, true);
+  assert.equal(valid.counts.priceHistory, 1);
+  assert.doesNotMatch(JSON.stringify(valid), /example inverter|100000/);
+
+  store.installers[0].priceHistory[0].catalogItemId = 'removed-inventory-item';
+  const removedItem = analyzeLegacyBackfill(store);
+  assert.equal(removedItem.readyForMapping, true, 'historical records remain tenant-scoped when an inventory item is deleted');
+  store.installers[0].priceHistory[0].productKey = '';
+  const invalid = analyzeLegacyBackfill(store);
+  assert.equal(invalid.readyForMapping, false);
+  assert.ok(invalid.blockers.some(item => item.entity === 'price_history' && item.code === 'invalid_price_history_row'));
 });
 
 test('preflight blocks unreferenced invoices, unmapped statuses, and paid totals without ledger entries', () => {
