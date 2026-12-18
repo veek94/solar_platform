@@ -67,6 +67,62 @@
     return new Intl.NumberFormat('en-NG', { style: 'currency', currency: 'NGN', maximumFractionDigits: 0 }).format(Number(kobo) / 100);
   }
 
+  const publicSizingForm = document.getElementById('public-sizing-form');
+  const publicSizingState = document.getElementById('public-sizing-state');
+  const publicSizingStatus = document.getElementById('public-sizing-status');
+  const publicSizingResult = document.getElementById('public-sizing-result');
+  if (publicSizingForm && publicSizingState && publicSizingStatus && publicSizingResult) {
+    fetch('/peak-sun-hours.json', { headers: { Accept: 'application/json' }, cache: 'force-cache' }).then(response => {
+      if (!response.ok) throw new Error('Solar-resource data unavailable');
+      return response.json();
+    }).then(resources => {
+      const multiWordStates = { AKWAIBOM: 'Akwa Ibom', CROSSRIVER: 'Cross River', FCT: 'FCT (Abuja)' };
+      for (const [code, details] of Object.entries(resources.states || {}).sort(([a], [b]) => a.localeCompare(b))) {
+        const name = multiWordStates[code] || `${code[0]}${code.slice(1).toLowerCase()}`;
+        publicSizingState.add(new Option(details.capital ? `${name} · ${details.capital}` : name, code));
+      }
+    }).catch(() => {
+      publicSizingState.disabled = true;
+      publicSizingStatus.textContent = 'State solar-resource data could not be loaded. Try again later.';
+    });
+
+    const formatSizingValue = value => Number(value).toLocaleString('en-NG', { maximumFractionDigits: 2, minimumFractionDigits: 0 });
+    const showSizingRange = range => `${formatSizingValue(range.minimum)}–${formatSizingValue(range.roundedEstimate)}`;
+    publicSizingForm.addEventListener('submit', async event => {
+      event.preventDefault();
+      const button = document.getElementById('public-sizing-submit');
+      if (button) button.disabled = true;
+      publicSizingStatus.textContent = 'Calculating your estimate…';
+      publicSizingResult.hidden = true;
+      try {
+        const form = new FormData(publicSizingForm);
+        const response = await fetch('/api/public/size', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            dailyEnergyKwh: Number(form.get('dailyEnergyKwh')),
+            peakLoadKw: Number(form.get('peakLoadKw')),
+            backupHours: Number(form.get('backupHours')),
+            state: String(form.get('state') || '')
+          })
+        });
+        const result = await response.json();
+        if (!response.ok) throw new Error(result.error || 'Could not calculate the estimate.');
+        document.getElementById('public-sizing-inverter').textContent = showSizingRange(result.ranges.inverterKva);
+        document.getElementById('public-sizing-battery').textContent = showSizingRange(result.ranges.batteryKwh);
+        document.getElementById('public-sizing-array').textContent = showSizingRange(result.ranges.arrayKwp);
+        document.getElementById('public-sizing-context').textContent = `${formatSizingValue(result.dailyEnergyKwh)} kWh/day · ${result.backupHours} backup hours · ${result.stateCode}`;
+        document.getElementById('public-sizing-sun-hours').textContent = `${formatSizingValue(result.peakSunHours)} peak sun-hours/day · ${result.peakSunHoursSource}`;
+        document.getElementById('public-sizing-disclaimer').textContent = result.disclaimer;
+        publicSizingResult.hidden = false;
+        publicSizingStatus.textContent = 'Estimate ready. No contact details or lead were collected.';
+      } catch (error) {
+        publicSizingStatus.textContent = error.message;
+      } finally {
+        if (button?.isConnected) button.disabled = false;
+      }
+    });
+  }
+
   function addProof(entries) {
     const host = document.getElementById('proof-content');
     if (!host || !Array.isArray(entries) || !entries.length) return;

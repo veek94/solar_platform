@@ -53,7 +53,9 @@ test('landing API renders configured proof and pricing and records real funnel m
     let pageResponse = await fetch(`${url}/`);
     assert.equal(pageResponse.status, 200);
     const pageHtml = await pageResponse.text();
-    for (const section of ['landing-title', 'see-it', 'pricing', 'workflow', 'proof', 'trust', 'faq']) assert.match(pageHtml, new RegExp(`id="${section}"`));
+    for (const section of ['landing-title', 'see-it', 'calculator', 'pricing', 'workflow', 'proof', 'trust', 'faq']) assert.match(pageHtml, new RegExp(`id="${section}"`));
+    assert.match(pageHtml, /id="public-sizing-form"/);
+    assert.match(pageHtml, /This calculator does not ask for contact details/);
     assert.match(pageHtml, /id="hero-whatsapp"[^>]*data-track="cta_whatsapp"[^>]*hidden/);
     assert.match(pageHtml, /id="pro-yearly-price"/);
     assert.ok(pageHtml.indexOf('/shared/sizing.js') < pageHtml.indexOf('/landing.js'));
@@ -65,6 +67,32 @@ test('landing API renders configured proof and pricing and records real funnel m
     assert.equal(landing.proof.length, 0);
     assert.equal(landing.business, null);
     assert.equal(landing.foundingSlotsRemaining, landing.pricing.founding_slots_total);
+
+    response = await fetch(`${url}/api/public/size`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ dailyEnergyKwh: 4.1, peakLoadKw: 0.6, backupHours: 8, state: 'LAGOS' })
+    });
+    assert.equal(response.status, 200, await response.clone().text());
+    const sizing = await response.json();
+    assert.equal(sizing.estimateOnly, true);
+    assert.equal(sizing.stateCode, 'LAGOS');
+    assert.ok(sizing.ranges.inverterKva);
+    assert.equal(Object.hasOwn(sizing, 'products'), false);
+    assert.equal(Object.hasOwn(sizing, 'price'), false);
+
+    for (let attempt = 1; attempt < 30; attempt++) {
+      response = await fetch(`${url}/api/public/size`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ dailyEnergyKwh: 4.1, peakLoadKw: 0.6, backupHours: 8, state: 'LAGOS' })
+      });
+      assert.equal(response.status, 200, await response.text());
+    }
+    response = await fetch(`${url}/api/public/size`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ dailyEnergyKwh: 4.1, peakLoadKw: 0.6, backupHours: 8, state: 'LAGOS' })
+    });
+    assert.equal(response.status, 429);
+    assert.ok(Number(response.headers.get('retry-after')) > 0);
 
     response = await fetch(`${url}/api/public/event`, {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: 'landing_view' })

@@ -39,6 +39,7 @@ const {
   readAiSpendPolicy, costMicrosForRequest, reserveAiSpend, settleAiSpend
 } = require('./server/ai-spend-budget');
 const { surveyNoteSchema, normalizeSurveyNoteDraft, surveyNoteMissingFields } = require('./server/agent-survey');
+const { publicSizingEstimate } = require('./server/public-sizing');
 
 const root = __dirname;
 const peakSunHoursConfig = (() => { try { return JSON.parse(fs.readFileSync(path.join(root, 'peak-sun-hours.json'), 'utf8')); } catch { return { states: {} }; } })();
@@ -1558,6 +1559,13 @@ async function handleApi(req, res) {
         business: businessConfig,
         foundingSlotsRemaining: foundingSlotsRemaining(pricing.founding_slots_total, store.installers)
       });
+    }
+    if (method === 'POST' && pathname === '/api/public/size') {
+      const rate = await takePersistentRateLimit(`public:size:${requestIp(req)}`, 30, 60 * 60 * 1000);
+      if (!rate.allowed) return json(res, 429, { error: 'Too many sizing requests. Try again later.' }, { 'Retry-After': String(rate.retryAfter) });
+      const body = await requestJson(req, 2000);
+      try { return json(res, 200, publicSizingEstimate(body, peakSunHoursConfig)); }
+      catch (error) { return json(res, 400, { error: error.message || 'The sizing inputs are invalid.' }); }
     }
     if (method === 'POST' && pathname === '/api/public/event') {
       const rate = await takePersistentRateLimit(`public:event:${requestIp(req)}`, 60, 60 * 60 * 1000);
