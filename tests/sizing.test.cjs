@@ -18,7 +18,8 @@ test('shared name-based surge defaults cover common motor loads and return zero 
     assert.equal(S.inferredSurgeMultiplier(name), 5, name);
   }
   for (const name of ['inverter AC', 'inverter air conditioner']) assert.equal(S.inferredSurgeMultiplier(name), 2, name);
-  for (const name of ['air conditioner', 'washing machine', 'washer']) assert.equal(S.inferredSurgeMultiplier(name), 3, name);
+  for (const name of ['air conditioner', 'standard air conditioner']) assert.equal(S.inferredSurgeMultiplier(name), S.SURGE_DEFAULTS.ac_standard, name);
+  for (const name of ['washing machine', 'washer']) assert.equal(S.inferredSurgeMultiplier(name), S.SURGE_DEFAULTS.washing_machine, name);
   assert.equal(S.inferredSurgeMultiplier('ceiling fan'), 2);
   for (const name of ['television', 'LED lamp', '', null, undefined]) assert.equal(S.inferredSurgeMultiplier(name), 0, String(name));
 });

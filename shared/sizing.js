@@ -41,7 +41,10 @@ function inferredSurgeMultiplier(name) {
   const value = String(name || '').toLowerCase();
   if (/refrigerator|fridge|freezer|water pump|borehole|compressor/.test(value)) return 5;
   if (/inverter.?ac|inverter air/.test(value)) return 2;
-  if (/air.?condition|washing machine|washer/.test(value)) return 3;
+  // Generic AC names use the conservative standard-unit default. Inverter AC
+  // is handled above; nameplate starting-current data should override either.
+  if (/air.?condition/.test(value)) return SURGE_DEFAULTS.ac_standard;
+  if (/washing machine|washer/.test(value)) return SURGE_DEFAULTS.washing_machine;
   if (/fan/.test(value)) return 2;
   return 0;
 }
