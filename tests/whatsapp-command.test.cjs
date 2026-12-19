@@ -86,6 +86,27 @@ test('WhatsApp command reply accepts a specific existing inventory item for a re
   }] }), /missing required details/);
 });
 
+test('WhatsApp command reply accepts explicit review-only changes to one existing inventory item', () => {
+  const inventoryChanges = { brand: null, name: null, spec: null, dimension: null, capacity: null, unit: null, warrantyYears: null, price: 125000, stock: null };
+  const normalized = normalizeWhatsAppCommandReply({ answer: 'I prepared the price change for review.', actions: [{
+    type: 'prepare_inventory_change', projectId: null, view: null, label: 'Review inventory change',
+    edits: null, profileField: null, profileValue: null, inventoryItem: null, inventoryChanges, catalogId: 'catalog-item-1'
+  }] });
+  assert.equal(normalized.action.type, 'prepare_inventory_change');
+  assert.equal(normalized.action.catalogId, 'catalog-item-1');
+  assert.deepEqual(normalized.action.inventoryChanges, inventoryChanges);
+  assert.throws(() => normalizeWhatsAppCommandReply({ answer: 'Change it.', actions: [{
+    type: 'prepare_inventory_change', projectId: null, view: null, label: 'Review inventory change',
+    edits: null, profileField: null, profileValue: null, inventoryItem: null,
+    inventoryChanges: { ...inventoryChanges, purchaseCost: 1 }, catalogId: 'catalog-item-1'
+  }] }), /proposed inventory changes are invalid/);
+  assert.throws(() => normalizeWhatsAppCommandReply({ answer: 'Change it.', actions: [{
+    type: 'prepare_inventory_change', projectId: null, view: null, label: 'Review inventory change',
+    edits: null, profileField: null, profileValue: null, inventoryItem: null,
+    inventoryChanges: { ...inventoryChanges, price: null }, catalogId: 'catalog-item-1'
+  }] }), /proposed inventory changes are empty/);
+});
+
 test('WhatsApp command reply rejects invented inventory cost fields, invalid categories, and missing names', () => {
   const inventoryItem = {
     category: 'Battery', brand: 'Example', name: '5 kWh module', spec: null, dimension: null,

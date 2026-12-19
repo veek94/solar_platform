@@ -29,6 +29,23 @@ const inventoryItemSchema = Object.freeze({
   }
 });
 
+const inventoryChangesSchema = Object.freeze({
+  type: ['object', 'null'],
+  additionalProperties: false,
+  required: ['brand', 'name', 'spec', 'dimension', 'capacity', 'unit', 'warrantyYears', 'price', 'stock'],
+  properties: {
+    brand: { type: ['string', 'null'] },
+    name: { type: ['string', 'null'] },
+    spec: { type: ['string', 'null'] },
+    dimension: { type: ['string', 'null'] },
+    capacity: { type: ['number', 'null'] },
+    unit: { type: ['string', 'null'] },
+    warrantyYears: { type: ['number', 'null'] },
+    price: { type: ['number', 'null'] },
+    stock: { type: ['string', 'null'], enum: ['In stock', 'Low stock', 'On order', null] }
+  }
+});
+
 const whatsappCommandSchema = Object.freeze({
   type: 'object',
   additionalProperties: false,
@@ -41,11 +58,11 @@ const whatsappCommandSchema = Object.freeze({
       items: {
         type: 'object',
         additionalProperties: false,
-        required: ['type', 'projectId', 'view', 'label', 'edits', 'profileField', 'profileValue', 'inventoryItem', 'catalogId'],
+        required: ['type', 'projectId', 'view', 'label', 'edits', 'profileField', 'profileValue', 'inventoryItem', 'inventoryChanges', 'catalogId'],
         properties: {
           type: {
             type: 'string',
-            enum: ['navigate', 'open_project', 'new_project', 'invoice_project', 'open_journal', 'catalog_import', 'account_settings', 'edit_quote', 'prepare_quote_change', 'prepare_profile_change', 'prepare_inventory_item', 'open_datasheet_lookup']
+            enum: ['navigate', 'open_project', 'new_project', 'invoice_project', 'open_journal', 'catalog_import', 'account_settings', 'edit_quote', 'prepare_quote_change', 'prepare_profile_change', 'prepare_inventory_item', 'prepare_inventory_change', 'open_datasheet_lookup']
           },
           projectId: { type: ['string', 'null'] },
           view: { type: ['string', 'null'], enum: ['home', 'projects', 'catalog', 'billing', null] },
@@ -54,6 +71,7 @@ const whatsappCommandSchema = Object.freeze({
           profileField: { type: ['string', 'null'], enum: ['email', 'phone', 'name', 'businessName', 'serviceArea', 'address', null] },
           profileValue: { type: ['string', 'null'] },
           inventoryItem: inventoryItemSchema,
+          inventoryChanges: inventoryChangesSchema,
           catalogId: { type: ['string', 'null'] }
         }
       }
@@ -61,7 +79,7 @@ const whatsappCommandSchema = Object.freeze({
   }
 });
 
-const allowedTypes = new Set(['navigate', 'open_project', 'new_project', 'invoice_project', 'open_journal', 'catalog_import', 'account_settings', 'edit_quote', 'prepare_quote_change', 'prepare_profile_change', 'prepare_inventory_item', 'open_datasheet_lookup']);
+const allowedTypes = new Set(['navigate', 'open_project', 'new_project', 'invoice_project', 'open_journal', 'catalog_import', 'account_settings', 'edit_quote', 'prepare_quote_change', 'prepare_profile_change', 'prepare_inventory_item', 'prepare_inventory_change', 'open_datasheet_lookup']);
 const allowedViews = new Set(['home', 'projects', 'catalog', 'billing']);
 const allowedProfileFields = new Set(['email', 'phone', 'name', 'businessName', 'serviceArea', 'address']);
 const allowedInventoryCategories = new Set(['Inverter', 'Battery', 'Solar panel', 'Accessories', 'Cable', 'Controller', 'Protection', 'Other']);
@@ -82,7 +100,7 @@ function normalizeWhatsAppCommandReply(value) {
   const answer = cleanText(value.answer, 1000, 'Answer');
   if (!value.actions.length) return { answer, action: null };
   const source = value.actions[0];
-  const allowedKeys = ['type', 'projectId', 'view', 'label', 'edits', 'profileField', 'profileValue', 'inventoryItem', 'catalogId'];
+  const allowedKeys = ['type', 'projectId', 'view', 'label', 'edits', 'profileField', 'profileValue', 'inventoryItem', 'inventoryChanges', 'catalogId'];
   if (!source || typeof source !== 'object' || Array.isArray(source) || Object.keys(source).some(key => !allowedKeys.includes(key))) {
     throw new Error('The WhatsApp command action has an unsupported structure.');
   }
@@ -133,10 +151,33 @@ function normalizeWhatsAppCommandReply(value) {
       stock: item.stock
     };
   }
+  let inventoryChanges = null;
+  if (source.inventoryChanges != null) {
+    const changes = source.inventoryChanges;
+    const changeKeys = ['brand', 'name', 'spec', 'dimension', 'capacity', 'unit', 'warrantyYears', 'price', 'stock'];
+    if (!changes || typeof changes !== 'object' || Array.isArray(changes)
+      || Object.keys(changes).some(key => !changeKeys.includes(key))
+      || changeKeys.some(key => !Object.hasOwn(changes, key))
+      || ['brand', 'name', 'spec', 'dimension', 'unit'].some(key => changes[key] !== null && typeof changes[key] !== 'string')
+      || ['capacity', 'warrantyYears', 'price'].some(key => changes[key] !== null && (typeof changes[key] !== 'number' || !Number.isFinite(changes[key])))
+      || (changes.stock !== null && !['In stock', 'Low stock', 'On order'].includes(changes.stock))) {
+      throw new Error('The proposed inventory changes are invalid.');
+    }
+    inventoryChanges = {};
+    for (const key of changeKeys) {
+      const value = changes[key];
+      inventoryChanges[key] = value === null ? null : ['brand', 'name', 'spec', 'dimension', 'unit'].includes(key)
+        ? cleanText(value, key === 'spec' ? 300 : key === 'dimension' ? 80 : key === 'unit' ? 16 : key === 'name' ? 120 : 100, `Inventory ${key}`)
+        : value;
+    }
+    if (!changeKeys.some(key => inventoryChanges[key] !== null)) throw new Error('The proposed inventory changes are empty.');
+  }
   if ((source.type === 'prepare_inventory_item' && (!inventoryItem || !inventoryItem.category || !inventoryItem.name))
     || (source.type !== 'prepare_inventory_item' && inventoryItem)
-    || (source.type === 'open_datasheet_lookup' && !source.catalogId)
-    || (source.type !== 'open_datasheet_lookup' && source.catalogId != null)) {
+    || (source.type === 'prepare_inventory_change' && (!inventoryChanges || !source.catalogId))
+    || (source.type !== 'prepare_inventory_change' && inventoryChanges)
+    || (['open_datasheet_lookup', 'prepare_inventory_change'].includes(source.type) && !source.catalogId)
+    || (!['open_datasheet_lookup', 'prepare_inventory_change'].includes(source.type) && source.catalogId != null)) {
     throw new Error('The inventory proposal is missing required details or has the wrong action type.');
   }
   const action = {
@@ -150,6 +191,7 @@ function normalizeWhatsAppCommandReply(value) {
       catalogId: source.catalogId == null ? null : cleanText(source.catalogId, 160, 'Inventory item ID')
   };
   if (inventoryItem) action.inventoryItem = inventoryItem;
+  if (inventoryChanges) action.inventoryChanges = inventoryChanges;
   return { answer, action };
 }
 

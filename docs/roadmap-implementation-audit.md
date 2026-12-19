@@ -116,3 +116,7 @@ Commit `41c9dfb` adds the installer-reviewed WhatsApp inventory add path. It is 
 ## WhatsApp datasheet lookup follow-up
 
 WhatsApp command proposals can now open the existing Sunwise edit form for an exact, account-owned catalog item and focus its datasheet section. The installer still gives separate consent before the online lookup, reviews the cited values, and saves the item through the normal form. The server rejects unknown item IDs and unsupported categories; the AI command cannot write specifications or inventory values. Focused command/API tests pass, including rejection of a non-owned catalog ID. This adds the review handoff only; it does not claim manufacturer verification or automatic inventory updates.
+
+## WhatsApp inventory edit follow-up
+
+WhatsApp can prepare an edit proposal for one exact, account-owned existing inventory row when the installer explicitly supplies the replacement values. The proposal is short-lived and single-use, binds each changed field to its current stored value, rejects stale or cross-account items, and never includes purchase cost. Opening the proposal displays before/after values and prefills the normal inventory edit form; the installer must review and save there. It cannot write inventory from the WhatsApp webhook or proposal endpoint. Local tests cover explicit values, empty/malformed changes, cost-field rejection, exact-item ownership, replay rejection, and no write on review. Hosted CI and production/browser acceptance remain open until this follow-up is pushed and deployed.

@@ -441,6 +441,47 @@ test('WhatsApp webhook verifies Meta callbacks, saves only verified senders once
     }).then(response => response.json());
     assert.equal(rejectedDatasheetCommand.commandDraft.action, null, 'unknown or cross-account catalog IDs are never exposed as actions');
 
+    const inventoryChanges = { brand: null, name: null, spec: null, dimension: null, capacity: null, unit: null, warrantyYears: null, price: 125000, stock: null };
+    generatedCommand = {
+      answer: 'I prepared the selling price change for your review. Nothing has been saved.',
+      actions: [{
+        type: 'prepare_inventory_change', projectId: null, view: null, label: 'Review inventory change',
+        edits: null, profileField: null, profileValue: null, inventoryItem: null,
+        inventoryChanges, catalogId: 'catalog-inverter-001'
+      }]
+    };
+    assert.equal((await postWebhook(makePayload('wamid.inventory-change-005', verifiedPhone.slice(1), '1234567890', 'Change my 1 kVA inverter selling price to 125000'))).status, 200);
+    const inventoryChangeCommandResponse = await fetch(`${url}/api/whatsapp/inbox/wamid.inventory-change-005/prepare-command`, {
+      method: 'POST', headers: requestHeaders, body: '{}'
+    });
+    assert.equal(inventoryChangeCommandResponse.status, 200);
+    const inventoryChangeCommand = await inventoryChangeCommandResponse.json();
+    assert.equal(inventoryChangeCommand.commandDraft.action.type, 'prepare_inventory_change');
+    assert.equal(inventoryChangeCommand.commandDraft.action.catalogId, 'catalog-inverter-001');
+    assert.equal(Object.hasOwn(inventoryChangeCommand.commandDraft.action, 'proposalId'), false, 'the proposal token remains server-side');
+    const inboxWithInventoryChange = await fetch(`${url}/api/whatsapp/inbox`, { headers: cookie }).then(response => response.json());
+    assert.equal(inboxWithInventoryChange.messages.find(item => item.id === 'wamid.inventory-change-005').commandDraft.action.catalogId, 'catalog-inverter-001');
+    const inventoryChangePath = `${url}/api/whatsapp/inbox/wamid.inventory-change-005/command-proposals/redeem`;
+    const inventoryChangeResponse = await fetch(inventoryChangePath, { method: 'POST', headers: requestHeaders, body: '{}' });
+    assert.equal(inventoryChangeResponse.status, 200);
+    const inventoryChange = await inventoryChangeResponse.json();
+    assert.equal(inventoryChange.kind, 'inventory_change');
+    assert.equal(inventoryChange.catalogId, 'catalog-inverter-001');
+    assert.equal(inventoryChange.current.price, 100000);
+    assert.deepEqual(inventoryChange.changes, { price: 125000 });
+    assert.equal(Object.hasOwn(inventoryChange.current, 'cost'), false, 'private purchase cost is omitted from review data');
+    assert.equal(Object.hasOwn(inventoryChange.changes, 'cost'), false, 'private purchase cost cannot be proposed');
+    assert.equal((await fetch(inventoryChangePath, { method: 'POST', headers: requestHeaders, body: '{}' })).status, 410, 'replaying a proposal cannot reuse it');
+    const unchangedInventory = await fetch(`${url}/api/workspace`, { headers: cookie }).then(response => response.json());
+    assert.equal(unchangedInventory.workspace.catalog.find(item => item.id === 'catalog-inverter-001').price, 100000, 'reviewing never saves inventory changes');
+
+    generatedCommand.actions[0].catalogId = 'catalog-not-owned';
+    assert.equal((await postWebhook(makePayload('wamid.inventory-change-invalid-006', verifiedPhone.slice(1), '1234567890', 'Change an item price'))).status, 200);
+    const invalidInventoryChange = await fetch(`${url}/api/whatsapp/inbox/wamid.inventory-change-invalid-006/prepare-command`, {
+      method: 'POST', headers: requestHeaders, body: '{}'
+    }).then(response => response.json());
+    assert.equal(invalidInventoryChange.commandDraft.action, null, 'cross-account inventory IDs are rejected');
+
     const enableAutomaticDrafts = await fetch(`${url}/api/whatsapp/auto-draft`, {
       method: 'POST', headers: requestHeaders, body: JSON.stringify({ enabled: true })
     });
