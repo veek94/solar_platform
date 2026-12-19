@@ -12,7 +12,9 @@ const {
   parseWhatsAppMessageStatuses,
   advanceWhatsAppDeliveryStatus,
   textMessagePayload,
-  sendTextMessage
+  sendTextMessage,
+  templateMessagePayload,
+  sendTemplateMessage
 } = require('../server/whatsapp-cloud');
 
 test('WhatsApp webhook challenge only echoes a safe challenge for the configured token', () => {
@@ -141,4 +143,56 @@ test('WhatsApp outbound message builds the Cloud API payload without exposing cr
     assert.doesNotMatch(error.message, /private provider response|private-token/);
     return true;
   });
+});
+
+test('WhatsApp approved template payload includes only a named language and text body parameters', () => {
+  assert.deepEqual(templateMessagePayload('08031234567', {
+    name: 'invoice_reminder', languageCode: 'en_GB', bodyParameters: ['Victor', 'INV-104', '150000']
+  }), {
+    messaging_product: 'whatsapp', recipient_type: 'individual', to: '2348031234567', type: 'template',
+    template: {
+      name: 'invoice_reminder', language: { code: 'en_GB' },
+      components: [{ type: 'body', parameters: [
+        { type: 'text', text: 'Victor' }, { type: 'text', text: 'INV-104' }, { type: 'text', text: '150000' }
+      ] }]
+    }
+  });
+  assert.deepEqual(templateMessagePayload('+2348031234567', { name: 'quote_ready', languageCode: 'en' }), {
+    messaging_product: 'whatsapp', recipient_type: 'individual', to: '2348031234567', type: 'template',
+    template: { name: 'quote_ready', language: { code: 'en' } }
+  });
+  assert.throws(() => templateMessagePayload('08031234567', { name: 'Invoice Reminder', languageCode: 'en' }), /template name is invalid/);
+  assert.throws(() => templateMessagePayload('08031234567', { name: 'quote_ready', languageCode: 'en-gb' }), /template language is invalid/);
+  assert.throws(() => templateMessagePayload('08031234567', { name: 'quote_ready', languageCode: 'en', bodyParameters: [{ text: 'untrusted object' }] }), /body parameters are invalid/);
+  assert.throws(() => templateMessagePayload('08031234567', { name: 'quote_ready', languageCode: 'en', bodyParameters: [''] }), /body parameters are invalid/);
+  assert.throws(() => templateMessagePayload('08031234567', { name: 'quote_ready', languageCode: 'en', bodyParameters: ['x'.repeat(1025)] }), /body parameters are invalid/);
+  assert.throws(() => templateMessagePayload('08031234567', { name: 'quote_ready', languageCode: 'en', bodyParameters: Array(21).fill('x') }), /body parameters are invalid/);
+});
+
+test('WhatsApp approved template delivery uses the Cloud API and returns its message ID', async () => {
+  let request;
+  const result = await sendTemplateMessage({
+    phoneNumberId: '1234567890', accessToken: 'private-token', graphApiVersion: 'v99.0',
+    to: '08031234567', name: 'quote_ready', languageCode: 'en_GB', bodyParameters: ['Victor', 'https://sunwise.example/q/abc'],
+    fetchImpl: async (url, options) => {
+      request = { url, options };
+      return { ok: true, json: async () => ({ messages: [{ id: 'wamid.template-1' }] }) };
+    }
+  });
+  assert.deepEqual(result, { messageId: 'wamid.template-1' });
+  assert.equal(request.url, 'https://graph.facebook.com/v99.0/1234567890/messages');
+  assert.equal(request.options.headers.Authorization, 'Bearer private-token');
+  assert.deepEqual(JSON.parse(request.options.body), {
+    messaging_product: 'whatsapp', recipient_type: 'individual', to: '2348031234567', type: 'template',
+    template: {
+      name: 'quote_ready', language: { code: 'en_GB' },
+      components: [{ type: 'body', parameters: [
+        { type: 'text', text: 'Victor' }, { type: 'text', text: 'https://sunwise.example/q/abc' }
+      ] }]
+    }
+  });
+  await assert.rejects(sendTemplateMessage({
+    phoneNumberId: '1234567890', accessToken: 'private-token', graphApiVersion: 'v99.0',
+    to: '08031234567', name: 'quote_ready', languageCode: 'en', fetchImpl: async () => ({ ok: false, status: 401 })
+  }), error => !error.message.includes('private-token') && /rejected the message/.test(error.message));
 });

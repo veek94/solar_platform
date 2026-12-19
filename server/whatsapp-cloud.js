@@ -110,7 +110,30 @@ function textMessagePayload(to, text) {
   return { messaging_product: 'whatsapp', recipient_type: 'individual', to: recipient.slice(1), type: 'text', text: { body: text.trim() } };
 }
 
-async function sendTextMessage({ phoneNumberId, accessToken, graphApiVersion, to, text, fetchImpl = fetch }) {
+function templateMessagePayload(to, { name, languageCode, bodyParameters = [] } = {}) {
+  const recipient = normalizeWhatsAppPhone(to);
+  if (!recipient) throw new Error('WhatsApp recipient number is invalid.');
+  if (typeof name !== 'string' || !/^[a-z0-9_]{1,512}$/.test(name)) throw new Error('WhatsApp approved template name is invalid.');
+  if (typeof languageCode !== 'string' || !/^[a-z]{2,3}(?:_[A-Z]{2})?$/.test(languageCode)) throw new Error('WhatsApp template language is invalid.');
+  if (!Array.isArray(bodyParameters) || bodyParameters.length > 20
+    || bodyParameters.some(value => typeof value !== 'string' || !value.trim() || value.length > 1024
+      || /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/.test(value))) {
+    throw new Error('WhatsApp template body parameters are invalid.');
+  }
+  const template = { name, language: { code: languageCode } };
+  if (bodyParameters.length) {
+    template.components = [{
+      type: 'body',
+      parameters: bodyParameters.map(text => ({ type: 'text', text }))
+    }];
+  }
+  return {
+    messaging_product: 'whatsapp', recipient_type: 'individual', to: recipient.slice(1),
+    type: 'template', template
+  };
+}
+
+async function postWhatsAppMessage({ phoneNumberId, accessToken, graphApiVersion, payload, fetchImpl = fetch }) {
   if (typeof phoneNumberId !== 'string' || !/^\d{5,30}$/.test(phoneNumberId)) throw new Error('WhatsApp phone number ID is not configured.');
   if (typeof accessToken !== 'string' || !accessToken.trim()) throw new Error('WhatsApp access token is not configured.');
   if (typeof graphApiVersion !== 'string' || !/^v\d{1,3}\.\d{1,2}$/.test(graphApiVersion)) throw new Error('WhatsApp Graph API version is invalid.');
@@ -120,7 +143,7 @@ async function sendTextMessage({ phoneNumberId, accessToken, graphApiVersion, to
     response = await fetchImpl(`https://graph.facebook.com/${graphApiVersion}/${phoneNumberId}/messages`, {
       method: 'POST',
       headers: { Authorization: `Bearer ${accessToken}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify(textMessagePayload(to, text)),
+      body: JSON.stringify(payload),
       signal: AbortSignal.timeout(10000)
     });
   } catch {
@@ -145,6 +168,17 @@ async function sendTextMessage({ phoneNumberId, accessToken, graphApiVersion, to
   return { messageId: id };
 }
 
+async function sendTextMessage({ phoneNumberId, accessToken, graphApiVersion, to, text, fetchImpl = fetch }) {
+  return postWhatsAppMessage({ phoneNumberId, accessToken, graphApiVersion, payload: textMessagePayload(to, text), fetchImpl });
+}
+
+async function sendTemplateMessage({ phoneNumberId, accessToken, graphApiVersion, to, name, languageCode, bodyParameters = [], fetchImpl = fetch }) {
+  return postWhatsAppMessage({
+    phoneNumberId, accessToken, graphApiVersion,
+    payload: templateMessagePayload(to, { name, languageCode, bodyParameters }), fetchImpl
+  });
+}
+
 module.exports = {
   webhookChallenge,
   validWebhookSignature,
@@ -155,5 +189,7 @@ module.exports = {
   parseWhatsAppMessageStatuses,
   advanceWhatsAppDeliveryStatus,
   textMessagePayload,
-  sendTextMessage
+  sendTextMessage,
+  templateMessagePayload,
+  sendTemplateMessage
 };
