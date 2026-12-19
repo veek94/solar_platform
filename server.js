@@ -47,6 +47,7 @@ const { whatsappCommandSchema, normalizeWhatsAppCommandReply } = require('./serv
 const { publicSizingEstimate } = require('./server/public-sizing');
 const { parseSupplierPriceCsv, previewSupplierPriceRows, normalizeProductKey } = require('./server/price-import');
 const { benchmarkComparisons } = require('./server/price-benchmarks');
+const { copilotClaimsCompletedMutation } = require('./server/copilot-safety');
 
 const root = __dirname;
 const peakSunHoursConfig = (() => { try { return JSON.parse(fs.readFileSync(path.join(root, 'peak-sun-hours.json'), 'utf8')); } catch { return { states: {} }; } })();
@@ -1112,21 +1113,6 @@ function prepareWhatsAppCommandAction(installer, action, now = Date.now()) {
     proposal: null
   };
 }
-function copilotClaimsCompletedMutation(answer) {
-  const text = String(answer || '');
-  const completedAction = '(?:saved|updated|changed|issued|sent|recorded|deleted|approved|verified|paid|processed|created|completed|submitted|contacted|charged|refunded|transferred)';
-  const negative = /\b(?:not|never|didn't|did not|don't|do not|can't|cannot|won't|wouldn't|haven't|hasn't)\b/i;
-  for (const sentence of text.split(/[.!?;\n]+/)) {
-    const subject = /\b(?:i|we|sunwise|the copilot)\b/i.exec(sentence);
-    const action = new RegExp(`\\b${completedAction}\\b`, 'i').exec(sentence);
-    if (subject && action && subject.index < action.index) {
-      const leadIn = sentence.slice(subject.index + subject[0].length, action.index);
-      if (!negative.test(leadIn)) return true;
-    }
-  }
-  return new RegExp(`\\b(?:your|the)\\s+(?:invoice|payment|quote|profile|account|project|phone|email|business details?)\\s+(?:was|has been|is now)\\s+${completedAction}\\b`, 'i').test(text);
-}
-
 async function reserveAiProviderSpend(installerId, requestBody, model, maxSearchCalls = 0) {
   const policy = readAiSpendPolicy(process.env, model, { webSearchCalls: maxSearchCalls });
   if (!policy.configured && !production) return null;
