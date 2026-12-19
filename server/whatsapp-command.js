@@ -41,11 +41,11 @@ const whatsappCommandSchema = Object.freeze({
       items: {
         type: 'object',
         additionalProperties: false,
-        required: ['type', 'projectId', 'view', 'label', 'edits', 'profileField', 'profileValue', 'inventoryItem'],
+        required: ['type', 'projectId', 'view', 'label', 'edits', 'profileField', 'profileValue', 'inventoryItem', 'catalogId'],
         properties: {
           type: {
             type: 'string',
-            enum: ['navigate', 'open_project', 'new_project', 'invoice_project', 'open_journal', 'catalog_import', 'account_settings', 'edit_quote', 'prepare_quote_change', 'prepare_profile_change', 'prepare_inventory_item']
+            enum: ['navigate', 'open_project', 'new_project', 'invoice_project', 'open_journal', 'catalog_import', 'account_settings', 'edit_quote', 'prepare_quote_change', 'prepare_profile_change', 'prepare_inventory_item', 'open_datasheet_lookup']
           },
           projectId: { type: ['string', 'null'] },
           view: { type: ['string', 'null'], enum: ['home', 'projects', 'catalog', 'billing', null] },
@@ -53,14 +53,15 @@ const whatsappCommandSchema = Object.freeze({
           edits: { type: ['array', 'null'], items: commandEditSchema },
           profileField: { type: ['string', 'null'], enum: ['email', 'phone', 'name', 'businessName', 'serviceArea', 'address', null] },
           profileValue: { type: ['string', 'null'] },
-          inventoryItem: inventoryItemSchema
+          inventoryItem: inventoryItemSchema,
+          catalogId: { type: ['string', 'null'] }
         }
       }
     }
   }
 });
 
-const allowedTypes = new Set(['navigate', 'open_project', 'new_project', 'invoice_project', 'open_journal', 'catalog_import', 'account_settings', 'edit_quote', 'prepare_quote_change', 'prepare_profile_change', 'prepare_inventory_item']);
+const allowedTypes = new Set(['navigate', 'open_project', 'new_project', 'invoice_project', 'open_journal', 'catalog_import', 'account_settings', 'edit_quote', 'prepare_quote_change', 'prepare_profile_change', 'prepare_inventory_item', 'open_datasheet_lookup']);
 const allowedViews = new Set(['home', 'projects', 'catalog', 'billing']);
 const allowedProfileFields = new Set(['email', 'phone', 'name', 'businessName', 'serviceArea', 'address']);
 const allowedInventoryCategories = new Set(['Inverter', 'Battery', 'Solar panel', 'Accessories', 'Cable', 'Controller', 'Protection', 'Other']);
@@ -81,7 +82,7 @@ function normalizeWhatsAppCommandReply(value) {
   const answer = cleanText(value.answer, 1000, 'Answer');
   if (!value.actions.length) return { answer, action: null };
   const source = value.actions[0];
-  const allowedKeys = ['type', 'projectId', 'view', 'label', 'edits', 'profileField', 'profileValue', 'inventoryItem'];
+  const allowedKeys = ['type', 'projectId', 'view', 'label', 'edits', 'profileField', 'profileValue', 'inventoryItem', 'catalogId'];
   if (!source || typeof source !== 'object' || Array.isArray(source) || Object.keys(source).some(key => !allowedKeys.includes(key))) {
     throw new Error('The WhatsApp command action has an unsupported structure.');
   }
@@ -91,7 +92,8 @@ function normalizeWhatsAppCommandReply(value) {
     || typeof source.label !== 'string'
     || (source.edits !== null && !Array.isArray(source.edits))
     || (source.profileField !== null && !allowedProfileFields.has(source.profileField))
-    || (source.profileValue !== null && typeof source.profileValue !== 'string')) {
+    || (source.profileValue !== null && typeof source.profileValue !== 'string')
+    || (source.catalogId != null && typeof source.catalogId !== 'string')) {
     throw new Error('The WhatsApp command action is invalid.');
   }
   const edits = source.edits == null ? null : source.edits.map(edit => {
@@ -132,7 +134,9 @@ function normalizeWhatsAppCommandReply(value) {
     };
   }
   if ((source.type === 'prepare_inventory_item' && (!inventoryItem || !inventoryItem.category || !inventoryItem.name))
-    || (source.type !== 'prepare_inventory_item' && inventoryItem)) {
+    || (source.type !== 'prepare_inventory_item' && inventoryItem)
+    || (source.type === 'open_datasheet_lookup' && !source.catalogId)
+    || (source.type !== 'open_datasheet_lookup' && source.catalogId != null)) {
     throw new Error('The inventory proposal is missing required details or has the wrong action type.');
   }
   const action = {
@@ -142,7 +146,8 @@ function normalizeWhatsAppCommandReply(value) {
       label: cleanText(source.label, 100, 'Action label'),
       edits,
       profileField: source.profileField,
-      profileValue: source.profileValue === null ? null : cleanText(source.profileValue, 300, 'Profile value')
+      profileValue: source.profileValue === null ? null : cleanText(source.profileValue, 300, 'Profile value'),
+      catalogId: source.catalogId == null ? null : cleanText(source.catalogId, 160, 'Inventory item ID')
   };
   if (inventoryItem) action.inventoryItem = inventoryItem;
   return { answer, action };

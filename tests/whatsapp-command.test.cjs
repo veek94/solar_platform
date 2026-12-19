@@ -22,7 +22,7 @@ test('WhatsApp command reply accepts one allowlisted navigation proposal', () =>
     answer: 'I can open your inventory.',
     action: {
       type: 'navigate', projectId: null, view: 'catalog', label: 'Open inventory',
-      edits: null, profileField: null, profileValue: null
+      edits: null, profileField: null, profileValue: null, catalogId: null
     }
   });
 });
@@ -67,6 +67,23 @@ test('WhatsApp command reply accepts an explicit review-only inventory item prop
   }] });
   assert.deepEqual(normalized.action.inventoryItem, inventoryItem);
   assert.equal(normalized.action.type, 'prepare_inventory_item');
+});
+
+test('WhatsApp command reply accepts a specific existing inventory item for a review-only datasheet lookup', () => {
+  const normalized = normalizeWhatsAppCommandReply({ answer: 'I can open the datasheet lookup for this inventory item.', actions: [{
+    type: 'open_datasheet_lookup', projectId: null, view: 'catalog', label: 'Review datasheet lookup',
+    edits: null, profileField: null, profileValue: null, inventoryItem: null, catalogId: 'catalog-panel-1'
+  }] });
+  assert.equal(normalized.action.type, 'open_datasheet_lookup');
+  assert.equal(normalized.action.catalogId, 'catalog-panel-1');
+  assert.throws(() => normalizeWhatsAppCommandReply({ answer: 'Search it.', actions: [{
+    type: 'open_datasheet_lookup', projectId: null, view: 'catalog', label: 'Review datasheet lookup',
+    edits: null, profileField: null, profileValue: null, inventoryItem: null, catalogId: null
+  }] }), /missing required details/);
+  assert.throws(() => normalizeWhatsAppCommandReply({ answer: 'Open it.', actions: [{
+    type: 'navigate', projectId: null, view: 'catalog', label: 'Open inventory',
+    edits: null, profileField: null, profileValue: null, inventoryItem: null, catalogId: 'catalog-panel-1'
+  }] }), /missing required details/);
 });
 
 test('WhatsApp command reply rejects invented inventory cost fields, invalid categories, and missing names', () => {

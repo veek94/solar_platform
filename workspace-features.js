@@ -632,6 +632,17 @@
     if (action.type === 'navigate') setView(action.view);
     else if (action.type === 'new_project') newProjectModal();
     else if (action.type === 'catalog_import') { setView('catalog'); openCatalogImportModal(); }
+    else if (action.type === 'open_datasheet_lookup') {
+      const item = (Array.isArray(db.catalog) ? db.catalog : []).find(entry => entry.id === action.catalogId);
+      if (!item) { toast('That inventory item is no longer available. Refresh the inventory and try again.', true); return; }
+      setView('catalog');
+      addEquipmentModal(item.id);
+      requestAnimationFrame(() => {
+        const details = document.querySelector('#equipment-form .equipment-technical-specs');
+        if (details) { details.open = true; details.scrollIntoView({ block: 'center', behavior: 'smooth' }); }
+        document.querySelector('#equipment-form [data-datasheet-consent]')?.focus({ preventScroll: true });
+      });
+    }
     else if (action.type === 'account_settings') openAccountSettings();
     else if (['open_project', 'invoice_project', 'open_journal', 'edit_quote'].includes(action.type)) {
       const project = findProject(action.projectId);

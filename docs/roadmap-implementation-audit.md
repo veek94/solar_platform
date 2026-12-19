@@ -112,3 +112,7 @@ The spec's non-code work remains open unless separately completed: Nigeria Data 
 ## WhatsApp inventory add follow-up
 
 Commit `41c9dfb` adds the installer-reviewed WhatsApp inventory add path. It is limited to fields explicitly stated in the message; the normal inventory form remains the only save path. Validation refuses unknown categories and malformed values, private purchase cost is excluded, and duplicate catalog items are rejected. Focused WhatsApp command/API tests pass. Repository-wide lint passes. The full suite reports 347 tests total, 344 passed, 0 failed and 3 PostgreSQL checks skipped because `TEST_POSTGRES_URL` is unset. GitHub Actions run `50461896487` passed for commit `41c9dfb`. No Render deployment is confirmed: Auto-Deploy remains disabled and Edge browser automation failed to initialize, so hosted acceptance is still pending.
+
+## WhatsApp datasheet lookup follow-up
+
+WhatsApp command proposals can now open the existing Sunwise edit form for an exact, account-owned catalog item and focus its datasheet section. The installer still gives separate consent before the online lookup, reviews the cited values, and saves the item through the normal form. The server rejects unknown item IDs and unsupported categories; the AI command cannot write specifications or inventory values. Focused command/API tests pass, including rejection of a non-owned catalog ID. This adds the review handoff only; it does not claim manufacturer verification or automatic inventory updates.

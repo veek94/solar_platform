@@ -416,6 +416,31 @@ test('WhatsApp webhook verifies Meta callbacks, saves only verified senders once
     assert.equal((await fetch(inventoryProposalPath, { method: 'POST', headers: requestHeaders, body: '{}' })).status, 410, 'inventory proposals are single-use');
     const inventoryAfterProposal = await fetch(`${url}/api/workspace`, { headers: cookie }).then(response => response.json());
     assert.equal(inventoryAfterProposal.workspace.catalog.some(item => item.name === '5 kWh module'), false, 'opening the proposal never saves an inventory item');
+
+    generatedCommand = {
+      answer: 'I can open the exact inventory item so you can approve a manufacturer datasheet search.',
+      actions: [{
+        type: 'open_datasheet_lookup', projectId: null, view: 'catalog', label: 'Review datasheet lookup',
+        edits: null, profileField: null, profileValue: null, inventoryItem: null, catalogId: 'catalog-inverter-001'
+      }]
+    };
+    assert.equal((await postWebhook(makePayload('wamid.datasheet-lookup-003', verifiedPhone.slice(1), '1234567890', 'Find the manufacturer datasheet for my 1 kVA inverter'))).status, 200);
+    const datasheetCommand = await fetch(`${url}/api/whatsapp/inbox/wamid.datasheet-lookup-003/prepare-command`, {
+      method: 'POST', headers: requestHeaders, body: '{}'
+    }).then(response => response.json());
+    assert.equal(datasheetCommand.commandDraft.action.type, 'open_datasheet_lookup');
+    assert.equal(datasheetCommand.commandDraft.action.catalogId, 'catalog-inverter-001', 'the response is bound to an exact known inventory row');
+    assert.equal(datasheetCommand.commandDraft.action.view, 'catalog');
+    const inboxWithDatasheetCommand = await fetch(`${url}/api/whatsapp/inbox`, { headers: cookie }).then(response => response.json());
+    assert.equal(inboxWithDatasheetCommand.messages.find(item => item.id === 'wamid.datasheet-lookup-003').commandDraft.action.catalogId, 'catalog-inverter-001');
+
+    generatedCommand.actions[0].catalogId = 'catalog-not-owned';
+    assert.equal((await postWebhook(makePayload('wamid.datasheet-lookup-invalid-004', verifiedPhone.slice(1), '1234567890', 'Find a datasheet'))).status, 200);
+    const rejectedDatasheetCommand = await fetch(`${url}/api/whatsapp/inbox/wamid.datasheet-lookup-invalid-004/prepare-command`, {
+      method: 'POST', headers: requestHeaders, body: '{}'
+    }).then(response => response.json());
+    assert.equal(rejectedDatasheetCommand.commandDraft.action, null, 'unknown or cross-account catalog IDs are never exposed as actions');
+
     const enableAutomaticDrafts = await fetch(`${url}/api/whatsapp/auto-draft`, {
       method: 'POST', headers: requestHeaders, body: JSON.stringify({ enabled: true })
     });
