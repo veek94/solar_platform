@@ -56,6 +56,30 @@ test('WhatsApp command reply rejects unsupported destinations and malformed quot
   }), /quote line change is invalid/);
 });
 
+test('WhatsApp command reply accepts an explicit review-only inventory item proposal', () => {
+  const inventoryItem = {
+    category: 'Battery', brand: 'Example', name: '5 kWh module', spec: null, dimension: null,
+    capacity: 5, unit: 'kWh', warrantyYears: null, price: null, stock: null
+  };
+  const normalized = normalizeWhatsAppCommandReply({ answer: 'I prepared a draft for your review.', actions: [{
+    type: 'prepare_inventory_item', projectId: null, view: null, label: 'Review inventory item',
+    edits: null, profileField: null, profileValue: null, inventoryItem
+  }] });
+  assert.deepEqual(normalized.action.inventoryItem, inventoryItem);
+  assert.equal(normalized.action.type, 'prepare_inventory_item');
+});
+
+test('WhatsApp command reply rejects invented inventory cost fields, invalid categories, and missing names', () => {
+  const inventoryItem = {
+    category: 'Battery', brand: 'Example', name: '5 kWh module', spec: null, dimension: null,
+    capacity: 5, unit: 'kWh', warrantyYears: null, price: null, stock: null
+  };
+  const action = { type: 'prepare_inventory_item', projectId: null, view: null, label: 'Review item', edits: null, profileField: null, profileValue: null, inventoryItem };
+  assert.throws(() => normalizeWhatsAppCommandReply({ answer: 'Review it.', actions: [{ ...action, inventoryItem: { ...inventoryItem, purchaseCost: 1 } }] }), /inventory item is invalid/);
+  assert.throws(() => normalizeWhatsAppCommandReply({ answer: 'Review it.', actions: [{ ...action, inventoryItem: { ...inventoryItem, category: 'Unknown' } }] }), /inventory item is invalid/);
+  assert.throws(() => normalizeWhatsAppCommandReply({ answer: 'Review it.', actions: [{ ...action, inventoryItem: { ...inventoryItem, name: null } }] }), /missing required details/);
+});
+
 test('WhatsApp command reply strips control characters and caps answer length', () => {
   const normalized = normalizeWhatsAppCommandReply({ answer: 'Use\nthis\tlink.', actions: [] });
   assert.equal(normalized.answer, 'Use this link.');

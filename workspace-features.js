@@ -18,6 +18,7 @@
   let copilotProjectId = '';
   let pendingCopilotQuoteProposal = null;
   let pendingCopilotProfileProposal = null;
+  let pendingCopilotInventoryProposal = null;
   let copilotConfigured = false;
   let copilotConsentAccepted = false;
   const el = (selector, root = document) => root.querySelector(selector);
@@ -592,12 +593,27 @@
       : 'This suggestion will be applied through your account settings. Business details locked by verification still require the settings Save button.';
     showModal('Review profile change', `Sunwise suggests changing ${labels[proposal.field]} to this value.`, `<div class="notice"><strong>${esc(labels[proposal.field])}</strong><p><code>${esc(proposal.value)}</code></p><p>${esc(verificationNote)}</p><p>Nothing is changed until you choose Apply suggested change.</p></div>`, '<button class="button-quiet" data-action="close-modal">Cancel</button><button class="button-primary" data-action="use-copilot-profile-proposal">Apply suggested change</button>', true);
   }
+  function reviewCopilotInventoryProposal(proposal) {
+    const item = proposal?.item;
+    if (!item || !['Inverter', 'Battery', 'Solar panel', 'Accessories', 'Cable', 'Controller', 'Protection', 'Other'].includes(item.category) || typeof item.name !== 'string') {
+      toast('This inventory suggestion is incomplete. Ask Sunwise to prepare it again.', true); return;
+    }
+    pendingCopilotInventoryProposal = item;
+    const rows = [
+      ['Category', item.category], ['Brand / supplier', item.brand], ['Model / component', item.name],
+      ['Technical details', item.spec], ['Size / rating', item.dimension],
+      ['Capacity', item.capacity == null ? null : `${item.capacity} ${item.unit || ''}`],
+      ['Manufacturer warranty', item.warrantyYears == null ? null : `${item.warrantyYears} years`],
+      ['Selling price', item.price == null ? null : money(item.price)], ['Availability', item.stock || 'On order']
+    ].map(([label, value]) => `<li><span>${esc(label)}</span><strong>${value == null || value === '' ? 'Not provided' : esc(value)}</strong></li>`).join('');
+    showModal('Review inventory suggestion', 'Prepared from your WhatsApp message. Confirm the details in the inventory form before saving.', `<div class="copilot-quote-proposal"><ul>${rows}</ul><div class="notice">This draft does not include private purchase cost or manufacturer datasheet verification. Nothing has been added yet. Check the item, complete any missing required fields, then save it yourself.</div></div>`, '<button class="button-quiet" data-action="close-modal">Cancel</button><button class="button-primary" data-action="use-copilot-inventory-proposal">Review in inventory</button>', true);
+  }
   async function runWhatsAppCommandAction(messageId, action) {
     if (!/^[A-Za-z0-9._-]{8,200}$/.test(String(messageId || '')) || !action || action.channel !== 'whatsapp') {
       toast('This WhatsApp suggestion is invalid. Refresh the inbox and try again.', true);
       return;
     }
-    if (['prepare_quote_change', 'prepare_profile_change'].includes(action.type)) {
+    if (['prepare_quote_change', 'prepare_profile_change', 'prepare_inventory_item'].includes(action.type)) {
       closeCopilotPanel(); closeModal();
       try {
         const response = await fetch(`/api/whatsapp/inbox/${encodeURIComponent(messageId)}/command-proposals/redeem`, {
@@ -607,6 +623,7 @@
         if (!response.ok) throw new Error(result.error || 'This WhatsApp suggestion is unavailable.');
         if (result.kind === 'quote_change') reviewCopilotQuoteProposal(result);
         else if (result.kind === 'profile_change') reviewCopilotProfileProposal(result);
+        else if (result.kind === 'inventory_item') reviewCopilotInventoryProposal(result);
         else throw new Error('This WhatsApp suggestion is incomplete.');
       } catch (error) { toast(error.message || 'Could not open this review step.', true); }
       return;
@@ -708,6 +725,15 @@
     closeModal();
     try { await window.openAccountSettings({ field: proposal.field, value: proposal.value }); }
     catch (error) { toast(error.message || 'Could not open account settings.', true); }
+  });
+  document.addEventListener('click', event => {
+    if (!event.target.closest('[data-action="use-copilot-inventory-proposal"]')) return;
+    const proposal = pendingCopilotInventoryProposal;
+    pendingCopilotInventoryProposal = null;
+    if (!proposal) { toast('This inventory suggestion is no longer available. Ask Sunwise to prepare it again.', true); return; }
+    closeModal();
+    if (typeof window.openWhatsAppInventoryProposal !== 'function') { toast('The inventory review form is unavailable. Open Inventory and add the item manually.', true); return; }
+    window.openWhatsAppInventoryProposal(proposal);
   });
   document.addEventListener('keydown', event => {
     if (event.key === 'Escape' && el('#sunwise-copilot-overlay')) { event.preventDefault(); closeCopilotPanel(); }

@@ -390,6 +390,32 @@ test('WhatsApp webhook verifies Meta callbacks, saves only verified senders once
       method: 'POST', headers: requestHeaders, body: JSON.stringify({ accepted: true })
     });
     assert.equal(renewedConsent.status, 200);
+    generatedCommand = {
+      answer: 'I prepared an inventory draft using the details in your message. Nothing has been saved.',
+      actions: [{
+        type: 'prepare_inventory_item', projectId: null, view: null, label: 'Review inventory item',
+        edits: null, profileField: null, profileValue: null,
+        inventoryItem: { category: 'Battery', brand: 'Example', name: '5 kWh module', spec: null, dimension: null, capacity: 5, unit: 'kWh', warrantyYears: null, price: null, stock: null }
+      }]
+    };
+    const inventoryMessage = await postWebhook(makePayload('wamid.inventory-item-002', verifiedPhone.slice(1), '1234567890', 'Add a 5 kWh battery module to my inventory.'));
+    assert.equal(inventoryMessage.status, 200);
+    const inventoryCommandPath = `${url}/api/whatsapp/inbox/wamid.inventory-item-002/prepare-command`;
+    const inventoryCommandResponse = await fetch(inventoryCommandPath, { method: 'POST', headers: requestHeaders, body: '{}' });
+    assert.equal(inventoryCommandResponse.status, 200);
+    const inventoryCommand = await inventoryCommandResponse.json();
+    assert.equal(inventoryCommand.commandDraft.action.type, 'prepare_inventory_item');
+    assert.equal(Object.hasOwn(inventoryCommand.commandDraft.action, 'proposalId'), false, 'inventory proposal token remains server-side');
+    const inventoryProposalPath = `${url}/api/whatsapp/inbox/wamid.inventory-item-002/command-proposals/redeem`;
+    const inventoryProposalResponse = await fetch(inventoryProposalPath, { method: 'POST', headers: requestHeaders, body: '{}' });
+    assert.equal(inventoryProposalResponse.status, 200);
+    const inventoryProposal = await inventoryProposalResponse.json();
+    assert.equal(inventoryProposal.kind, 'inventory_item');
+    assert.deepEqual(inventoryProposal.item, { category: 'Battery', brand: 'Example', name: '5 kWh module', spec: null, dimension: null, capacity: 5, unit: 'kWh', warrantyYears: null, price: null, stock: 'On order' });
+    assert.equal(Object.hasOwn(inventoryProposal.item, 'cost'), false, 'private purchase cost is never proposed by the AI');
+    assert.equal((await fetch(inventoryProposalPath, { method: 'POST', headers: requestHeaders, body: '{}' })).status, 410, 'inventory proposals are single-use');
+    const inventoryAfterProposal = await fetch(`${url}/api/workspace`, { headers: cookie }).then(response => response.json());
+    assert.equal(inventoryAfterProposal.workspace.catalog.some(item => item.name === '5 kWh module'), false, 'opening the proposal never saves an inventory item');
     const enableAutomaticDrafts = await fetch(`${url}/api/whatsapp/auto-draft`, {
       method: 'POST', headers: requestHeaders, body: JSON.stringify({ enabled: true })
     });
