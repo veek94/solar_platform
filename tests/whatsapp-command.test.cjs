@@ -107,6 +107,19 @@ test('WhatsApp command reply accepts explicit review-only changes to one existin
   }] }), /proposed inventory changes are empty/);
 });
 
+test('WhatsApp command reply accepts only an exact inventory delete-confirmation handoff', () => {
+  const normalized = normalizeWhatsAppCommandReply({ answer: 'I prepared the removal request for review.', actions: [{
+    type: 'prepare_inventory_delete', projectId: null, view: null, label: 'Review inventory removal',
+    edits: null, profileField: null, profileValue: null, inventoryItem: null, inventoryChanges: null, catalogId: 'catalog-item-1'
+  }] });
+  assert.equal(normalized.action.type, 'prepare_inventory_delete');
+  assert.equal(normalized.action.catalogId, 'catalog-item-1');
+  assert.throws(() => normalizeWhatsAppCommandReply({ answer: 'Remove one.', actions: [{
+    type: 'prepare_inventory_delete', projectId: null, view: null, label: 'Review inventory removal',
+    edits: null, profileField: null, profileValue: null, inventoryItem: null, inventoryChanges: null, catalogId: null
+  }] }), /missing required details/);
+});
+
 test('WhatsApp command reply rejects invented inventory cost fields, invalid categories, and missing names', () => {
   const inventoryItem = {
     category: 'Battery', brand: 'Example', name: '5 kWh module', spec: null, dimension: null,

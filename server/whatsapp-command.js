@@ -62,7 +62,7 @@ const whatsappCommandSchema = Object.freeze({
         properties: {
           type: {
             type: 'string',
-            enum: ['navigate', 'open_project', 'new_project', 'invoice_project', 'open_journal', 'catalog_import', 'account_settings', 'edit_quote', 'prepare_quote_change', 'prepare_profile_change', 'prepare_inventory_item', 'prepare_inventory_change', 'open_datasheet_lookup']
+            enum: ['navigate', 'open_project', 'new_project', 'invoice_project', 'open_journal', 'catalog_import', 'account_settings', 'edit_quote', 'prepare_quote_change', 'prepare_profile_change', 'prepare_inventory_item', 'prepare_inventory_change', 'prepare_inventory_delete', 'open_datasheet_lookup']
           },
           projectId: { type: ['string', 'null'] },
           view: { type: ['string', 'null'], enum: ['home', 'projects', 'catalog', 'billing', null] },
@@ -79,7 +79,7 @@ const whatsappCommandSchema = Object.freeze({
   }
 });
 
-const allowedTypes = new Set(['navigate', 'open_project', 'new_project', 'invoice_project', 'open_journal', 'catalog_import', 'account_settings', 'edit_quote', 'prepare_quote_change', 'prepare_profile_change', 'prepare_inventory_item', 'prepare_inventory_change', 'open_datasheet_lookup']);
+const allowedTypes = new Set(['navigate', 'open_project', 'new_project', 'invoice_project', 'open_journal', 'catalog_import', 'account_settings', 'edit_quote', 'prepare_quote_change', 'prepare_profile_change', 'prepare_inventory_item', 'prepare_inventory_change', 'prepare_inventory_delete', 'open_datasheet_lookup']);
 const allowedViews = new Set(['home', 'projects', 'catalog', 'billing']);
 const allowedProfileFields = new Set(['email', 'phone', 'name', 'businessName', 'serviceArea', 'address']);
 const allowedInventoryCategories = new Set(['Inverter', 'Battery', 'Solar panel', 'Accessories', 'Cable', 'Controller', 'Protection', 'Other']);
@@ -176,8 +176,8 @@ function normalizeWhatsAppCommandReply(value) {
     || (source.type !== 'prepare_inventory_item' && inventoryItem)
     || (source.type === 'prepare_inventory_change' && (!inventoryChanges || !source.catalogId))
     || (source.type !== 'prepare_inventory_change' && inventoryChanges)
-    || (['open_datasheet_lookup', 'prepare_inventory_change'].includes(source.type) && !source.catalogId)
-    || (!['open_datasheet_lookup', 'prepare_inventory_change'].includes(source.type) && source.catalogId != null)) {
+    || (['open_datasheet_lookup', 'prepare_inventory_change', 'prepare_inventory_delete'].includes(source.type) && !source.catalogId)
+    || (!['open_datasheet_lookup', 'prepare_inventory_change', 'prepare_inventory_delete'].includes(source.type) && source.catalogId != null)) {
     throw new Error('The inventory proposal is missing required details or has the wrong action type.');
   }
   const action = {

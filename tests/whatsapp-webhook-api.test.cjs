@@ -482,6 +482,39 @@ test('WhatsApp webhook verifies Meta callbacks, saves only verified senders once
     }).then(response => response.json());
     assert.equal(invalidInventoryChange.commandDraft.action, null, 'cross-account inventory IDs are rejected');
 
+    generatedCommand = {
+      answer: 'I prepared the delete confirmation for your review. Nothing has been removed.',
+      actions: [{
+        type: 'prepare_inventory_delete', projectId: null, view: null, label: 'Review inventory removal',
+        edits: null, profileField: null, profileValue: null, inventoryItem: null, inventoryChanges: null, catalogId: 'catalog-inverter-001'
+      }]
+    };
+    assert.equal((await postWebhook(makePayload('wamid.inventory-delete-007', verifiedPhone.slice(1), '1234567890', 'Remove my 1 kVA inverter from inventory'))).status, 200);
+    const inventoryDeleteCommandResponse = await fetch(`${url}/api/whatsapp/inbox/wamid.inventory-delete-007/prepare-command`, {
+      method: 'POST', headers: requestHeaders, body: '{}'
+    });
+    assert.equal(inventoryDeleteCommandResponse.status, 200);
+    const inventoryDeleteCommand = await inventoryDeleteCommandResponse.json();
+    assert.equal(inventoryDeleteCommand.commandDraft.action.type, 'prepare_inventory_delete');
+    assert.equal(inventoryDeleteCommand.commandDraft.action.catalogId, 'catalog-inverter-001');
+    const inboxWithInventoryDelete = await fetch(`${url}/api/whatsapp/inbox`, { headers: cookie }).then(response => response.json());
+    assert.equal(inboxWithInventoryDelete.messages.find(item => item.id === 'wamid.inventory-delete-007').commandDraft.action.catalogId, 'catalog-inverter-001');
+    const inventoryDeletePath = `${url}/api/whatsapp/inbox/wamid.inventory-delete-007/command-proposals/redeem`;
+    const inventoryDeleteResponse = await fetch(inventoryDeletePath, { method: 'POST', headers: requestHeaders, body: '{}' });
+    assert.equal(inventoryDeleteResponse.status, 200);
+    const inventoryDelete = await inventoryDeleteResponse.json();
+    assert.deepEqual(inventoryDelete, { kind: 'inventory_delete', catalogId: 'catalog-inverter-001', itemName: 'Test Brand 1 kVA inverter', category: 'Inverter' });
+    assert.equal((await fetch(inventoryDeletePath, { method: 'POST', headers: requestHeaders, body: '{}' })).status, 410, 'delete-confirmation proposals are single-use');
+    const inventoryAfterDeleteProposal = await fetch(`${url}/api/workspace`, { headers: cookie }).then(response => response.json());
+    assert.equal(inventoryAfterDeleteProposal.workspace.catalog.some(item => item.id === 'catalog-inverter-001'), true, 'preparing delete confirmation never removes inventory');
+
+    generatedCommand.actions[0].catalogId = 'catalog-not-owned';
+    assert.equal((await postWebhook(makePayload('wamid.inventory-delete-invalid-008', verifiedPhone.slice(1), '1234567890', 'Remove an item'))).status, 200);
+    const invalidInventoryDelete = await fetch(`${url}/api/whatsapp/inbox/wamid.inventory-delete-invalid-008/prepare-command`, {
+      method: 'POST', headers: requestHeaders, body: '{}'
+    }).then(response => response.json());
+    assert.equal(invalidInventoryDelete.commandDraft.action, null, 'cross-account inventory IDs cannot create delete proposals');
+
     const enableAutomaticDrafts = await fetch(`${url}/api/whatsapp/auto-draft`, {
       method: 'POST', headers: requestHeaders, body: JSON.stringify({ enabled: true })
     });

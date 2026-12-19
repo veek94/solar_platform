@@ -20,6 +20,7 @@
   let pendingCopilotProfileProposal = null;
   let pendingCopilotInventoryProposal = null;
   let pendingCopilotInventoryChangeProposal = null;
+  let pendingCopilotInventoryDeleteProposal = null;
   let copilotConfigured = false;
   let copilotConsentAccepted = false;
   const el = (selector, root = document) => root.querySelector(selector);
@@ -626,12 +627,19 @@
     if (!rows) { pendingCopilotInventoryChangeProposal = null; toast('This inventory change has no reviewable fields.', true); return; }
     showModal('Review inventory changes', `Sunwise prepared changes for ${esc(proposal.itemName || 'this inventory item')}. Nothing is saved yet.`, `<div class="copilot-quote-proposal"><ul>${rows}</ul><div class="notice">Review the proposed values in the inventory form. Purchase cost is not included. Saving the form is still required to update inventory.</div></div>`, '<button class="button-quiet" data-action="close-modal">Cancel</button><button class="button-primary" data-action="use-copilot-inventory-change-proposal">Review in inventory</button>', true);
   }
+  function reviewCopilotInventoryDeleteProposal(proposal) {
+    if (!proposal || proposal.kind !== 'inventory_delete' || !/^[A-Za-z0-9._-]{1,160}$/.test(String(proposal.catalogId || '')) || typeof proposal.itemName !== 'string') {
+      toast('This inventory removal request is incomplete. Ask Sunwise to prepare it again.', true); return;
+    }
+    pendingCopilotInventoryDeleteProposal = proposal;
+    showModal('Review inventory removal', `WhatsApp requested removal of ${esc(proposal.itemName)}.`, `<div class="notice"><strong>${esc(proposal.category || 'Inventory item')}</strong><p>This only opens Sunwise’s existing delete confirmation. Nothing has been removed. Existing quote and invoice lines keep their saved details.</p></div>`, '<button class="button-quiet" data-action="close-modal">Cancel</button><button class="button-primary" data-action="use-copilot-inventory-delete-proposal">Open delete confirmation</button>', true);
+  }
   async function runWhatsAppCommandAction(messageId, action) {
     if (!/^[A-Za-z0-9._-]{8,200}$/.test(String(messageId || '')) || !action || action.channel !== 'whatsapp') {
       toast('This WhatsApp suggestion is invalid. Refresh the inbox and try again.', true);
       return;
     }
-    if (['prepare_quote_change', 'prepare_profile_change', 'prepare_inventory_item', 'prepare_inventory_change'].includes(action.type)) {
+    if (['prepare_quote_change', 'prepare_profile_change', 'prepare_inventory_item', 'prepare_inventory_change', 'prepare_inventory_delete'].includes(action.type)) {
       closeCopilotPanel(); closeModal();
       try {
         const response = await fetch(`/api/whatsapp/inbox/${encodeURIComponent(messageId)}/command-proposals/redeem`, {
@@ -643,6 +651,7 @@
         else if (result.kind === 'profile_change') reviewCopilotProfileProposal(result);
         else if (result.kind === 'inventory_item') reviewCopilotInventoryProposal(result);
         else if (result.kind === 'inventory_change') reviewCopilotInventoryChangeProposal(result);
+        else if (result.kind === 'inventory_delete') reviewCopilotInventoryDeleteProposal(result);
         else throw new Error('This WhatsApp suggestion is incomplete.');
       } catch (error) { toast(error.message || 'Could not open this review step.', true); }
       return;
@@ -773,6 +782,17 @@
     closeModal();
     if (typeof window.openWhatsAppInventoryChangeProposal !== 'function') { toast('The inventory review form is unavailable. Open Inventory and edit the item manually.', true); return; }
     window.openWhatsAppInventoryChangeProposal(proposal);
+  });
+  document.addEventListener('click', event => {
+    if (!event.target.closest('[data-action="use-copilot-inventory-delete-proposal"]')) return;
+    const proposal = pendingCopilotInventoryDeleteProposal;
+    pendingCopilotInventoryDeleteProposal = null;
+    if (!proposal) { toast('This inventory removal request is no longer available. Ask Sunwise to prepare it again.', true); return; }
+    const item = (Array.isArray(db.catalog) ? db.catalog : []).find(entry => entry.id === proposal.catalogId);
+    if (!item || typeof deleteEquipmentModal !== 'function') { toast('That inventory item is no longer available. Refresh Inventory and prepare the removal again.', true); return; }
+    closeModal();
+    setView('catalog');
+    deleteEquipmentModal(item.id);
   });
   document.addEventListener('keydown', event => {
     if (event.key === 'Escape' && el('#sunwise-copilot-overlay')) { event.preventDefault(); closeCopilotPanel(); }
