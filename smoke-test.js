@@ -21,7 +21,7 @@ const root = __dirname;
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 
 test('all shipped JavaScript files parse before deployment', () => {
-  for (const file of ['server.js', 'server/security.js', 'server/agent-survey.js', 'server/datasheet-lookup.js', 'server/whatsapp-cloud.js', 'postgres-store.js', 'migrate-to-postgres.js', 'rotate-postgres-key.js', 'store-crypto.js', 'shared/sizing.js', 'shared/utils.js', 'shared/today-queue.js', 'sizing-core.js', 'catalog-specs.js', 'quote-review.js', 'app.js', 'account-settings.js', 'catalog-restore.js', 'workspace-features.js', 'payment-match.js', 'workspace-today.js', 'landing.js', 'startup.js', 'dashboard-greeting.js', 'service-worker.js']) {
+  for (const file of ['server.js', 'server/security.js', 'server/ai-response-cache.js', 'server/agent-survey.js', 'server/datasheet-lookup.js', 'server/whatsapp-cloud.js', 'postgres-store.js', 'migrate-to-postgres.js', 'rotate-postgres-key.js', 'store-crypto.js', 'shared/sizing.js', 'shared/utils.js', 'shared/today-queue.js', 'sizing-core.js', 'catalog-specs.js', 'quote-review.js', 'app.js', 'account-settings.js', 'catalog-restore.js', 'workspace-features.js', 'payment-match.js', 'workspace-today.js', 'landing.js', 'startup.js', 'dashboard-greeting.js', 'service-worker.js']) {
     assert.doesNotThrow(() => new vm.Script(fs.readFileSync(path.join(root, file), 'utf8'), { filename: file }), file);
   }
   const server = fs.readFileSync(path.join(root, 'server.js'), 'utf8');
@@ -1207,7 +1207,8 @@ test('AI features fail closed when no provider key is configured and load only i
   const serverSource = fs.readFileSync(path.join(root, 'server.js'), 'utf8');
   const featureSource = fs.readFileSync(path.join(root, 'workspace-features.js'), 'utf8');
   assert.match(serverSource, /store:\s*false/, 'AI requests should not store response state with the provider');
-  assert.match(serverSource, /sunwise_catalog_import',\s*\{\s*maxOutputTokens:\s*8000,\s*timeoutMs:\s*75_000,\s*installerId:\s*installer\.id\s*\}/, 'catalog extraction gets a longer timeout and an installer-scoped spend limit');
+  assert.match(serverSource, /sunwise_catalog_import',\s*\{\s*maxOutputTokens:\s*8000,\s*timeoutMs:\s*75_000,\s*installerId:\s*installer\.id,\s*cacheTtlMs:\s*aiResponseCacheTtlMs\s*\}/, 'catalog extraction gets a longer timeout, installer-scoped spend limit, and identical-upload retry cache');
+  assert.match(featureSource, /identical requests may be cached for up to 24 hours in this encrypted workspace/i, 'the explicit file-processing consent explains the temporary retry cache');
   assert.match(serverSource, /responses\/input_tokens/, 'AI input is counted before generating provider-billed output');
   assert.match(serverSource, /max_tool_calls:\s*3/, 'datasheet lookup bounds provider web-search calls');
   assert.match(serverSource, /setTimeout\(\(\) => controller\.abort\(\), timeoutMs\)/, 'AI request timeout is configurable per workflow');
@@ -1250,12 +1251,14 @@ test('AI features fail closed when no provider key is configured and load only i
 test('catalog image import sends a Responses API vision request and gives a usable error when the provider rejects it', async t => {
   let providerStatus = 200;
   let providerResponseMode = 'valid';
+  let providerCallCount = 0;
   let capturedRequest;
   const provider = http.createServer((req, res) => {
     let body = '';
     req.setEncoding('utf8');
     req.on('data', chunk => { body += chunk; });
     req.on('end', () => {
+      providerCallCount++;
       capturedRequest = { authorization: req.headers.authorization, body: JSON.parse(body) };
       res.writeHead(providerStatus, { 'Content-Type': 'application/json' });
       if (providerStatus === 200 && providerResponseMode === 'valid') res.end(JSON.stringify({ output_text: JSON.stringify({ items: [{ category: 'Solar panel', brand: '', name: 'RT 600W Mono', spec: '', capacity: 600, unit: 'W', warrantyYears: 15, purchaseCost: 20000, sellingPrice: null, sourceText: 'Panel table row 1: RT 600W Mono · Price (NGN/pc): 20,000', confidence: 0.9, duplicateId: null }] }) }));
@@ -1277,6 +1280,7 @@ test('catalog image import sends a Responses API vision request and gives a usab
   const cookie = registration.response.headers.get('set-cookie').split(';')[0];
   const jpeg = Buffer.from([0xff, 0xd8, 0xff, 0x00, 0x01, 0x02, 0xff, 0xd9]);
   const body = { consent: true, name: 'supplier.jpeg', contentType: 'image/jpeg', data: jpeg.toString('base64') };
+  const bodyWithImageVariant = marker => ({ ...body, data: Buffer.concat([jpeg, Buffer.from([marker])]).toString('base64') });
 
   let response = await api(server, '/api/catalog/import-preview', { method: 'POST', cookie, body });
   assert.equal(response.response.status, 200);
@@ -1291,19 +1295,24 @@ test('catalog image import sends a Responses API vision request and gives a usab
   assert.match(capturedRequest.body.input[0].content[1].image_url, /^data:image\/jpeg;base64,/);
   assert.match(capturedRequest.body.input[0].content[0].text, /use purchaseCost for supplier\/unit cost and sellingPrice only for explicit retail\/MSRP\/selling prices; never copy one price into both/i, 'the model is instructed to map supplier price columns to purchase cost without duplicating it as a selling price');
 
-  providerResponseMode = 'wrapped';
   response = await api(server, '/api/catalog/import-preview', { method: 'POST', cookie, body });
+  assert.equal(response.response.status, 200);
+  assert.equal(response.data.items[0].purchaseCost, 20000);
+  assert.equal(providerCallCount, 1, 'repeating an identical image import reuses its encrypted, installer-scoped extraction');
+
+  providerResponseMode = 'wrapped';
+  response = await api(server, '/api/catalog/import-preview', { method: 'POST', cookie, body: { ...bodyWithImageVariant(1), name: 'wrapped.jpeg' } });
   assert.equal(response.response.status, 200, 'a complete JSON object wrapped in a code block is still recoverable');
   assert.deepEqual(response.data.items, []);
 
   providerResponseMode = 'incomplete';
-  response = await api(server, '/api/catalog/import-preview', { method: 'POST', cookie, body });
+  response = await api(server, '/api/catalog/import-preview', { method: 'POST', cookie, body: { ...bodyWithImageVariant(2), name: 'incomplete.jpeg' } });
   assert.equal(response.response.status, 502);
   assert.match(response.data.error, /incomplete catalog preview/i);
 
   providerStatus = 400;
   providerResponseMode = 'valid';
-  response = await api(server, '/api/catalog/import-preview', { method: 'POST', cookie, body });
+  response = await api(server, '/api/catalog/import-preview', { method: 'POST', cookie, body: { ...bodyWithImageVariant(3), name: 'invalid.jpeg' } });
   assert.equal(response.response.status, 422);
   assert.match(response.data.error, /could not process these files/i);
 });

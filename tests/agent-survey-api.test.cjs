@@ -38,6 +38,8 @@ test('manual Ask Sunwise survey drafts require consent, stay tenant-scoped, and 
     appliances: [{ name: 'Freezer', qty: 2, watts: 180, hoursPerDay: 8, backupHours: 5 }]
   };
   let generatedRequest;
+  let aiGenerationCount = 0;
+  let tokenCountCallCount = 0;
   const aiMock = http.createServer((req, res) => {
     let body = '';
     req.setEncoding('utf8');
@@ -45,7 +47,8 @@ test('manual Ask Sunwise survey drafts require consent, stay tenant-scoped, and 
     req.on('end', () => {
       const parsed = JSON.parse(body);
       res.writeHead(200, { 'Content-Type': 'application/json' });
-      if (req.url.endsWith('/input_tokens')) { res.end(JSON.stringify({ input_tokens: 80 })); return; }
+      if (req.url.endsWith('/input_tokens')) { tokenCountCallCount++;res.end(JSON.stringify({ input_tokens: 80 })); return; }
+      aiGenerationCount++;
       generatedRequest = parsed;
       res.end(JSON.stringify({ status: 'completed', output_text: JSON.stringify(surveyDraft), usage: { input_tokens: 80, output_tokens: 120 } }));
     });
@@ -111,6 +114,13 @@ test('manual Ask Sunwise survey drafts require consent, stay tenant-scoped, and 
     assert.deepEqual(result.draft.backupWindow, { start: 18, end: 6 });
     assert.ok(result.missing.includes('customer name'), 'customer identity remains for manual entry');
     assert.ok(result.missing.includes('installation address'));
+    response = await fetch(`${url}/api/copilot/survey-drafts`, {
+      method: 'POST', headers: headersFor(firstToken), body: JSON.stringify({ notes })
+    });
+    assert.equal(response.status, 200, 'an identical extraction retry still returns a fresh reviewable draft');
+    assert.notEqual((await response.json()).id, result.id, 'draft records remain distinct even when the extraction is reused');
+    assert.equal(aiGenerationCount, 1, 'identical survey extraction does not call or pay the AI provider twice');
+    assert.equal(tokenCountCallCount, 1, 'a cache hit skips the provider token-count request as well');
     assert.match(generatedRequest.instructions, /untrusted data/);
     assert.match(generatedRequest.instructions, /Do not extract or return customer names/);
     assert.match(generatedRequest.instructions, /backupWindow\.start and backupWindow\.end/);
@@ -134,6 +144,9 @@ test('manual Ask Sunwise survey drafts require consent, stay tenant-scoped, and 
     assert.equal(persisted.draft.customerName, undefined, 'draft records do not contain customer names');
     assert.equal(persisted.draft.customerPhone, undefined, 'draft records do not contain customer phone numbers');
     assert.equal(persisted.draft.address, undefined, 'draft records do not contain customer addresses');
+    assert.equal(saved.installers[0].aiResponseCache.length, 1, 'the cache is scoped to the installer and stores one response');
+    assert.equal(JSON.stringify(saved.installers[0].aiResponseCache).includes(notes), false, 'the raw survey notes are represented only by a hash');
+    assert.equal(saved.installers[1].aiResponseCache, undefined, 'another installer has no access to this extraction cache');
 
     response = await fetch(`${url}/api/copilot/consent`, {
       method: 'POST', headers: headersFor(firstToken), body: JSON.stringify({ accepted: false })
@@ -141,6 +154,8 @@ test('manual Ask Sunwise survey drafts require consent, stay tenant-scoped, and 
     assert.equal(response.status, 200);
     response = await fetch(`${url}/api/copilot/survey-drafts/${result.id}`, { headers: headersFor(firstToken) });
     assert.equal(response.status, 403, 'revoking consent removes draft access with the saved copilot data');
+    const revoked = decodeStore(fs.readFileSync(path.join(dataDir, 'store.json'), 'utf8'), encryptionKey);
+    assert.equal(revoked.installers[0].aiResponseCache, undefined, 'revoking consent clears cached model output');
   } finally {
     child.kill();
     fs.rmSync(dataDir, { recursive: true, force: true });
