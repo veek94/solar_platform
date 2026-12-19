@@ -36,6 +36,48 @@ async function waitForServer(url, child) {
   throw new Error(`Server did not start: ${child.__output}`);
 }
 
+test('Meta webhook verification needs only the verify token; message intake stays gated by full credentials', async () => {
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sunwise-whatsapp-verify-'));
+  const port = await freePort();
+  const url = `http://127.0.0.1:${port}`;
+  const encryptionKey = randomBytes(32);
+  const verifyToken = 'test-meta-verify-token';
+  const child = spawn(process.execPath, [serverPath], {
+    cwd: path.join(__dirname, '..'),
+    env: {
+      ...process.env, NODE_ENV: 'test', HOST: '127.0.0.1', PORT: String(port),
+      STORAGE_BACKEND: 'file', DATA_DIR: dataDir, DATABASE_URL: '', TEST_POSTGRES_URL: '',
+      DATA_ENCRYPTION_KEY: encryptionKey.toString('base64'),
+      WHATSAPP_VERIFY_TOKEN: verifyToken, WHATSAPP_APP_SECRET: '', WHATSAPP_PHONE_NUMBER_ID: ''
+    },
+    stdio: ['ignore', 'pipe', 'pipe']
+  });
+  child.__output = '';
+  child.stdout.on('data', chunk => { child.__output += chunk.toString(); });
+  child.stderr.on('data', chunk => { child.__output += chunk.toString(); });
+  try {
+    await waitForServer(url, child);
+    const challengeUrl = new URL(`${url}/api/webhooks/whatsapp`);
+    challengeUrl.searchParams.set('hub.mode', 'subscribe');
+    challengeUrl.searchParams.set('hub.verify_token', verifyToken);
+    challengeUrl.searchParams.set('hub.challenge', 'meta-handshake-challenge');
+    const challengeResponse = await fetch(challengeUrl);
+    assert.equal(challengeResponse.status, 200);
+    assert.equal(await challengeResponse.text(), 'meta-handshake-challenge');
+
+    challengeUrl.searchParams.set('hub.verify_token', 'wrong-token');
+    assert.equal((await fetch(challengeUrl)).status, 403);
+
+    const intakeResponse = await fetch(`${url}/api/webhooks/whatsapp`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}'
+    });
+    assert.equal(intakeResponse.status, 503, 'inbound messages remain disabled until app secret and phone-number ID are configured');
+  } finally {
+    child.kill();
+    fs.rmSync(dataDir, { recursive: true, force: true });
+  }
+});
+
 test('WhatsApp webhook verifies Meta callbacks, saves only verified senders once, and exposes review state to owner', async () => {
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sunwise-whatsapp-api-'));
   const port = await freePort();

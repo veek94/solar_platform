@@ -1612,8 +1612,8 @@ function linkWhatsAppCommandReply(data, inboxItem, messageId, acceptedAt) {
 }
 
 async function handleWhatsAppWebhook(req, res) {
-  if (!whatsappReceiveConfigured) return json(res, 503, { error: 'WhatsApp message intake is not configured.' });
   if (req.method === 'GET') {
+    if (!whatsappVerifyToken) return json(res, 503, { error: 'WhatsApp webhook verification is not configured.' });
     const params = new URL(req.url, 'http://localhost').searchParams;
     const challenge = webhookChallenge({
       mode: params.get('hub.mode'), verifyToken: params.get('hub.verify_token'),
@@ -1624,6 +1624,7 @@ async function handleWhatsAppWebhook(req, res) {
     return res.end(challenge);
   }
   if (req.method !== 'POST') return json(res, 405, { error: 'Method not allowed.' }, { Allow: 'GET, POST' });
+  if (!whatsappReceiveConfigured) return json(res, 503, { error: 'WhatsApp message intake is not configured.' });
   try {
     const rawBody = await requestRawBody(req);
     if (!validWebhookSignature(rawBody, req.headers['x-hub-signature-256'], whatsappAppSecret)) {
