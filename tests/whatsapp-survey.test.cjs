@@ -37,5 +37,5 @@ test('WhatsApp survey draft validation rejects invented or unsafe appliance inpu
   assert.throws(() => normalizeSurveyDraft({ ...validDraft, appliances: [{ name: 'Freezer', qty: 1, watts: 100, hoursPerDay: 25, backupHours: null }] }), /Daily use/);
   assert.throws(() => normalizeSurveyDraft({ ...validDraft, backupWindow: { start: 18.5, end: 6 } }), /Backup start/);
   assert.throws(() => normalizeSurveyDraft({ ...validDraft, unexpected: true }), /unsupported structure/);
-  assert.equal(WHATSAPP_AI_CONSENT_VERSION, '2026-12-v1');
+  assert.equal(WHATSAPP_AI_CONSENT_VERSION, '2026-12-v2');
 });

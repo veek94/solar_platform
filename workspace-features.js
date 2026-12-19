@@ -592,6 +592,48 @@
       : 'This suggestion will be applied through your account settings. Business details locked by verification still require the settings Save button.';
     showModal('Review profile change', `Sunwise suggests changing ${labels[proposal.field]} to this value.`, `<div class="notice"><strong>${esc(labels[proposal.field])}</strong><p><code>${esc(proposal.value)}</code></p><p>${esc(verificationNote)}</p><p>Nothing is changed until you choose Apply suggested change.</p></div>`, '<button class="button-quiet" data-action="close-modal">Cancel</button><button class="button-primary" data-action="use-copilot-profile-proposal">Apply suggested change</button>', true);
   }
+  async function runWhatsAppCommandAction(messageId, action) {
+    if (!/^[A-Za-z0-9._-]{8,200}$/.test(String(messageId || '')) || !action || action.channel !== 'whatsapp') {
+      toast('This WhatsApp suggestion is invalid. Refresh the inbox and try again.', true);
+      return;
+    }
+    if (['prepare_quote_change', 'prepare_profile_change'].includes(action.type)) {
+      closeCopilotPanel(); closeModal();
+      try {
+        const response = await fetch(`/api/whatsapp/inbox/${encodeURIComponent(messageId)}/command-proposals/redeem`, {
+          method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({})
+        });
+        const result = await response.json();
+        if (!response.ok) throw new Error(result.error || 'This WhatsApp suggestion is unavailable.');
+        if (result.kind === 'quote_change') reviewCopilotQuoteProposal(result);
+        else if (result.kind === 'profile_change') reviewCopilotProfileProposal(result);
+        else throw new Error('This WhatsApp suggestion is incomplete.');
+      } catch (error) { toast(error.message || 'Could not open this review step.', true); }
+      return;
+    }
+    closeCopilotPanel(); closeModal();
+    if (action.type === 'navigate') setView(action.view);
+    else if (action.type === 'new_project') newProjectModal();
+    else if (action.type === 'catalog_import') { setView('catalog'); openCatalogImportModal(); }
+    else if (action.type === 'account_settings') openAccountSettings();
+    else if (['open_project', 'invoice_project', 'open_journal', 'edit_quote'].includes(action.type)) {
+      const project = findProject(action.projectId);
+      if (!project) { toast('That project is no longer available. Refresh the workspace and try again.', true); return; }
+      if (action.type === 'edit_quote') {
+        const invoice = activeInvoices().find(item => item.projectId === project.id && !item.replacedBy && !item.closedAt);
+        if (invoice) reviseInvoiceModal(invoice.id); else editQuoteModal(project.id);
+        return;
+      }
+      openProject(project.id);
+      if (action.type === 'open_journal') { detailTab = 'journal'; renderProjectModal(project); }
+      if (action.type === 'invoice_project') {
+        closeModal();
+        if (typeof invoiceChoiceModal === 'function') invoiceChoiceModal(project);
+        else toast('Open Invoices to prepare a draft invoice.');
+      }
+    }
+  }
+  window.runSunwiseWhatsAppCommandAction = runWhatsAppCommandAction;
   document.addEventListener('click', event => {
     if (event.target.closest('[data-action="open-sunwise-copilot"]')) { openCopilot(); return; }
     if (event.target.id === 'sunwise-copilot-overlay') { closeCopilotPanel(); return; }
@@ -624,6 +666,7 @@
     }
     const actionButton = event.target.closest('[data-action="run-copilot-action"]'); if (!actionButton) return;
     const action = copilotMessages[Number(actionButton.dataset.messageIndex)]?.actions?.[Number(actionButton.dataset.actionIndex)]; if (!action) return;
+    if (action.channel === 'whatsapp') { runWhatsAppCommandAction(actionButton.dataset.messageId, action); return; }
     if (action.type === 'prepare_quote_change') {
       closeCopilotPanel(); closeModal();
       fetch('/api/copilot/proposals/redeem', { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ proposalId: action.proposalId }) })

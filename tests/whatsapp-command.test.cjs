@@ -1,0 +1,63 @@
+'use strict';
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const { normalizeWhatsAppCommandReply } = require('../server/whatsapp-command');
+
+test('WhatsApp command reply accepts a safe answer without a proposed action', () => {
+  assert.deepEqual(normalizeWhatsAppCommandReply({ answer: 'Open your project list.', actions: [] }), {
+    answer: 'Open your project list.',
+    action: null
+  });
+});
+
+test('WhatsApp command reply accepts one allowlisted navigation proposal', () => {
+  assert.deepEqual(normalizeWhatsAppCommandReply({
+    answer: 'I can open your inventory.',
+    actions: [{
+      type: 'navigate', projectId: null, view: 'catalog', label: 'Open inventory',
+      edits: null, profileField: null, profileValue: null
+    }]
+  }), {
+    answer: 'I can open your inventory.',
+    action: {
+      type: 'navigate', projectId: null, view: 'catalog', label: 'Open inventory',
+      edits: null, profileField: null, profileValue: null
+    }
+  });
+});
+
+test('WhatsApp command reply rejects multiple actions and unlisted fields', () => {
+  const action = {
+    type: 'navigate', projectId: null, view: 'home', label: 'Open workspace',
+    edits: null, profileField: null, profileValue: null
+  };
+  assert.throws(() => normalizeWhatsAppCommandReply({ answer: 'Done.', actions: [action, action] }), /unsupported structure/);
+  assert.throws(() => normalizeWhatsAppCommandReply({
+    answer: 'Done.',
+    actions: [{ ...action, executeNow: true }]
+  }), /unsupported structure/);
+});
+
+test('WhatsApp command reply rejects unsupported destinations and malformed quote edits', () => {
+  const action = {
+    type: 'navigate', projectId: null, view: 'external_url', label: 'Open a link',
+    edits: null, profileField: null, profileValue: null
+  };
+  assert.throws(() => normalizeWhatsAppCommandReply({ answer: 'Open it.', actions: [action] }), /invalid/);
+
+  assert.throws(() => normalizeWhatsAppCommandReply({
+    answer: 'I can change the quote.',
+    actions: [{
+      type: 'prepare_quote_change', projectId: 'project-1', view: null, label: 'Review quote',
+      edits: [{ operation: 'set_quantity', catalogId: 'item-1', quantity: 'all' }],
+      profileField: null, profileValue: null
+    }]
+  }), /quote line change is invalid/);
+});
+
+test('WhatsApp command reply strips control characters and caps answer length', () => {
+  const normalized = normalizeWhatsAppCommandReply({ answer: 'Use\nthis\tlink.', actions: [] });
+  assert.equal(normalized.answer, 'Use this link.');
+  assert.throws(() => normalizeWhatsAppCommandReply({ answer: 'x'.repeat(1001), actions: [] }), /too long/);
+});

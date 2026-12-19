@@ -7,7 +7,7 @@
   let linkedWhatsAppDraftTimer = null;
   let linkedWhatsAppDraftAttempts = 0;
   function openLinkedWhatsAppDraft() {
-    const id = location.hash.match(/^#whatsapp-draft=([A-Za-z0-9._-]{8,200})$/)?.[1] || '';
+    const id = location.hash.match(/^#whatsapp-(?:draft|command)=([A-Za-z0-9._-]{8,200})$/)?.[1] || '';
     if (!id) { linkedWhatsAppDraftId = ''; linkedWhatsAppDraftAttempts = 0; return; }
     if (id !== linkedWhatsAppDraftId) { linkedWhatsAppDraftId = id; linkedWhatsAppDraftAttempts = 0; }
     if (!activeInstaller || portalMode) return;
@@ -70,12 +70,13 @@
     const consent = !!data.aiConsentAccepted;
     const autoDraftEnabled = !!data.autoDraftEnabled;
     const automaticDraftMarkup = consent ? `<div class="today-wa-auto-draft"><p><strong>Automatic mode is optional.</strong> When enabled, each new message from your verified business number is sent to the AI provider for draft preparation. Sunwise replies with a link to review it. No project, quote, or invoice is created or sent automatically.</p><button type="button" class="${autoDraftEnabled ? 'button-quiet' : 'button-secondary'}" data-action="toggle-whatsapp-auto-draft" data-enabled="${autoDraftEnabled ? 'true' : 'false'}" ${!data.autoDraftAvailable ? 'disabled title="Configure WhatsApp intake and replies, an AI provider, a public workspace URL, and a verified business phone first."' : ''}>${autoDraftEnabled ? 'Turn off automatic drafts' : 'Turn on automatic drafts'}</button>${data.autoDraftAvailable ? '' : '<small>Automatic drafts need WhatsApp intake and replies, an AI provider, a public workspace URL, and a verified business phone.</small>'}</div>` : '';
-    const consentMarkup = `<section class="today-wa-ai-consent" aria-label="WhatsApp AI survey consent"><div><strong>AI survey drafts</strong><p>Optional. When you prepare a draft manually, the WhatsApp message or messages you select—including customer or site details—are sent to the configured AI provider. You can separately enable automatic drafts for new messages. Every draft needs your review before a project or quotation is created. Revoking consent stops automatic drafts and removes saved AI drafts.</p>${data.aiConfigured ? '' : '<small>AI survey drafts are unavailable until an AI provider key is configured.</small>'}${automaticDraftMarkup}</div><button type="button" class="${consent ? 'button-quiet' : 'button-secondary'}" data-action="${consent ? 'revoke-whatsapp-ai' : 'enable-whatsapp-ai'}" ${!data.aiConfigured && !consent ? 'disabled title="Configure the AI provider first."' : ''}>${consent ? 'Revoke AI consent' : 'Enable AI survey drafts'}</button></section>`;
+    const consentMarkup = `<section class="today-wa-ai-consent" aria-label="WhatsApp AI processing consent"><div><strong>AI survey drafts and command suggestions</strong><p>Optional. When you prepare a response, the selected WhatsApp message and limited project, inventory, specifications, and customer-facing prices may be sent to the configured AI provider. Message text is sent as written, so leave out details you do not want processed. Account contact fields, internal purchase costs, government IDs, payment details, and journal photos are excluded from workspace context. AI may prepare one review step; it never saves a quote, changes inventory or account details, issues an invoice, or records a payment. You can separately enable automatic survey drafts. Revoking consent removes saved AI drafts and command proposals.</p>${data.aiConfigured ? '' : '<small>WhatsApp AI assistance is unavailable until an AI provider key is configured.</small>'}${automaticDraftMarkup}</div><button type="button" class="${consent ? 'button-quiet' : 'button-secondary'}" data-action="${consent ? 'revoke-whatsapp-ai' : 'enable-whatsapp-ai'}" ${!data.aiConfigured && !consent ? 'disabled title="Configure the AI provider first."' : ''}>${consent ? 'Revoke AI consent' : 'Enable WhatsApp AI'}</button></section>`;
     const messages = Array.isArray(data.messages) ? data.messages : [];
     whatsappInboxMessageOrder = messages.map(item => item.id);
     const availableIds = new Set(whatsappInboxMessageOrder);
     for (const id of selectedWhatsAppMessageIds) if (!availableIds.has(id)) selectedWhatsAppMessageIds.delete(id);
     window.__sunwiseWhatsAppSurveyDrafts = Object.fromEntries(messages.filter(item => item.surveyDraft?.draft).map(item => [item.id, item.surveyDraft.draft]));
+    window.__sunwiseWhatsAppCommandActions = Object.fromEntries(messages.filter(item => item.commandDraft).map(item => [item.id, item.commandDraft]));
     whatsappInboxCount = messages.filter(item => item.status !== 'reviewed').length;
     if (!messages.length) {
       slot.innerHTML = `${consentMarkup}<div class="empty-state">No WhatsApp messages yet.${data.replyConfigured ? '' : ' Message replies also need the Cloud API access token configured.'}</div>`;
@@ -87,6 +88,7 @@
       const stamp = Date.parse(item.receivedAt || '');
       const when = Number.isFinite(stamp) ? new Date(stamp).toLocaleString('en-NG', { dateStyle: 'medium', timeStyle: 'short', timeZone: 'Africa/Lagos' }) : 'Received';
       const survey = item.surveyDraft?.draft;
+      const command = item.commandDraft;
       const autoStatus = item.autoSurveyDraft?.status;
       const autoStatusText = autoStatus === 'queued' ? 'Automatic draft is queued.'
         : autoStatus === 'extracting' ? 'Sunwise is preparing an automatic survey draft…'
@@ -107,8 +109,11 @@
         ? `<p>Backup window stated: ${String(backupWindow.start).padStart(2, '0')}:00–${String(backupWindow.end).padStart(2, '0')}:00. Confirm it in the survey.</p>`
         : '<small>Backup window not stated. The survey form default will be used until you set or confirm the start and end times.</small>';
       const surveyMarkup = survey ? `<div class="today-wa-survey-draft"><strong>AI survey draft · review required</strong><p>${esc(survey.customerName || 'Customer name not stated')}${survey.city || survey.state ? ` · ${esc([survey.city, survey.state].filter(Boolean).join(', '))}` : ''}</p>${backupWindowMarkup}${survey.appliances?.length ? `<ul>${survey.appliances.map(appliance => `<li>${appliance.qty == null ? 'Quantity not stated' : `× ${esc(appliance.qty)}`} ${esc(appliance.name)} · ${appliance.watts == null ? 'Wattage unknown' : `${esc(appliance.watts)} W`} · ${appliance.hoursPerDay == null ? 'Daily hours unknown' : `${esc(appliance.hoursPerDay)} h/day`} · ${appliance.backupHours == null ? 'Backup hours unknown' : `${esc(appliance.backupHours)} h backup`}</li>`).join('')}</ul>` : '<p>No appliance quantities were confidently identified. Add the survey details manually.</p>'}${item.surveyDraft.missing?.length ? `<small>Still needed: ${esc(item.surveyDraft.missing.join(', '))}.</small>` : '<small>Confirm every detail before creating a project.</small>'}<small>Prepared from ${Number(item.surveyDraft.sourceMessageCount) || 1} selected message${(Number(item.surveyDraft.sourceMessageCount) || 1) === 1 ? '' : 's'}.</small><div class="today-wa-draft-actions"><button type="button" class="button-secondary" data-action="use-whatsapp-survey-draft" data-id="${esc(item.id)}">Review in new survey</button></div></div>` : '';
+      const commandReplyLabel = ({ not_sent: 'The review link was not sent. Open and review the response here.', sending: 'Sending the review link to WhatsApp…', accepted: 'WhatsApp accepted the review link', sent: 'WhatsApp sent the review link', delivered: 'WhatsApp delivered the review link', read: 'The review link was read on WhatsApp', failed: 'WhatsApp could not confirm the review link was sent' })[command?.replyStatus];
+      const commandMarkup = command ? `<div class="today-wa-survey-draft today-wa-command-draft"><strong>Sunwise response · review required</strong><p>${esc(command.answer)}</p>${commandReplyLabel ? `<small role="status">${esc(commandReplyLabel)}</small>` : ''}${command.action ? `<div class="today-wa-draft-actions"><button type="button" class="button-secondary" data-action="run-whatsapp-command-action" data-id="${esc(item.id)}">${esc(command.action.label || 'Review suggested step')}</button></div>` : command.redeemed ? '<small>This suggestion was opened. Continue in the quote or account review workflow.</small>' : '<small>No action was prepared. Clarify the request in a new WhatsApp message.</small>'}<small>This response is available for 15 minutes. Nothing is saved until you review and confirm in Sunwise.</small></div>` : '';
       const selectMarkup = consent ? `<label class="today-wa-select"><input type="checkbox" data-wa-select-id="${esc(item.id)}" ${selectedWhatsAppMessageIds.has(item.id) ? 'checked' : ''}><span>Include in survey draft</span></label>` : '';
       const prepare = consent && !survey && !['queued', 'extracting', 'replying'].includes(autoStatus) ? `<button type="button" class="button-secondary" data-action="prepare-whatsapp-survey" data-id="${esc(item.id)}">Prepare survey draft with AI</button>` : '';
+      const prepareCommand = consent && !command ? `<button type="button" class="button-secondary" data-action="prepare-whatsapp-command" data-id="${esc(item.id)}">Ask Sunwise about this message</button>` : '';
       const markReviewed = item.status === 'reviewed' ? '' : `<button type="button" class="button-quiet" data-action="review-whatsapp-message" data-id="${esc(item.id)}">Mark reviewed</button>`;
       const acknowledgementLabels = {
         accepted: 'Sunwise reply accepted by WhatsApp', sent: 'Sunwise reply sent',
@@ -120,7 +125,7 @@
         ? `<small class="today-wa-delivery-status delivery-${esc(item.acknowledgementStatus)}" role="status">${esc(acknowledgement)}</small>` : '';
       const retryAcknowledgement = item.canRetryAcknowledgement
         ? `<button type="button" class="button-secondary" data-action="retry-whatsapp-acknowledgement" data-id="${esc(item.id)}">Retry reply once</button>` : '';
-      return `<article id="whatsapp-message-${esc(item.id)}" class="today-whatsapp-message"><div class="today-whatsapp-message-head"><strong>${item.status === 'reviewed' ? 'Reviewed' : 'Needs review'}</strong><small>${esc(when)}</small></div><p>${esc(item.message)}</p>${acknowledgementMarkup}${autoStatusMarkup}${selectMarkup}<div class="today-wa-message-actions">${prepare}${retryAcknowledgement}${markReviewed}</div>${surveyMarkup}</article>`;
+      return `<article id="whatsapp-message-${esc(item.id)}" class="today-whatsapp-message"><div class="today-whatsapp-message-head"><strong>${item.status === 'reviewed' ? 'Reviewed' : 'Needs review'}</strong><small>${esc(when)}</small></div><p>${esc(item.message)}</p>${acknowledgementMarkup}${autoStatusMarkup}${selectMarkup}<div class="today-wa-message-actions">${prepareCommand}${prepare}${retryAcknowledgement}${markReviewed}</div>${commandMarkup}${surveyMarkup}</article>`;
     }).join('')}`;
   }
 
@@ -162,8 +167,33 @@
     const revoke = event.target.closest('[data-action="revoke-whatsapp-ai"]');
     const toggleAutoDraft = event.target.closest('[data-action="toggle-whatsapp-auto-draft"]');
     const prepare = event.target.closest('[data-action="prepare-whatsapp-survey"]');
+    const prepareCommand = event.target.closest('[data-action="prepare-whatsapp-command"]');
+    const runCommand = event.target.closest('[data-action="run-whatsapp-command-action"]');
     const prepareBatch = event.target.closest('[data-action="prepare-whatsapp-batch"]');
     const useDraft = event.target.closest('[data-action="use-whatsapp-survey-draft"]');
+    if (prepareCommand) {
+      prepareCommand.disabled = true;
+      const finish = SunwiseFeedback.beginButton(prepareCommand, 'Preparing response…');
+      try {
+        const response = await fetch(`/api/whatsapp/inbox/${encodeURIComponent(prepareCommand.dataset.id)}/prepare-command`, {
+          method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({})
+        });
+        const result = await response.json().catch(() => ({}));
+        if (!response.ok) throw new Error(result.error || 'Could not prepare a WhatsApp response.');
+        toast('Sunwise response is ready for review.');
+        await refreshWhatsAppInbox();
+      } catch (error) {
+        toast(error.message || 'Could not prepare a WhatsApp response.', true);
+      } finally { finish(); if (prepareCommand.isConnected) prepareCommand.disabled = false; }
+      return;
+    }
+    if (runCommand) {
+      const command = window.__sunwiseWhatsAppCommandActions?.[runCommand.dataset.id];
+      if (!command?.action || typeof window.runSunwiseWhatsAppCommandAction !== 'function') return toast('This suggestion is unavailable. Prepare it again from the WhatsApp inbox.', true);
+      await window.runSunwiseWhatsAppCommandAction(runCommand.dataset.id, command.action);
+      await refreshWhatsAppInbox();
+      return;
+    }
     if (enable || revoke) {
       const button = enable || revoke;
       button.disabled = true;

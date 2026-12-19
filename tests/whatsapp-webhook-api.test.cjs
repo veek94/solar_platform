@@ -50,6 +50,14 @@ test('WhatsApp webhook verifies Meta callbacks, saves only verified senders once
   let sendEarlyFailureCallback = false;
   let failNextWhatsAppReply = false;
   let failNextSurveyReply = false;
+  let generatedCommand = {
+    answer: 'I can prepare this quote change for review. Nothing has been saved yet.',
+    actions: [{
+      type: 'prepare_quote_change', projectId: 'project-command-001', view: null, label: 'Review updated quote',
+      edits: [{ operation: 'set_quantity', catalogId: 'catalog-inverter-001', quantity: 2 }],
+      profileField: null, profileValue: null
+    }]
+  };
   const makeStatusPayload = (messageId, status, timestamp = Math.floor(Date.now() / 1000), phoneNumberId = '1234567890') => Buffer.from(JSON.stringify({
     object: 'whatsapp_business_account',
     entry: [{ changes: [{ field: 'messages', value: {
@@ -73,7 +81,8 @@ test('WhatsApp webhook verifies Meta callbacks, saves only verified senders once
     req.on('end', () => {
       providerRequest = { headers: req.headers, body: JSON.parse(body) };
       res.writeHead(200, { 'Content-Type': 'application/json' });
-      res.end(JSON.stringify({ status: 'completed', output_text: JSON.stringify(generatedDraft) }));
+      const formatName = providerRequest.body.text?.format?.name;
+      res.end(JSON.stringify({ status: 'completed', output_text: JSON.stringify(formatName === 'sunwise_whatsapp_command' ? generatedCommand : generatedDraft) }));
     });
   });
   const aiPort = await listen(aiMock);
@@ -131,7 +140,16 @@ test('WhatsApp webhook verifies Meta callbacks, saves only verified senders once
       id: installerId, name: 'Test Installer', email: 'installer@example.test',
       businessProfile: { businessName: 'Test Solar', phone: verifiedPhone },
       contactVerification: { phone: { number: verifiedPhone, verifiedAt: '2026-12-01T00:00:00.000Z' } },
-      workspace: { projects: [], catalog: [], invoices: [] }
+      workspace: {
+        projects: [{
+          id: 'project-command-001', name: 'Command Review Project', status: 'Survey complete',
+          customerName: 'Private Customer', customerPhone: '+2348031234567', quoteRevision: 3,
+          design: {},
+          items: [{ catalogId: 'catalog-inverter-001', category: 'Inverter', label: 'Test 1 kVA inverter', qty: 1, price: 100000, cost: 70000 }]
+        }],
+        catalog: [{ id: 'catalog-inverter-001', category: 'Inverter', brand: 'Test Brand', name: '1 kVA inverter', spec: '48 V', capacity: 1, unit: 'kVA', warrantyYears: 3, stock: 'In stock', price: 100000, cost: 70000 }],
+        invoices: []
+      }
     }],
     sessions: [{ hash: createHash('sha256').update(sessionToken).digest('hex'), installerId, expires: Date.now() + 60_000 }]
   }, encryptionKey), { mode: 0o600 });
@@ -224,12 +242,45 @@ test('WhatsApp webhook verifies Meta callbacks, saves only verified senders once
     const preparePath = `${url}/api/whatsapp/inbox/wamid.first-message-001/prepare-survey`;
     const deniedBeforeConsent = await fetch(preparePath, { method: 'POST', headers: requestHeaders, body: '{}' });
     assert.equal(deniedBeforeConsent.status, 403);
+    const commandPath = `${url}/api/whatsapp/inbox/wamid.first-message-001/prepare-command`;
+    const commandDeniedBeforeConsent = await fetch(commandPath, { method: 'POST', headers: requestHeaders, body: '{}' });
+    assert.equal(commandDeniedBeforeConsent.status, 403);
     assert.equal(providerRequest, undefined);
     const consentResponse = await fetch(`${url}/api/whatsapp/ai-consent`, {
       method: 'POST', headers: requestHeaders, body: JSON.stringify({ accepted: true })
     });
     assert.equal(consentResponse.status, 200);
-    assert.deepEqual(await consentResponse.json(), { ok: true, aiConsentAccepted: true, aiConsentVersion: '2026-12-v1' });
+    assert.deepEqual(await consentResponse.json(), { ok: true, aiConsentAccepted: true, aiConsentVersion: '2026-12-v2' });
+    const commandPrepared = await fetch(commandPath, { method: 'POST', headers: requestHeaders, body: JSON.stringify({ projectId: 'project-command-001' }) });
+    assert.equal(commandPrepared.status, 200, 'the command route is available after the consent request above');
+    const commandResult = await commandPrepared.json();
+    assert.equal(commandResult.commandDraft.action.type, 'prepare_quote_change');
+    assert.equal(Object.hasOwn(commandResult.commandDraft.action, 'proposalId'), false, 'proposal tokens are never returned to the browser');
+    assert.equal(commandResult.commandDraft.replyStatus, 'accepted');
+    assert.match(outboundTexts.at(-1), /workspace#whatsapp-command=wamid\.first-message-001/);
+    const repliesAfterCommand = outboundReplyCount;
+    assert.equal((await fetch(commandPath, { method: 'POST', headers: requestHeaders, body: '{}' })).status, 200);
+    assert.equal(outboundReplyCount, repliesAfterCommand, 'repeated command preparation does not send duplicate replies');
+    const commandInput = JSON.stringify(providerRequest.body.input);
+    assert.match(commandInput, /catalog-inverter-001/);
+    assert.doesNotMatch(commandInput, /70000|Private Customer|\+2348031234567/);
+    inboxResponse = await fetch(`${url}/api/whatsapp/inbox`, { headers: cookie });
+    inbox = await inboxResponse.json();
+    const visibleCommand = inbox.messages.find(item => item.id === 'wamid.first-message-001').commandDraft;
+    assert.equal(visibleCommand.action.label, 'Review prepared quote');
+    assert.equal(Object.hasOwn(visibleCommand, 'proposal'), false, 'private quote proposal records stay server-side');
+    const commandRedeemPath = `${url}/api/whatsapp/inbox/wamid.first-message-001/command-proposals/redeem`;
+    const commandRedeemed = await fetch(commandRedeemPath, { method: 'POST', headers: requestHeaders, body: '{}' });
+    assert.equal(commandRedeemed.status, 200);
+    const quoteProposal = await commandRedeemed.json();
+    assert.equal(quoteProposal.kind, 'quote_change');
+    assert.equal(quoteProposal.items[0].qty, 2);
+    const unchangedWorkspace = await fetch(`${url}/api/workspace`, { headers: cookie }).then(response => response.json());
+    assert.equal(unchangedWorkspace.workspace.projects.find(item => item.id === 'project-command-001').items[0].qty, 1, 'opening the proposal never saves its quote changes');
+    assert.equal((await fetch(commandRedeemPath, { method: 'POST', headers: requestHeaders, body: '{}' })).status, 410, 'command proposals are single-use');
+    const redeemedInbox = await fetch(`${url}/api/whatsapp/inbox`, { headers: cookie }).then(response => response.json());
+    assert.equal(redeemedInbox.messages.find(item => item.id === 'wamid.first-message-001').commandDraft.action, null);
+    assert.equal(redeemedInbox.messages.find(item => item.id === 'wamid.first-message-001').commandDraft.redeemed, true);
     const preparedResponse = await fetch(preparePath, { method: 'POST', headers: requestHeaders, body: '{}' });
     assert.equal(preparedResponse.status, 200);
     const prepared = await preparedResponse.json();
@@ -284,6 +335,7 @@ test('WhatsApp webhook verifies Meta callbacks, saves only verified senders once
     inbox = await inboxResponse.json();
     assert.equal(inbox.aiConsentAccepted, false);
     assert.equal(inbox.messages.find(item => item.id === 'wamid.first-message-001').surveyDraft, null);
+    assert.equal(inbox.messages.find(item => item.id === 'wamid.first-message-001').commandDraft, null, 'revoking consent removes saved command proposals');
 
     const unverified = await postWebhook(makePayload('wamid.unverified-001', '2348010000000'));
     assert.equal(unverified.status, 200);

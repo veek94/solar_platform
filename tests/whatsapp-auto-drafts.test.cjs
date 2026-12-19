@@ -7,7 +7,7 @@ const {
   cancelAutomaticDrafts, createWhatsAppAutoDraftWorker
 } = require('../server/whatsapp-auto-drafts');
 
-const CONSENT = '2026-12-v1';
+const CONSENT = '2026-12-v2';
 const PHONE = '+2348031234567';
 const normalizePhone = value => typeof value === 'string' && /^\+?[1-9]\d{7,14}$/.test(value.trim())
   ? (value.trim().startsWith('+') ? value.trim() : `+${value.trim()}`) : '';

@@ -16,6 +16,7 @@ test('Today render adds accepted-quote and invoice actions with reviewable Whats
   const clickHandlers = [];
   let projectForm = null;
   let newProjectCalls = 0;
+  let commandActionOpened = null;
   const toastMessages = [];
   const linkedDraftCard = { scrollIntoView() { linkedDraftScrolled = true; }, classList: { add(name) { this.lastAdded = name; } } };
   const shareOutput = { html: '', querySelector: () => null, insertAdjacentHTML(_where, html) { this.html += html; } };
@@ -35,6 +36,7 @@ test('Today render adds accepted-quote and invoice actions with reviewable Whats
     SunwiseAppHandlers: handlers,
     addEventListener() {},
     SunwiseTodayQueue: todayQueue,
+    runSunwiseWhatsAppCommandAction: (messageId, action) => { commandActionOpened = { messageId, action }; },
     SunwiseEngineeringUtils: {
       normalizeNgPhone: phone => phone,
       whatsappLink: (phone, message) => `https://wa.me/${phone}?text=${encodeURIComponent(message)}`
@@ -81,7 +83,7 @@ test('Today render adds accepted-quote and invoice actions with reviewable Whats
       receiveConfigured: true, replyConfigured: true, aiConfigured: true, aiConsentAccepted: true,
       autoDraftAvailable: true, autoDraftEnabled: true,
       messages: [
-        { id: 'wamid.survey-message-one', message: 'Two freezers on backup', receivedAt: '2026-12-16T10:00:00.000Z', status: 'new', acknowledgementStatus: 'delivered', surveyDraft: null },
+        { id: 'wamid.survey-message-one', message: 'Two freezers on backup', receivedAt: '2026-12-16T10:00:00.000Z', status: 'new', acknowledgementStatus: 'delivered', surveyDraft: null, commandDraft: { answer: 'I can open your project for review.', action: { type: 'open_project', projectId: 'accepted-1', view: null, label: 'Open Accepted install', channel: 'whatsapp' }, createdAt: '2026-12-16T10:00:01.000Z', expiresAt: '2026-12-16T10:15:01.000Z', replyStatus: 'delivered' } },
         { id: 'wamid.survey-message-failed', message: 'Please confirm receipt', receivedAt: '2026-12-16T10:02:00.000Z', status: 'new', acknowledgementStatus: 'failed', canRetryAcknowledgement: true, surveyDraft: null },
         { id: 'wamid.survey-message-two', message: 'Each freezer is 300 watts', receivedAt: '2026-12-16T10:01:00.000Z', status: 'new', surveyDraft: null },
         { id: 'wamid.survey-message-auto', message: 'One freezer for the shop', receivedAt: '2026-12-16T10:03:00.000Z', status: 'new', autoSurveyDraft: { status: 'complete', replyStatus: 'delivered' }, surveyDraft: { draft: { customerName: null, customerPhone: null, projectName: null, address: null, city: null, state: null, backupWindow: { start: 18, end: 6 }, appliances: [] }, missing: ['Freezer wattage'], sourceMessageCount: 1 } },
@@ -121,6 +123,14 @@ test('Today render adds accepted-quote and invoice actions with reviewable Whats
   assert.match(inboxSlot.innerHTML, /Prepare selected messages as one survey/);
   assert.match(inboxSlot.innerHTML, /Backup window stated: 18:00–06:00/);
   assert.match(inboxSlot.innerHTML, /Backup window not stated/);
+  assert.match(inboxSlot.innerHTML, /AI survey drafts and command suggestions/);
+  assert.match(inboxSlot.innerHTML, /Sunwise response · review required/);
+  assert.match(inboxSlot.innerHTML, /Ask Sunwise about this message/);
+
+  const commandButton = { dataset: { id: 'wamid.survey-message-one' } };
+  await clickHandlers[0]({ target: { closest: selector => selector === '[data-action="run-whatsapp-command-action"]' ? commandButton : null } });
+  assert.equal(commandActionOpened.messageId, 'wamid.survey-message-one');
+  assert.equal(commandActionOpened.action.type, 'open_project');
 
   const draftButton = { dataset: { id: 'wamid.survey-message-auto' } };
   assert.ok(window.__sunwiseWhatsAppSurveyDrafts?.[draftButton.dataset.id]);

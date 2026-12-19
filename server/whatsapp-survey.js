@@ -1,6 +1,6 @@
 'use strict';
 
-const WHATSAPP_AI_CONSENT_VERSION = '2026-12-v1';
+const WHATSAPP_AI_CONSENT_VERSION = '2026-12-v2';
 const { normalizeBackupWindow } = require('./agent-survey');
 
 const surveyDraftSchema = Object.freeze({
