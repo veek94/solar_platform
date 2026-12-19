@@ -408,7 +408,7 @@
       if (!files.length || !form.elements.consent.checked) { toast('Choose at least one file and confirm the AI data notice.', true); return; }
       if (files.reduce((sum, entry) => sum + entry.file.size, 0) > 24 * 1024 * 1024) { toast('Choose files with a combined size no larger than 24 MB.', true); return; }
       const button = document.querySelector('#modal-root button[form="catalog-import-form"]'); if (button) button.disabled = true;
-      const finish = SunwiseFeedback.beginButton(button, 'Extracting catalog…');
+      const finish = SunwiseFeedback.beginButton(button, 'Reading catalog… this can take a few minutes');
       try {
         const response = await fetch('/api/catalog/import-preview', { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ files: await Promise.all(files.map(async entry => ({ role: entry.role, name: entry.file.name, contentType: entry.file.type, data: await fileBase64(entry.file) }))), consent: true }) });
         const result = await response.json(); if (!response.ok) throw new Error(result.error || 'Could not prepare the catalog import.');

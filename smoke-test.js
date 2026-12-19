@@ -1207,7 +1207,8 @@ test('AI features fail closed when no provider key is configured and load only i
   const serverSource = fs.readFileSync(path.join(root, 'server.js'), 'utf8');
   const featureSource = fs.readFileSync(path.join(root, 'workspace-features.js'), 'utf8');
   assert.match(serverSource, /store:\s*false/, 'AI requests should not store response state with the provider');
-  assert.match(serverSource, /sunwise_catalog_import',\s*\{\s*maxOutputTokens:\s*8000,\s*timeoutMs:\s*75_000,\s*installerId:\s*installer\.id,\s*cacheTtlMs:\s*aiResponseCacheTtlMs\s*\}/, 'catalog extraction gets a longer timeout, installer-scoped spend limit, and identical-upload retry cache');
+  assert.match(serverSource, /catalogImportTimeoutMs\(process\.env\.CATALOG_IMPORT_TIMEOUT_MS/, 'catalog extraction timeout is configurable and bounded');
+  assert.match(serverSource, /sunwise_catalog_import',\s*\{\s*maxOutputTokens:\s*8000,\s*timeoutMs:\s*catalogImportTimeout,\s*installerId:\s*installer\.id,\s*cacheTtlMs:\s*aiResponseCacheTtlMs\s*\}/, 'catalog extraction gets an extended timeout, installer-scoped spend limit, and identical-upload retry cache');
   assert.match(featureSource, /identical requests may be cached for up to 24 hours in this encrypted workspace/i, 'the explicit file-processing consent explains the temporary retry cache');
   assert.match(serverSource, /responses\/input_tokens/, 'AI input is counted before generating provider-billed output');
   assert.match(serverSource, /max_tool_calls:\s*3/, 'datasheet lookup bounds provider web-search calls');
