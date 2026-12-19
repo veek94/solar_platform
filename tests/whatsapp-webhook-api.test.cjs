@@ -63,6 +63,7 @@ test('WhatsApp webhook verifies Meta callbacks, saves only verified senders once
   const generatedDraft = {
     customerName: 'Amina Yusuf', customerPhone: null, projectName: null, address: null,
     city: 'Lagos', state: 'Lagos',
+    backupWindow: { start: null, end: null },
     appliances: [{ name: 'Freezer', qty: 2, watts: null, hoursPerDay: null, backupHours: null }]
   };
   const aiMock = http.createServer((req, res) => {

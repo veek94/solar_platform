@@ -13,6 +13,10 @@ test('Today render adds accepted-quote and invoice actions with reviewable Whats
   let linkedDraftScrolled = false;
   let replacedHistoryUrl = '';
   let viewChanges = 0;
+  const clickHandlers = [];
+  let projectForm = null;
+  let newProjectCalls = 0;
+  const toastMessages = [];
   const linkedDraftCard = { scrollIntoView() { linkedDraftScrolled = true; }, classList: { add(name) { this.lastAdded = name; } } };
   const shareOutput = { html: '', querySelector: () => null, insertAdjacentHTML(_where, html) { this.html += html; } };
   const db = {
@@ -39,9 +43,10 @@ test('Today render adds accepted-quote and invoice actions with reviewable Whats
   const context = {
     window,
     document: {
-      querySelector: selector => ({ '#app-content': appContent, '#crumb-current': crumb, '#today-count': badge, '#today-whatsapp-inbox': inboxSlot, '.share-link-output': shareOutput })[selector] || null,
+      querySelector: selector => selector === '#new-project-form' ? projectForm : ({ '#app-content': appContent, '#crumb-current': crumb, '#today-count': badge, '#today-whatsapp-inbox': inboxSlot, '.share-link-output': shareOutput })[selector] || null,
       getElementById: id => id === 'whatsapp-message-wamid.survey-message-auto' ? linkedDraftCard : null,
-      addEventListener() {}
+      addEventListener(type, handler) { if (type === 'click') clickHandlers.push(handler); },
+      createElement: () => ({ className: '', innerHTML: '', textContent: '' })
     },
     location: { hash: '#whatsapp-draft=wamid.survey-message-auto', pathname: '/workspace', search: '' },
     history: { state: null, replaceState(_state, _title, url) { replacedHistoryUrl = url; } },
@@ -53,6 +58,22 @@ test('Today render adds accepted-quote and invoice actions with reviewable Whats
     setView(view) { context.currentView = view; viewChanges++; },
     currentShareProjectId: 'accepted-1',
     currentShareUrl: 'https://example.test/customer/opaque-token',
+    newProjectModal() {
+      newProjectCalls++;
+      const applianceList = { innerHTML: '' }, preview = { innerHTML: '' };
+      projectForm = {
+        id: 'new-project-form', dataset: {},
+        elements: {
+          customer: { value: '' }, phone: { value: '' }, name: { value: '' }, address: { value: '' }, city: { value: '' },
+          state: { value: '', options: [{ value: 'Lagos' }] }, backupStart: { value: '0' }, backupEnd: { value: '24' }
+        },
+        querySelector: selector => selector === '.appliance-list' ? applianceList : selector === '#sizing-preview' ? preview : null,
+        prepend(notice) { this.notice = notice; }
+      };
+    },
+    requestAnimationFrame(callback) { callback(); },
+    applianceRow: () => '<div class="appliance-item"></div>',
+    toast(message) { toastMessages.push(message); },
     detailTab: 'overview',
     portalMode: false,
     apiMode: true,
@@ -63,7 +84,8 @@ test('Today render adds accepted-quote and invoice actions with reviewable Whats
         { id: 'wamid.survey-message-one', message: 'Two freezers on backup', receivedAt: '2026-12-16T10:00:00.000Z', status: 'new', acknowledgementStatus: 'delivered', surveyDraft: null },
         { id: 'wamid.survey-message-failed', message: 'Please confirm receipt', receivedAt: '2026-12-16T10:02:00.000Z', status: 'new', acknowledgementStatus: 'failed', canRetryAcknowledgement: true, surveyDraft: null },
         { id: 'wamid.survey-message-two', message: 'Each freezer is 300 watts', receivedAt: '2026-12-16T10:01:00.000Z', status: 'new', surveyDraft: null },
-        { id: 'wamid.survey-message-auto', message: 'One freezer for the shop', receivedAt: '2026-12-16T10:03:00.000Z', status: 'new', autoSurveyDraft: { status: 'complete', replyStatus: 'delivered' }, surveyDraft: { draft: { customerName: null, customerPhone: null, projectName: null, address: null, city: null, state: null, appliances: [] }, missing: ['Freezer wattage'], sourceMessageCount: 1 } }
+        { id: 'wamid.survey-message-auto', message: 'One freezer for the shop', receivedAt: '2026-12-16T10:03:00.000Z', status: 'new', autoSurveyDraft: { status: 'complete', replyStatus: 'delivered' }, surveyDraft: { draft: { customerName: null, customerPhone: null, projectName: null, address: null, city: null, state: null, backupWindow: { start: 18, end: 6 }, appliances: [] }, missing: ['Freezer wattage'], sourceMessageCount: 1 } },
+        { id: 'wamid.survey-message-window-unknown', message: 'One freezer; backup needed', receivedAt: '2026-12-16T10:04:00.000Z', status: 'new', surveyDraft: { draft: { customerName: null, customerPhone: null, projectName: null, address: null, city: null, state: null, backupWindow: { start: null, end: null }, appliances: [] }, missing: ['backup window start and end'], sourceMessageCount: 1 } }
       ]
     }) }),
     pageHead: () => '<header>Today</header>',
@@ -97,6 +119,18 @@ test('Today render adds accepted-quote and invoice actions with reviewable Whats
   assert.match(inboxSlot.innerHTML, /data-wa-select-id="wamid\.survey-message-one"/);
   assert.match(inboxSlot.innerHTML, /data-wa-select-id="wamid\.survey-message-two"/);
   assert.match(inboxSlot.innerHTML, /Prepare selected messages as one survey/);
+  assert.match(inboxSlot.innerHTML, /Backup window stated: 18:00–06:00/);
+  assert.match(inboxSlot.innerHTML, /Backup window not stated/);
+
+  const draftButton = { dataset: { id: 'wamid.survey-message-auto' } };
+  assert.ok(window.__sunwiseWhatsAppSurveyDrafts?.[draftButton.dataset.id]);
+  await clickHandlers[0]({ target: { closest: selector => selector === '[data-action="use-whatsapp-survey-draft"]' ? draftButton : null } });
+  assert.deepEqual(toastMessages, []);
+  assert.equal(newProjectCalls, 1);
+  assert.equal(projectForm.elements.backupStart.value, '18');
+  assert.equal(projectForm.elements.backupEnd.value, '6');
+  assert.equal(projectForm.dataset.backupWindowCustomized, 'true');
+  assert.match(projectForm.notice.innerHTML, /Confirm the extracted backup start and end times/);
 
   handlers.renderProjectModal(db.projects[0]);
   assert.match(shareOutput.html, /Share via WhatsApp/);

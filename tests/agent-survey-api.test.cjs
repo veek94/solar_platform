@@ -34,6 +34,7 @@ test('manual Ask Sunwise survey drafts require consent, stay tenant-scoped, and 
   const port = await freePort();
   const surveyDraft = {
     projectName: 'Ajah home', city: 'Ajah', state: 'Lagos', type: 'Residential',
+    backupWindow: { start: 18, end: 6 },
     appliances: [{ name: 'Freezer', qty: 2, watts: 180, hoursPerDay: 8, backupHours: 5 }]
   };
   let generatedRequest;
@@ -86,7 +87,7 @@ test('manual Ask Sunwise survey drafts require consent, stay tenant-scoped, and 
 
   try {
     await waitForServer(url, child);
-    const notes = 'Ajah home in Lagos, residential. Two freezers, 180 watts each; run 8 hours daily and 5 hours during backup.';
+    const notes = 'Ajah home in Lagos, residential. Backup runs from 6pm to 6am. Two freezers, 180 watts each; run 8 hours daily and 5 hours during backup.';
     let response = await fetch(`${url}/api/copilot/survey-drafts`, {
       method: 'POST', headers: headersFor(firstToken), body: JSON.stringify({ notes })
     });
@@ -107,10 +108,12 @@ test('manual Ask Sunwise survey drafts require consent, stay tenant-scoped, and 
     const result = await response.json();
     assert.ok(result.id);
     assert.equal(result.draft.appliances[0].qty, 2);
+    assert.deepEqual(result.draft.backupWindow, { start: 18, end: 6 });
     assert.ok(result.missing.includes('customer name'), 'customer identity remains for manual entry');
     assert.ok(result.missing.includes('installation address'));
     assert.match(generatedRequest.instructions, /untrusted data/);
     assert.match(generatedRequest.instructions, /Do not extract or return customer names/);
+    assert.match(generatedRequest.instructions, /backupWindow\.start and backupWindow\.end/);
     assert.deepEqual(generatedRequest.text.format.schema.properties, require('../server/agent-survey').surveyNoteSchema.properties);
 
     response = await fetch(`${url}/api/copilot/survey-drafts/${result.id}`, { headers: headersFor(firstToken) });

@@ -1,11 +1,12 @@
 'use strict';
 
 const WHATSAPP_AI_CONSENT_VERSION = '2026-12-v1';
+const { normalizeBackupWindow } = require('./agent-survey');
 
 const surveyDraftSchema = Object.freeze({
   type: 'object',
   additionalProperties: false,
-  required: ['customerName', 'customerPhone', 'projectName', 'address', 'city', 'state', 'appliances'],
+  required: ['customerName', 'customerPhone', 'projectName', 'address', 'city', 'state', 'backupWindow', 'appliances'],
   properties: {
     customerName: { type: ['string', 'null'] },
     customerPhone: { type: ['string', 'null'] },
@@ -13,6 +14,13 @@ const surveyDraftSchema = Object.freeze({
     address: { type: ['string', 'null'] },
     city: { type: ['string', 'null'] },
     state: { type: ['string', 'null'] },
+    backupWindow: {
+      type: 'object', additionalProperties: false, required: ['start', 'end'],
+      properties: {
+        start: { type: ['integer', 'null'], minimum: 0, maximum: 23 },
+        end: { type: ['integer', 'null'], minimum: 0, maximum: 24 }
+      }
+    },
     appliances: {
       type: 'array',
       maxItems: 40,
@@ -51,7 +59,7 @@ function cleanOptionalNumber(value, min, max, label) {
 
 function normalizeSurveyDraft(value) {
   if (!value || typeof value !== 'object' || Array.isArray(value)
-    || Object.keys(value).some(key => !['customerName', 'customerPhone', 'projectName', 'address', 'city', 'state', 'appliances'].includes(key))) {
+    || Object.keys(value).some(key => !['customerName', 'customerPhone', 'projectName', 'address', 'city', 'state', 'backupWindow', 'appliances'].includes(key))) {
     throw new Error('The AI survey draft has an unsupported structure.');
   }
   if (!Array.isArray(value.appliances) || value.appliances.length > 40) throw new Error('The AI survey draft has an invalid appliance list.');
@@ -78,6 +86,7 @@ function normalizeSurveyDraft(value) {
     address: cleanOptionalText(value.address, 240, 'Installation address'),
     city: cleanOptionalText(value.city, 100, 'City'),
     state: cleanOptionalText(value.state, 80, 'State'),
+    backupWindow: normalizeBackupWindow(value.backupWindow),
     appliances
   };
 }
@@ -88,6 +97,7 @@ function surveyDraftMissingFields(draft) {
     ['customerName', 'customer name'], ['customerPhone', 'customer phone'],
     ['projectName', 'project name'], ['address', 'installation address'], ['city', 'city'], ['state', 'state']
   ]) if (!draft[key]) missing.push(label);
+  if (!draft.backupWindow || draft.backupWindow.start === null || draft.backupWindow.end === null) missing.push('backup window start and end');
   if (!draft.appliances.length) missing.push('at least one appliance');
   draft.appliances.forEach((appliance, index) => {
     if (appliance.qty === null) missing.push(`${appliance.name} quantity`);

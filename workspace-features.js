@@ -545,6 +545,14 @@
         setValue('name', draft.projectName);
         setValue('city', draft.city);
         setValue('type', draft.type);
+        const backupWindow = draft.backupWindow;
+        const hasBackupWindow = Number.isInteger(backupWindow?.start) && backupWindow.start >= 0 && backupWindow.start <= 23
+          && Number.isInteger(backupWindow?.end) && backupWindow.end >= 0 && backupWindow.end <= 24;
+        if (hasBackupWindow && form.elements.backupStart && form.elements.backupEnd) {
+          form.elements.backupStart.value = String(backupWindow.start);
+          form.elements.backupEnd.value = String(backupWindow.end);
+          form.dataset.backupWindowCustomized = 'true';
+        }
         if (draft.state && form.elements.state) {
           const option = [...form.elements.state.options].find(entry => entry.value.toLocaleLowerCase() === draft.state.toLocaleLowerCase());
           if (option) form.elements.state.value = option.value;
@@ -558,7 +566,7 @@
         form.dataset.copilotSurveyDraft = 'true';
         const notice = document.createElement('div');
         notice.className = 'notice copilot-survey-review-notice';
-        notice.textContent = 'AI extracted only stated survey facts. Customer name, phone, address, and missing appliance values are left for you to complete. Review every field and sizing assumption; nothing is saved until you submit this project form.';
+        notice.textContent = `AI extracted only stated survey facts. Customer name, phone, address, and missing appliance values are left for you to complete. ${hasBackupWindow ? 'Confirm the extracted backup start and end times in the survey.' : 'No backup window was stated; set or confirm the start and end times before relying on the estimate.'} Review every field and sizing assumption; nothing is saved until you submit this project form.`;
         form.prepend(notice);
         const complete = draft.appliances.length > 0 && draft.appliances.every(item => item.qty !== null && item.watts !== null && item.hoursPerDay !== null && item.backupHours !== null);
         if (complete && typeof updateSizing === 'function') updateSizing();

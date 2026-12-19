@@ -100,7 +100,13 @@
                 : autoStatus === 'failed' ? 'Automatic preparation failed. You can prepare a draft manually.'
                   : autoStatus === 'expired' ? 'The WhatsApp reply window expired before automatic preparation finished.' : '';
       const autoStatusMarkup = autoStatusText ? `<small class="today-wa-auto-status" role="status">${esc(autoStatusText)}</small>` : '';
-      const surveyMarkup = survey ? `<div class="today-wa-survey-draft"><strong>AI survey draft · review required</strong><p>${esc(survey.customerName || 'Customer name not stated')}${survey.city || survey.state ? ` · ${esc([survey.city, survey.state].filter(Boolean).join(', '))}` : ''}</p>${survey.appliances?.length ? `<ul>${survey.appliances.map(appliance => `<li>${appliance.qty == null ? 'Quantity not stated' : `× ${esc(appliance.qty)}`} ${esc(appliance.name)} · ${appliance.watts == null ? 'Wattage unknown' : `${esc(appliance.watts)} W`} · ${appliance.hoursPerDay == null ? 'Daily hours unknown' : `${esc(appliance.hoursPerDay)} h/day`} · ${appliance.backupHours == null ? 'Backup hours unknown' : `${esc(appliance.backupHours)} h backup`}</li>`).join('')}</ul>` : '<p>No appliance quantities were confidently identified. Add the survey details manually.</p>'}${item.surveyDraft.missing?.length ? `<small>Still needed: ${esc(item.surveyDraft.missing.join(', '))}.</small>` : '<small>Confirm every detail before creating a project.</small>'}<small>Prepared from ${Number(item.surveyDraft.sourceMessageCount) || 1} selected message${(Number(item.surveyDraft.sourceMessageCount) || 1) === 1 ? '' : 's'}.</small><div class="today-wa-draft-actions"><button type="button" class="button-secondary" data-action="use-whatsapp-survey-draft" data-id="${esc(item.id)}">Review in new survey</button></div></div>` : '';
+      const backupWindow = survey?.backupWindow;
+      const backupWindowKnown = Number.isInteger(backupWindow?.start) && backupWindow.start >= 0 && backupWindow.start <= 23
+        && Number.isInteger(backupWindow?.end) && backupWindow.end >= 0 && backupWindow.end <= 24;
+      const backupWindowMarkup = backupWindowKnown
+        ? `<p>Backup window stated: ${String(backupWindow.start).padStart(2, '0')}:00–${String(backupWindow.end).padStart(2, '0')}:00. Confirm it in the survey.</p>`
+        : '<small>Backup window not stated. The survey form default will be used until you set or confirm the start and end times.</small>';
+      const surveyMarkup = survey ? `<div class="today-wa-survey-draft"><strong>AI survey draft · review required</strong><p>${esc(survey.customerName || 'Customer name not stated')}${survey.city || survey.state ? ` · ${esc([survey.city, survey.state].filter(Boolean).join(', '))}` : ''}</p>${backupWindowMarkup}${survey.appliances?.length ? `<ul>${survey.appliances.map(appliance => `<li>${appliance.qty == null ? 'Quantity not stated' : `× ${esc(appliance.qty)}`} ${esc(appliance.name)} · ${appliance.watts == null ? 'Wattage unknown' : `${esc(appliance.watts)} W`} · ${appliance.hoursPerDay == null ? 'Daily hours unknown' : `${esc(appliance.hoursPerDay)} h/day`} · ${appliance.backupHours == null ? 'Backup hours unknown' : `${esc(appliance.backupHours)} h backup`}</li>`).join('')}</ul>` : '<p>No appliance quantities were confidently identified. Add the survey details manually.</p>'}${item.surveyDraft.missing?.length ? `<small>Still needed: ${esc(item.surveyDraft.missing.join(', '))}.</small>` : '<small>Confirm every detail before creating a project.</small>'}<small>Prepared from ${Number(item.surveyDraft.sourceMessageCount) || 1} selected message${(Number(item.surveyDraft.sourceMessageCount) || 1) === 1 ? '' : 's'}.</small><div class="today-wa-draft-actions"><button type="button" class="button-secondary" data-action="use-whatsapp-survey-draft" data-id="${esc(item.id)}">Review in new survey</button></div></div>` : '';
       const selectMarkup = consent ? `<label class="today-wa-select"><input type="checkbox" data-wa-select-id="${esc(item.id)}" ${selectedWhatsAppMessageIds.has(item.id) ? 'checked' : ''}><span>Include in survey draft</span></label>` : '';
       const prepare = consent && !survey && !['queued', 'extracting', 'replying'].includes(autoStatus) ? `<button type="button" class="button-secondary" data-action="prepare-whatsapp-survey" data-id="${esc(item.id)}">Prepare survey draft with AI</button>` : '';
       const markReviewed = item.status === 'reviewed' ? '' : `<button type="button" class="button-quiet" data-action="review-whatsapp-message" data-id="${esc(item.id)}">Mark reviewed</button>`;
@@ -231,6 +237,14 @@
         setValue('name', draft.projectName || (draft.customerName ? `Survey for ${draft.customerName}` : ''));
         setValue('address', draft.address);
         setValue('city', draft.city);
+        const backupWindow = draft.backupWindow;
+        const hasBackupWindow = Number.isInteger(backupWindow?.start) && backupWindow.start >= 0 && backupWindow.start <= 23
+          && Number.isInteger(backupWindow?.end) && backupWindow.end >= 0 && backupWindow.end <= 24;
+        if (hasBackupWindow && form.elements.backupStart && form.elements.backupEnd) {
+          form.elements.backupStart.value = String(backupWindow.start);
+          form.elements.backupEnd.value = String(backupWindow.end);
+          form.dataset.backupWindowCustomized = 'true';
+        }
         if (draft.state && form.elements.state) {
           const option = [...form.elements.state.options].find(entry => entry.value.toLowerCase() === draft.state.toLowerCase());
           if (option) form.elements.state.value = option.value;
@@ -245,7 +259,7 @@
         form.dataset.whatsappDraft = 'true';
         const notice = document.createElement('div');
         notice.className = 'notice whatsapp-survey-review-notice';
-        notice.innerHTML = '<strong>AI draft — verify before creating.</strong> Customer details and appliance names came from the WhatsApp message. Enter any missing quantities, nameplate watts, daily-use hours and backup hours. The AI has not sized the system or selected prices.';
+        notice.innerHTML = `<strong>AI draft — verify before creating.</strong> Customer details and appliance names came from the WhatsApp message. Enter any missing quantities, nameplate watts, daily-use hours and appliance backup hours. ${hasBackupWindow ? 'Confirm the extracted backup start and end times in the survey.' : 'No backup window was stated; set or confirm the start and end times before relying on the estimate.'} The AI has not sized the system or selected prices.`;
         form.prepend(notice);
         const hasCompleteApplianceData = draft.appliances.length > 0 && draft.appliances.every(item => item.qty !== null && item.watts !== null && item.hoursPerDay !== null && item.backupHours !== null);
         if (hasCompleteApplianceData && typeof updateSizing === 'function') updateSizing();

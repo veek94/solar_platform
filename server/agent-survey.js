@@ -3,12 +3,19 @@
 const surveyNoteSchema = Object.freeze({
   type: 'object',
   additionalProperties: false,
-  required: ['projectName', 'city', 'state', 'type', 'appliances'],
+  required: ['projectName', 'city', 'state', 'type', 'backupWindow', 'appliances'],
   properties: {
     projectName: { type: ['string', 'null'] },
     city: { type: ['string', 'null'] },
     state: { type: ['string', 'null'] },
     type: { type: ['string', 'null'], enum: ['Residential', 'Commercial', null] },
+    backupWindow: {
+      type: 'object', additionalProperties: false, required: ['start', 'end'],
+      properties: {
+        start: { type: ['integer', 'null'], minimum: 0, maximum: 23 },
+        end: { type: ['integer', 'null'], minimum: 0, maximum: 24 }
+      }
+    },
     appliances: {
       type: 'array',
       maxItems: 40,
@@ -46,7 +53,7 @@ function optionalNumber(value, minimum, maximum, label) {
 }
 
 function normalizeSurveyNoteDraft(value, stateNames = []) {
-  const allowed = ['projectName', 'city', 'state', 'type', 'appliances'];
+  const allowed = ['projectName', 'city', 'state', 'type', 'backupWindow', 'appliances'];
   if (!value || typeof value !== 'object' || Array.isArray(value) || Object.keys(value).some(key => !allowed.includes(key))) {
     throw new Error('The survey draft has an unsupported structure.');
   }
@@ -55,6 +62,7 @@ function normalizeSurveyNoteDraft(value, stateNames = []) {
   const statedState = optionalText(value.state, 80, 'State');
   const state = statedState ? states.get(statedState.toLocaleLowerCase('en')) || null : null;
   const type = value.type === 'Residential' || value.type === 'Commercial' ? value.type : null;
+  const backupWindow = normalizeBackupWindow(value.backupWindow);
   const appliances = value.appliances.map(item => {
     if (!item || typeof item !== 'object' || Array.isArray(item)
       || Object.keys(item).some(key => !['name', 'qty', 'watts', 'hoursPerDay', 'backupHours'].includes(key))) {
@@ -76,8 +84,22 @@ function normalizeSurveyNoteDraft(value, stateNames = []) {
     city: optionalText(value.city, 100, 'City'),
     state,
     type,
+    backupWindow,
     appliances
   };
+}
+
+function normalizeBackupWindow(value) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)
+    || Object.keys(value).some(key => !['start', 'end'].includes(key))) {
+    throw new Error('The backup window must contain only start and end hours.');
+  }
+  const hour = (input, maximum, label) => {
+    if (input === null) return null;
+    if (!Number.isInteger(input) || input < 0 || input > maximum) throw new Error(`${label} is outside the supported range.`);
+    return input;
+  };
+  return { start: hour(value.start, 23, 'Backup start'), end: hour(value.end, 24, 'Backup end') };
 }
 
 function surveyNoteMissingFields(draft) {
@@ -85,6 +107,7 @@ function surveyNoteMissingFields(draft) {
   for (const [key, label] of [
     ['projectName', 'project name'], ['city', 'city'], ['state', 'Nigerian state'], ['type', 'project type']
   ]) if (!draft[key]) missing.push(label);
+  if (!draft.backupWindow || draft.backupWindow.start === null || draft.backupWindow.end === null) missing.push('backup window start and end');
   if (!draft.appliances.length) missing.push('at least one appliance');
   draft.appliances.forEach(appliance => {
     if (appliance.qty === null) missing.push(`${appliance.name} quantity`);
@@ -96,4 +119,4 @@ function surveyNoteMissingFields(draft) {
   return [...new Set(missing)];
 }
 
-module.exports = { surveyNoteSchema, normalizeSurveyNoteDraft, surveyNoteMissingFields };
+module.exports = { surveyNoteSchema, normalizeSurveyNoteDraft, surveyNoteMissingFields, normalizeBackupWindow };
