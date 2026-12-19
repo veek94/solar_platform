@@ -337,8 +337,13 @@ test('WhatsApp webhook verifies Meta callbacks, saves only verified senders once
     assert.equal(inbox.messages.find(item => item.id === 'wamid.first-message-001').surveyDraft, null);
     assert.equal(inbox.messages.find(item => item.id === 'wamid.first-message-001').commandDraft, null, 'revoking consent removes saved command proposals');
 
+    const repliesBeforeUnverified = outboundReplyCount;
     const unverified = await postWebhook(makePayload('wamid.unverified-001', '2348010000000'));
     assert.equal(unverified.status, 200);
+    assert.equal(outboundReplyCount, repliesBeforeUnverified + 1, 'an unmatched sender receives a safe setup instruction instead of silence');
+    assert.match(outboundTexts.at(-1), /could not match this WhatsApp number to a verified Sunwise installer account/i);
+    assert.equal((await postWebhook(makePayload('wamid.unverified-001', '2348010000000'))).status, 200);
+    assert.equal(outboundReplyCount, repliesBeforeUnverified + 1, 'Meta retries do not send duplicate unmatched replies');
     const wrongPhoneId = await postWebhook(makePayload('wamid.wrong-phone-id', verifiedPhone.slice(1), '8888888888'));
     assert.equal(wrongPhoneId.status, 200);
     inboxResponse = await fetch(`${url}/api/whatsapp/inbox`, { headers: cookie });

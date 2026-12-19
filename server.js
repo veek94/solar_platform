@@ -1592,7 +1592,10 @@ async function handleWhatsAppWebhook(req, res) {
   if (req.method !== 'POST') return json(res, 405, { error: 'Method not allowed.' }, { Allow: 'GET, POST' });
   try {
     const rawBody = await requestRawBody(req);
-    if (!validWebhookSignature(rawBody, req.headers['x-hub-signature-256'], whatsappAppSecret)) return json(res, 401, { error: 'Webhook signature is invalid.' });
+    if (!validWebhookSignature(rawBody, req.headers['x-hub-signature-256'], whatsappAppSecret)) {
+      console.warn(JSON.stringify({ event: 'whatsapp_webhook_rejected', requestId: req.requestId, reason: 'invalid_signature' }));
+      return json(res, 401, { error: 'Webhook signature is invalid.' });
+    }
     let payload;
     try { payload = JSON.parse(rawBody.toString('utf8')); }
     catch { return json(res, 400, { error: 'Webhook payload must be valid JSON.' }); }
@@ -1657,7 +1660,11 @@ async function handleWhatsAppWebhook(req, res) {
           : [];
         if (data.whatsappWebhookReceipts.some(receipt => receipt.messageId === message.messageId)) return { duplicate: true };
         const installer = findVerifiedInstallerByWhatsAppPhone(data.installers, message.from);
-        if (!installer) return { unmatched: true };
+        if (!installer) {
+          data.whatsappWebhookReceipts.push({ messageId: message.messageId, receivedAt: new Date(now).toISOString() });
+          if (data.whatsappWebhookReceipts.length > 20_000) data.whatsappWebhookReceipts.splice(0, data.whatsappWebhookReceipts.length - 20_000);
+          return { unmatched: true };
+        }
         if (whatsappAiOptOutCommand(message.text)) {
           const priorConsent = installer.whatsappAiConsent || {};
           installer.whatsappAiConsent = {
@@ -1692,14 +1699,28 @@ async function handleWhatsAppWebhook(req, res) {
         return { installerId: installer.id, inboxMessageId: message.messageId, autoDraftQueued };
       });
       autoDraftQueuedAny ||= result.autoDraftQueued === true;
-      if (result.installerId && whatsappReplyConfigured) {
+      if (result.unmatched) {
+        console.warn(JSON.stringify({
+          event: 'whatsapp_inbound_unmatched', requestId: req.requestId,
+          messageId: message.messageId, senderPhoneHash: sha256(message.from.replace(/\D/g, ''))
+        }));
+      } else if (result.installerId) {
+        console.info(JSON.stringify({
+          event: 'whatsapp_inbound_received', requestId: req.requestId,
+          messageId: message.messageId, identityRequired: result.identityRequired === true,
+          autoDraftQueued: result.autoDraftQueued === true
+        }));
+      }
+      if ((result.installerId || result.unmatched) && whatsappReplyConfigured) {
         let sent;
         try {
           sent = await sendTextMessage({
             phoneNumberId: whatsappPhoneNumberId, accessToken: whatsappAccessToken,
             graphApiVersion: whatsappGraphApiVersion, to: message.from,
             fetchImpl: whatsappFetchImpl,
-            text: result.aiOptOut
+            text: result.unmatched
+              ? 'We could not match this WhatsApp number to a verified Sunwise installer account. In Sunwise, check the business phone in Account settings, verify that same number, and try again.'
+              : result.aiOptOut
               ? 'WhatsApp AI survey processing is now off, and saved AI drafts were removed. This does not affect your Sunwise account or phone verification. You can enable AI drafts again from Today.'
               : result.identityRequired
                 ? 'Sign in to Sunwise and complete identity verification before sending a survey. Submit ID documents only in Sunwise Account settings.'
@@ -1707,7 +1728,7 @@ async function handleWhatsAppWebhook(req, res) {
                   ? 'Sunwise received your message and is preparing an AI survey draft for your review. No quote or invoice will be created automatically.'
                 : 'Your message was saved to the WhatsApp inbox in Sunwise. Review it in Today before creating or changing a project or quotation.'
           });
-        } catch {
+        } catch (error) {
           if (result.inboxMessageId) {
             try {
               await updateStore(data => {
@@ -1721,7 +1742,12 @@ async function handleWhatsAppWebhook(req, res) {
               });
             } catch {}
           }
-          console.error(JSON.stringify({ event: 'whatsapp_receipt_reply_failed', provider: 'meta' }));
+          console.error(JSON.stringify({
+            event: 'whatsapp_receipt_reply_failed', provider: 'meta', requestId: req.requestId,
+            messageId: message.messageId, httpStatus: error.httpStatus || null,
+            metaErrorCode: error.metaErrorCode || null, metaErrorSubcode: error.metaErrorSubcode || null,
+            metaErrorType: error.metaErrorType || null
+          }));
           continue;
         }
         if (result.inboxMessageId) {

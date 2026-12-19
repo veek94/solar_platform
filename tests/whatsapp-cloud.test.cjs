@@ -125,4 +125,20 @@ test('WhatsApp outbound message builds the Cloud API payload without exposing cr
     phoneNumberId: '1234567890', accessToken: 'private-token', graphApiVersion: 'v99.0',
     to: '+2348031234567', text: 'Received', fetchImpl: async () => ({ ok: false, status: 401 })
   }), error => !error.message.includes('private-token') && /rejected the message/.test(error.message));
+  await assert.rejects(sendTextMessage({
+    phoneNumberId: '1234567890', accessToken: 'private-token', graphApiVersion: 'v99.0',
+    to: '+2348031234567', text: 'Received', fetchImpl: async () => ({
+      ok: false, status: 403, json: async () => ({ error: {
+        message: 'A private provider response that must not be logged', code: 10, error_subcode: 190,
+        type: 'OAuthException'
+      } })
+    })
+  }), error => {
+    assert.equal(error.httpStatus, 403);
+    assert.equal(error.metaErrorCode, 10);
+    assert.equal(error.metaErrorSubcode, 190);
+    assert.equal(error.metaErrorType, 'OAuthException');
+    assert.doesNotMatch(error.message, /private provider response|private-token/);
+    return true;
+  });
 });

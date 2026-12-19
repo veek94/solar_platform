@@ -126,7 +126,18 @@ async function sendTextMessage({ phoneNumberId, accessToken, graphApiVersion, to
   } catch {
     throw new Error('WhatsApp could not be reached. Try again shortly.');
   }
-  if (!response.ok) throw new Error('WhatsApp rejected the message. Check the connected business number, token, and messaging permissions.');
+  if (!response.ok) {
+    let details = {};
+    try { details = await response.json(); } catch {}
+    const providerError = details?.error && typeof details.error === 'object' ? details.error : {};
+    const error = new Error('WhatsApp rejected the message. Check the connected business number, token, and messaging permissions.');
+    error.httpStatus = Number.isInteger(response.status) ? response.status : null;
+    error.metaErrorCode = Number.isInteger(providerError.code) ? providerError.code : null;
+    error.metaErrorSubcode = Number.isInteger(providerError.error_subcode) ? providerError.error_subcode : null;
+    error.metaErrorType = typeof providerError.type === 'string' && /^[A-Za-z_]{1,80}$/.test(providerError.type)
+      ? providerError.type : null;
+    throw error;
+  }
   let result;
   try { result = await response.json(); } catch { throw new Error('WhatsApp returned an invalid delivery response.'); }
   const id = result?.messages?.[0]?.id;
