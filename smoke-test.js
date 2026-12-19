@@ -1262,6 +1262,8 @@ test('catalog image import sends a Responses API vision request and gives a usab
       capturedRequest = { authorization: req.headers.authorization, body: JSON.parse(body) };
       res.writeHead(providerStatus, { 'Content-Type': 'application/json' });
       if (providerStatus === 200 && providerResponseMode === 'valid') res.end(JSON.stringify({ output_text: JSON.stringify({ items: [{ category: 'Solar panel', brand: '', name: 'RT 600W Mono', spec: '', capacity: 600, unit: 'W', warrantyYears: 15, purchaseCost: 20000, sellingPrice: null, sourceText: 'Panel table row 1: RT 600W Mono · Price (NGN/pc): 20,000', confidence: 0.9, duplicateId: null }] }) }));
+      else if (providerStatus === 200 && providerResponseMode === 'missing-cost') res.end(JSON.stringify({ output_text: JSON.stringify({ items: [{ category: 'Solar panel', brand: '', name: 'RT 600W Mono', spec: '', capacity: 600, unit: 'W', warrantyYears: 15, purchaseCost: null, sellingPrice: null, sourceText: 'Panel table row 1: RT 600W Mono · Price (NGN/pc): 20,000', priceSourceText: 'Price (NGN/pc): 20,000', datasheetSourceText: '', confidence: 0.9, duplicateId: null, matchReason: '', technicalSpecsJson: '{}' }] }) }));
+      else if (providerStatus === 200 && providerResponseMode === 'explicit-selling') res.end(JSON.stringify({ output_text: JSON.stringify({ items: [{ category: 'Solar panel', brand: '', name: 'RT 600W Mono', spec: '', capacity: 600, unit: 'W', warrantyYears: 15, purchaseCost: null, sellingPrice: 20000, sourceText: 'RT 600W Mono · Selling price: ₦20,000', priceSourceText: 'Selling price: ₦20,000', datasheetSourceText: '', confidence: 0.9, duplicateId: null, matchReason: '', technicalSpecsJson: '{}' }] }) }));
       else if (providerStatus === 200 && providerResponseMode === 'wrapped') res.end(JSON.stringify({ output_text: 'Catalog preview:\n```json\n{"items":[]}\n```' }));
       else if (providerStatus === 200 && providerResponseMode === 'incomplete') res.end(JSON.stringify({ status: 'incomplete', output_text: '{"items":[]}' }));
       else res.end(JSON.stringify({ error: { code: 'invalid_image', type: 'invalid_request_error', param: 'input[0].content[1]' } }));
@@ -1300,19 +1302,31 @@ test('catalog image import sends a Responses API vision request and gives a usab
   assert.equal(response.data.items[0].purchaseCost, 20000);
   assert.equal(providerCallCount, 1, 'repeating an identical image import reuses its encrypted, installer-scoped extraction');
 
+  providerResponseMode = 'missing-cost';
+  response = await api(server, '/api/catalog/import-preview', { method: 'POST', cookie, body: bodyWithImageVariant(4) });
+  assert.equal(response.response.status, 200);
+  assert.equal(response.data.items[0].purchaseCost, 20000, 'a cited unit price is retained as purchase cost when the model leaves that field blank');
+  assert.equal(response.data.items[0].sellingPrice, null, 'the cited supplier price is not duplicated into selling price');
+
+  providerResponseMode = 'explicit-selling';
+  response = await api(server, '/api/catalog/import-preview', { method: 'POST', cookie, body: bodyWithImageVariant(5) });
+  assert.equal(response.response.status, 200);
+  assert.equal(response.data.items[0].purchaseCost, null, 'an explicitly labeled selling price is not reclassified as purchase cost');
+  assert.equal(response.data.items[0].sellingPrice, 20000);
+
   providerResponseMode = 'wrapped';
-  response = await api(server, '/api/catalog/import-preview', { method: 'POST', cookie, body: { ...bodyWithImageVariant(1), name: 'wrapped.jpeg' } });
+  response = await api(server, '/api/catalog/import-preview', { method: 'POST', cookie, body: { ...bodyWithImageVariant(6), name: 'wrapped.jpeg' } });
   assert.equal(response.response.status, 200, 'a complete JSON object wrapped in a code block is still recoverable');
   assert.deepEqual(response.data.items, []);
 
   providerResponseMode = 'incomplete';
-  response = await api(server, '/api/catalog/import-preview', { method: 'POST', cookie, body: { ...bodyWithImageVariant(2), name: 'incomplete.jpeg' } });
+  response = await api(server, '/api/catalog/import-preview', { method: 'POST', cookie, body: { ...bodyWithImageVariant(7), name: 'incomplete.jpeg' } });
   assert.equal(response.response.status, 502);
   assert.match(response.data.error, /incomplete catalog preview/i);
 
   providerStatus = 400;
   providerResponseMode = 'valid';
-  response = await api(server, '/api/catalog/import-preview', { method: 'POST', cookie, body: { ...bodyWithImageVariant(3), name: 'invalid.jpeg' } });
+  response = await api(server, '/api/catalog/import-preview', { method: 'POST', cookie, body: { ...bodyWithImageVariant(8), name: 'invalid.jpeg' } });
   assert.equal(response.response.status, 422);
   assert.match(response.data.error, /could not process these files/i);
 });

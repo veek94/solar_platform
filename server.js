@@ -1378,6 +1378,21 @@ function catalogImportSchema() {
   };
   return { type: 'object', additionalProperties: false, required: ['items'], properties: { items: { type: 'array', items: { type: 'object', additionalProperties: false, required: fields, properties: props } } } };
 }
+function explicitSupplierCostFromEvidence(item) {
+  const evidence = `${String(item?.priceSourceText || '')} ${String(item?.sourceText || '')}`.slice(0, 1200);
+  if (/\b(?:selling|retail|msrp|recommended\s+retail)\s+price\b/i.test(evidence)) return null;
+  const matches = [
+    /\b(?:purchase|supplier|unit)\s+cost\s*[:=]\s*(?:₦\s*|NGN\s*)?([\d][\d,]*(?:\.\d{1,2})?)/i,
+    /\bprice(?:\s*\([^)]*\))?\s*[:=]\s*(?:₦\s*|NGN\s*)?([\d][\d,]*(?:\.\d{1,2})?)/i
+  ];
+  for (const pattern of matches) {
+    const match = evidence.match(pattern);
+    if (!match) continue;
+    const value = Number(match[1].replace(/,/g, ''));
+    if (Number.isFinite(value) && value > 0 && value <= 1_000_000_000) return value;
+  }
+  return null;
+}
 function normalizeCatalogImportTechnicalSpecs(category, serialized) {
   let parsed;
   try { parsed = JSON.parse(String(serialized || '{}')); } catch { return {}; }
@@ -3291,7 +3306,9 @@ async function handleApi(req, res) {
           const datasheetFile = parsedFiles.find(file => file.role === 'combined' && rawDatasheetCitation) || parsedFiles.find(file => file.role === 'datasheet' && rawDatasheetCitation.toLowerCase().includes(file.filename.toLowerCase())) || parsedFiles.find(file => file.role === 'datasheet');
           const priceSourceText = rawPriceCitation && priceFile ? citation(priceFile, rawPriceCitation) : '';
           const datasheetSourceText = rawDatasheetCitation && datasheetFile ? citation(datasheetFile, rawDatasheetCitation) : '';
-          return { category, brand: String(item.brand || '').trim().slice(0, 80), name: String(item.name || '').trim().slice(0, 120), spec: String(item.spec || '').trim().slice(0, 160), capacity: positiveOrNull(item.capacity), unit: String(item.unit || '').trim().slice(0, 20), warrantyYears: positiveOrNull(item.warrantyYears), purchaseCost: priceSourceText ? positiveOrNull(item.purchaseCost) : null, sellingPrice: priceSourceText ? positiveOrNull(item.sellingPrice) : null, sourceText: String(item.sourceText || '').trim().slice(0, 240), priceSourceText, datasheetSourceText, confidence: Math.max(0, Math.min(1, Number(item.confidence) || 0)), duplicateId, matchReason: duplicateId ? String(item.matchReason || '').trim().slice(0, 180) : '', technicalSpecs: datasheetSourceText ? normalizeCatalogImportTechnicalSpecs(category, item.technicalSpecsJson) : {} };
+          const extractedCost = positiveOrNull(item.purchaseCost), extractedSellingPrice = positiveOrNull(item.sellingPrice);
+          const purchaseCost = priceSourceText ? extractedCost ?? (extractedSellingPrice === null ? explicitSupplierCostFromEvidence(item) : null) : null;
+          return { category, brand: String(item.brand || '').trim().slice(0, 80), name: String(item.name || '').trim().slice(0, 120), spec: String(item.spec || '').trim().slice(0, 160), capacity: positiveOrNull(item.capacity), unit: String(item.unit || '').trim().slice(0, 20), warrantyYears: positiveOrNull(item.warrantyYears), purchaseCost, sellingPrice: priceSourceText ? extractedSellingPrice : null, sourceText: String(item.sourceText || '').trim().slice(0, 240), priceSourceText, datasheetSourceText, confidence: Math.max(0, Math.min(1, Number(item.confidence) || 0)), duplicateId, matchReason: duplicateId ? String(item.matchReason || '').trim().slice(0, 180) : '', technicalSpecs: datasheetSourceText ? normalizeCatalogImportTechnicalSpecs(category, item.technicalSpecsJson) : {} };
         }).filter(item => item.name);
         return json(res, 200, { items, sourceNames, sourceName: sourceNames.map(file => file.name).join(' · ') });
       } catch (error) {
