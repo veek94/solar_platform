@@ -38,6 +38,7 @@ test('datasheet lookup is authenticated, consent-gated, cited, and read-only', a
   const installerId = '4ed9f92b-974c-4d44-9b28-5b6f804c6393';
   let providerRequest;
   let providerRateLimited = false;
+  let providerRetryAfter = 37;
   let inputTokenCount = 200;
   let tokenCountRequests = 0;
   let providerGenerationCount = 0;
@@ -57,7 +58,7 @@ test('datasheet lookup is authenticated, consent-gated, cited, and read-only', a
         return;
       }
       if (providerRateLimited) {
-        res.writeHead(429, { 'Content-Type': 'application/json', 'Retry-After': '37' });
+        res.writeHead(429, { 'Content-Type': 'application/json', 'Retry-After': String(providerRetryAfter) });
         res.end(JSON.stringify({ error: { message: 'Token rate limit reached.', type: 'tokens', code: 'rate_limit_exceeded' } }));
         return;
       }
@@ -145,6 +146,13 @@ test('datasheet lookup is authenticated, consent-gated, cited, and read-only', a
     const retryLimited = await response.json();
     assert.equal(retryLimited.retryAfterSeconds, 37);
     assert.match(retryLimited.error, /try again in about 37 seconds/i);
+    providerRetryAfter = 86_400;
+    response = await fetch(`${url}/api/catalog/datasheet-lookup`, { method: 'POST', headers, body: JSON.stringify({ ...item, consent: true }) });
+    assert.equal(response.status, 503);
+    assert.equal(response.headers.get('retry-after'), '86400');
+    const dayLimited = await response.json();
+    assert.equal(dayLimited.retryAfterSeconds, 86_400);
+    assert.match(dayLimited.error, /try again in about 1 day/i);
     providerRateLimited = false;
 
     inputTokenCount = 144_001;

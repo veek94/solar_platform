@@ -3093,8 +3093,11 @@ async function handleApi(req, res) {
         if (error.providerStatus === 429 && error.providerCode === 'rate_limit_exceeded' && error.providerType === 'tokens') {
           const retryAfter = Number(error.providerRetryAfter);
           const retryAvailable = Number.isInteger(retryAfter) && retryAfter >= 1 && retryAfter <= 86_400;
+          const retryAfterUnit = retryAfter >= 86_400 ? 'day' : retryAfter >= 3600 ? 'hour' : retryAfter >= 60 ? 'minute' : 'second';
+          const retryAfterCount = retryAfter >= 86_400 ? 1 : retryAfter >= 3600 ? Math.ceil(retryAfter / 3600) : retryAfter >= 60 ? Math.ceil(retryAfter / 60) : retryAfter;
+          const retryAfterLabel = `${retryAfterCount} ${retryAfterUnit}${retryAfterCount === 1 ? '' : 's'}`;
           const message = retryAvailable
-            ? `The AI provider is temporarily limiting token usage. Try again in about ${retryAfter} seconds or check the provider project’s token limits.`
+            ? `The AI provider is temporarily limiting token usage. Try again in about ${retryAfterLabel} or check the provider project’s token limits.`
             : 'The AI provider is temporarily limiting token usage. Wait for the limit to reset or check the provider project’s token limits.';
           return json(res, 503, { error: message, ...(retryAvailable ? { retryAfterSeconds: retryAfter } : {}) }, retryAvailable ? { 'Retry-After': String(retryAfter) } : {});
         }
