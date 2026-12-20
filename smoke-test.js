@@ -4,7 +4,6 @@ const { execFileSync } = require('node:child_process');
 const crypto = require('node:crypto');
 const fs = require('node:fs');
 const http = require('node:http');
-const net = require('node:net');
 const os = require('node:os');
 const path = require('node:path');
 const { spawn, spawnSync } = require('node:child_process');
@@ -1046,15 +1045,6 @@ test('modal titles and subtitles escape customer-controlled text', () => {
   assert.equal(escapeHtml('<img src=x onerror=alert(1)>'), '&lt;img src=x onerror=alert(1)&gt;');
 });
 
-async function reservePort() {
-  const probe = net.createServer();
-  probe.listen(0, '127.0.0.1');
-  await once(probe, 'listening');
-  const { port } = probe.address();
-  await new Promise((resolve, reject) => probe.close(error => error ? reject(error) : resolve()));
-  return port;
-}
-
 async function startServer(extraEnv = {}, initialStore) {
   const temporaryRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'sunwise-smoke-'));
   const dataDir = path.join(temporaryRoot, 'data');
@@ -1062,15 +1052,13 @@ async function startServer(extraEnv = {}, initialStore) {
     fs.mkdirSync(dataDir);
     fs.writeFileSync(path.join(dataDir, 'store.json'), encodeStore(initialStore, Buffer.from(extraEnv.DATA_ENCRYPTION_KEY, 'base64')));
   }
-  const port = await reservePort();
-  const origin = extraEnv.PUBLIC_ORIGIN || `http://127.0.0.1:${port}`;
   let output = '';
   const child = spawn(process.execPath, [path.join(root, 'server.js')], {
     cwd: root,
     env: {
       ...process.env,
       HOST: '127.0.0.1',
-      PORT: String(port),
+      PORT: '0',
       DATA_DIR: dataDir,
       KYC_PRODUCTION_ENABLED: '',
       KYC_RETENTION_DAYS: '',
@@ -1082,18 +1070,20 @@ async function startServer(extraEnv = {}, initialStore) {
   });
   child.stdout.on('data', chunk => { output += chunk.toString(); });
   child.stderr.on('data', chunk => { output += chunk.toString(); });
-  const base = `http://127.0.0.1:${port}`;
-
   try {
     // Serial full-suite runs can spend several seconds starting fresh Node
     // processes on slower Windows machines. Give the child enough time to
     // report a real boot error instead of failing on cold-start contention.
     for (let attempt = 0; attempt < 150; attempt++) {
       if (child.exitCode !== null) throw new Error(`Server exited during startup.\n${output}`);
-      try {
-        const response = await fetch(`${base}/`, { signal: AbortSignal.timeout(500) });
-        if (response.ok) return { base, origin, child, temporaryRoot, output: () => output };
-      } catch {}
+      const listening = output.match(/Sunwise HTTP server listening on 127\.0\.0\.1:(\d+)/);
+      if (listening) {
+        const base = `http://127.0.0.1:${listening[1]}`;
+        try {
+          const response = await fetch(`${base}/`, { signal: AbortSignal.timeout(500) });
+          if (response.ok) return { base, origin: extraEnv.PUBLIC_ORIGIN || base, child, temporaryRoot, output: () => output };
+        } catch {}
+      }
       await sleep(100);
     }
     throw new Error(`Server did not start.\n${output}`);

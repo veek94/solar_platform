@@ -65,7 +65,7 @@ const {
 
 const root = __dirname;
 const peakSunHoursConfig = (() => { try { return JSON.parse(fs.readFileSync(path.join(root, 'peak-sun-hours.json'), 'utf8')); } catch { return { states: {} }; } })();
-const port = Number(process.env.PORT) || 4173;
+const port = process.env.PORT === '0' ? 0 : Number(process.env.PORT) || 4173;
 const host = process.env.HOST || (process.env.NODE_ENV === 'production' ? '0.0.0.0' : '127.0.0.1');
 const production = process.env.NODE_ENV === 'production';
 const catalogImportTimeout = catalogImportTimeoutMs(process.env.CATALOG_IMPORT_TIMEOUT_MS, { testMode: process.env.NODE_ENV === 'test' });
@@ -4444,7 +4444,10 @@ process.once('SIGINT', () => shutdown('SIGINT'));
 initializeStore().then(async () => {
   if (production && (kycRetentionDays || inPersonMode)) await cleanupExpiredKyc();
   server.listen(port, host, () => {
-    console.log(`Sunwise is available at ${production ? publicOrigin : `http://${host}:${port}`}`);
+    const address = server.address();
+    const boundPort = address && typeof address === 'object' ? address.port : port;
+    console.log(`Sunwise HTTP server listening on ${host}:${boundPort}`);
+    console.log(`Sunwise is available at ${production ? publicOrigin : `http://${host}:${boundPort}`}`);
     if (!production) console.log(`Development mode: ${storageBackend} storage is active.`);
     whatsappAutoDraftWorker.start();
   });
