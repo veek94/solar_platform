@@ -37,6 +37,7 @@ test('datasheet lookup is authenticated, consent-gated, cited, and read-only', a
   const sessionToken = randomBytes(32).toString('base64url');
   const installerId = '4ed9f92b-974c-4d44-9b28-5b6f804c6393';
   let providerRequest;
+  let providerRateLimited = false;
   let inputTokenCount = 200;
   let tokenCountRequests = 0;
   let providerGenerationCount = 0;
@@ -53,6 +54,11 @@ test('datasheet lookup is authenticated, consent-gated, cited, and read-only', a
         tokenCountRequests += 1;
         res.writeHead(200, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify({ input_tokens: inputTokenCount }));
+        return;
+      }
+      if (providerRateLimited) {
+        res.writeHead(429, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: { message: 'Token rate limit reached.', type: 'tokens', code: 'rate_limit_exceeded' } }));
         return;
       }
       providerGenerationCount += 1;
@@ -131,6 +137,12 @@ test('datasheet lookup is authenticated, consent-gated, cited, and read-only', a
     response = await fetch(`${url}/api/catalog/datasheet-lookup`, { method: 'POST', headers, body: JSON.stringify({ ...item, consent: true }) });
     assert.equal(response.status, 200);
     assert.equal(providerGenerationCount, 3);
+
+    providerRateLimited = true;
+    response = await fetch(`${url}/api/catalog/datasheet-lookup`, { method: 'POST', headers, body: JSON.stringify({ ...item, consent: true }) });
+    assert.equal(response.status, 503);
+    assert.match((await response.json()).error, /temporarily limiting token usage/i);
+    providerRateLimited = false;
 
     inputTokenCount = 144_001;
     response = await fetch(`${url}/api/catalog/datasheet-lookup`, { method: 'POST', headers, body: JSON.stringify({ ...item, model: 'Different Hybrid 5K', consent: true }) });
