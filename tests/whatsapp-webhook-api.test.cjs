@@ -84,6 +84,7 @@ test('WhatsApp webhook verifies Meta callbacks, saves only verified senders once
   const url = `http://127.0.0.1:${port}`;
   const appSecret = 'test-meta-app-secret';
   let providerRequest;
+  let providerGenerationCount = 0;
   let outboundReplyId = '';
   let outboundReplyCount = 0;
   const outboundTexts = [];
@@ -122,6 +123,7 @@ test('WhatsApp webhook verifies Meta callbacks, saves only verified senders once
     req.on('data', chunk => { body += chunk; });
     req.on('end', () => {
       providerRequest = { headers: req.headers, body: JSON.parse(body) };
+      providerGenerationCount++;
       res.writeHead(200, { 'Content-Type': 'application/json' });
       const formatName = providerRequest.body.text?.format?.name;
       res.end(JSON.stringify({ status: 'completed', output_text: JSON.stringify(formatName === 'sunwise_whatsapp_command' ? generatedCommand : generatedDraft) }));
@@ -623,6 +625,15 @@ test('WhatsApp webhook verifies Meta callbacks, saves only verified senders once
     inbox = await inboxResponse.json();
     assert.equal(inbox.autoDraftAvailable, true);
     assert.equal(inbox.autoDraftEnabled, true);
+
+    const providerCallsBeforeGreeting = providerGenerationCount;
+    const greetingMessageId = 'wamid.auto-survey-greeting-000';
+    assert.equal((await postWebhook(makePayload(greetingMessageId, verifiedPhone.slice(1), '1234567890', 'Hello Sunwise'))).status, 200);
+    const greetingResult = await readInboxUntil(greetingMessageId, item => item.acknowledgementStatus === 'accepted');
+    assert.equal(greetingResult.message.autoSurveyDraft, null, 'greetings should not be sent to the survey extractor');
+    assert.equal(greetingResult.message.surveyDraft, null);
+    assert.equal(providerGenerationCount, providerCallsBeforeGreeting, 'greetings should not spend tokens on AI extraction');
+    assert.match(outboundTexts.at(-1), /what would you like your solar system to power/i);
 
     const automaticMessageId = 'wamid.auto-survey-001';
     sendEarlySurveyDeliveryCallback = true;
