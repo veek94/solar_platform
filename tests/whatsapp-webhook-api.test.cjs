@@ -633,7 +633,9 @@ test('WhatsApp webhook verifies Meta callbacks, saves only verified senders once
     assert.equal(greetingResult.message.autoSurveyDraft, null, 'greetings should not be sent to the survey extractor');
     assert.equal(greetingResult.message.surveyDraft, null);
     assert.equal(providerGenerationCount, providerCallsBeforeGreeting, 'greetings should not spend tokens on AI extraction');
-    assert.match(outboundTexts.at(-1), /what would you like your solar system to power/i);
+    assert.match(outboundTexts.at(-1), /solar load audit/i);
+    assert.match(outboundTexts.at(-1), /\*Loads:\*/i);
+    assert.match(outboundTexts.at(-1), /\*Backup:\*/i);
 
     const automaticMessageId = 'wamid.auto-survey-001';
     sendEarlySurveyDeliveryCallback = true;
