@@ -8,6 +8,7 @@ const nodemailer = require('nodemailer');
 const { encodeStore, decodeStore, loadEncryptionKey } = require('./store-crypto');
 const { createPasswordCredential, verifyPasswordCredential, storedPasswordKdf, PASSWORD_KDF_CURRENT } = require('./server/security');
 const { calculateDesign: calculateSharedDesign, calculateAggregateLoadDesign: calculateSharedAggregateDesign, DEFAULT_SIZING_PARAMS } = require('./sizing-core');
+const { inferredSurgeMultiplier } = require('./shared/sizing');
 const { validateCatalogItem, canEditIncompletePanel, sizingCategory: sizingCatalogCategory } = require('./shared/catalog-validation');
 const { fieldsFor: catalogSpecFieldsFor } = require('./catalog-specs');
 const { matchTransfer } = require('./shared/utils');
@@ -1560,18 +1561,43 @@ async function extractWhatsAppSurveyDraft(entries, installerId) {
   const orderedEntries = [...entries].sort((left, right) => Date.parse(left.receivedAt || '') - Date.parse(right.receivedAt || ''));
   const generated = await requestCopilot(JSON.stringify({ whatsappMessages: orderedEntries.map(item => ({ receivedAt: item.receivedAt, text: item.message })) }), whatsappSurveyDraftInstructions, surveyDraftSchema, 'sunwise_whatsapp_survey_draft', { maxOutputTokens: 1200, timeoutMs: 20_000, installerId, cacheTtlMs: aiResponseCacheTtlMs });
   const draft = normalizeSurveyDraft(generated);
-  return { draft, missing: surveyDraftMissingFields(draft) };
+  const missing = surveyDraftMissingFields(draft);
+  let sizing = null;
+  const stateKey = String(draft.state || '').normalize('NFKD').replace(/[^A-Za-z0-9]/g, '').toUpperCase();
+  const solarResource = peakSunHoursConfig.states?.[stateKey];
+  const hasSizingInputs = draft.appliances.length > 0 && draft.appliances.every(item =>
+    Number.isInteger(item.qty) && Number.isFinite(item.watts) && Number.isFinite(item.hoursPerDay) && Number.isFinite(item.backupHours));
+  if (hasSizingInputs && solarResource && Number.isFinite(Number(solarResource.design))) {
+    try {
+      const appliances = draft.appliances.map(item => {
+        const surgeMult = inferredSurgeMultiplier(item.name);
+        return { name: item.name, qty: item.qty, watts: item.watts, hours: item.hoursPerDay,
+          backupHours: item.backupHours, isMotor: surgeMult > 1, surgeMult: surgeMult > 1 ? surgeMult : 1 };
+      });
+      const design = calculateSharedDesign(appliances, Number(solarResource.design), DEFAULT_SIZING_PARAMS, {
+        window: Number.isInteger(draft.backupWindow?.start) && Number.isInteger(draft.backupWindow?.end)
+          ? draft.backupWindow : { start: 0, end: 24 }, offGrid: true
+      });
+      sizing = { energy: design.energy, backupEnergy: design.backupEnergy, peak: design.peak,
+        inverter: design.inverter, battery: design.battery, pv: design.pv,
+        psh: Number(solarResource.design), pshSource: solarResource.source || peakSunHoursConfig.source || 'NASA POWER' };
+    } catch { sizing = null; }
+  }
+  return { draft, missing, sizing };
 }
 const whatsappAutoDraftWorker = createWhatsAppAutoDraftWorker({
   readStore, updateStore, consentVersion: WHATSAPP_AI_CONSENT_VERSION, normalizePhone,
   extractDraft: async job => extractWhatsAppSurveyDraft(job.messages?.length
     ? job.messages : [{ id: job.messageId, receivedAt: job.receivedAt, message: job.message }], job.installerId),
-  sendReply: async ({ installerId, phone, messageId, leaseId }) => {
+  sendReply: async ({ installerId, phone, messageId, leaseId, sizing }) => {
     const reviewUrl = new URL(`/workspace#whatsapp-draft=${encodeURIComponent(messageId)}`, publicOrigin).href;
+    const sizingText = sizing
+      ? `Preliminary sizing: ${sizing.energy} kWh/day · battery ${sizing.battery} kWh · inverter ${sizing.inverter} kVA · solar array ${sizing.pv} kW. Based on ${sizing.psh} peak sun-hours/day (${sizing.pshSource}); installer review required.`
+      : 'I could not calculate sizes yet because appliance details or a recognized site state are missing. Review the survey and fill in those details.';
     const sent = await sendTextMessage({
       phoneNumberId: whatsappPhoneNumberId, accessToken: whatsappAccessToken,
       graphApiVersion: whatsappGraphApiVersion, to: phone, fetchImpl: whatsappFetchImpl,
-      text: `Your survey draft is ready for review:\n${reviewUrl}\nNo quote or invoice has been created.`
+      text: `${sizingText}\nReview the survey and select priced equipment to prepare a quote. An invoice can be drafted after the customer accepts the quote.\n${reviewUrl}`
     });
     await updateStore(data => {
       const installer = (data.installers || []).find(account => account.id === installerId);
@@ -2393,6 +2419,11 @@ async function handleApi(req, res) {
         surveyDraft: item.surveyDraft ? {
           draft: item.surveyDraft.draft || null,
           missing: Array.isArray(item.surveyDraft.missing) ? item.surveyDraft.missing : [],
+          sizing: item.surveyDraft.sizing && ['energy', 'backupEnergy', 'peak', 'inverter', 'battery', 'pv', 'psh'].every(key => Number.isFinite(Number(item.surveyDraft.sizing[key]))) ? {
+            energy: Number(item.surveyDraft.sizing.energy), backupEnergy: Number(item.surveyDraft.sizing.backupEnergy),
+            peak: Number(item.surveyDraft.sizing.peak), inverter: Number(item.surveyDraft.sizing.inverter),
+            battery: Number(item.surveyDraft.sizing.battery), pv: Number(item.surveyDraft.sizing.pv), psh: Number(item.surveyDraft.sizing.psh)
+          } : null,
           sourceMessageCount: Number.isInteger(item.surveyDraft.sourceMessageCount) ? item.surveyDraft.sourceMessageCount : 1
         } : null,
         commandDraft: item.commandDraft && Number(item.commandDraft.expiresAt) > Date.now() ? {
