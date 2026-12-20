@@ -2614,14 +2614,18 @@ async function handleApi(req, res) {
       });
       return saved ? json(res, 200, { ok: true, aiConsentAccepted: body.accepted, aiConsentVersion: body.accepted ? WHATSAPP_AI_CONSENT_VERSION : null }) : json(res, 404, { error: 'Installer account not found.' });
     }
-    const whatsappPrepareSurveyRoute = method === 'POST' && /^\/api\/whatsapp\/inbox\/([A-Za-z0-9._-]{8,200})\/prepare-survey$/.exec(pathname);
+    const whatsappPrepareSurveyRoute = method === 'POST' && /^\/api\/whatsapp\/inbox\/([^/]{8,240})\/prepare-survey$/.exec(pathname);
     if (whatsappPrepareSurveyRoute) {
       if (!installer) return json(res, 401, { error: 'Sign in required.' });
       if (!openAiApiKey) return json(res, 503, { error: 'AI survey drafts are not configured. Set OPENAI_API_KEY in the hosting environment.' });
+      let routeMessageId;
+      try { routeMessageId = decodeURIComponent(whatsappPrepareSurveyRoute[1]); }
+      catch { return json(res, 400, { error: 'The WhatsApp message identifier is invalid. Refresh Today and try again.' }); }
+      if (!/^wamid\.[A-Za-z0-9._~+/=-]{8,200}$/.test(routeMessageId)) return json(res, 400, { error: 'The WhatsApp message identifier is invalid. Refresh Today and try again.' });
       const body = await requestJson(req, 5000);
       if (Object.keys(body).some(key => key !== 'messageIds')
         || (body.messageIds !== undefined && (!Array.isArray(body.messageIds) || body.messageIds.length < 1 || body.messageIds.length > 10
-          || body.messageIds.some(id => typeof id !== 'string' || !/^[A-Za-z0-9._-]{8,200}$/.test(id))
+          || body.messageIds.some(id => typeof id !== 'string' || !/^wamid\.[A-Za-z0-9._~+/=-]{8,200}$/.test(id))
           || new Set(body.messageIds).size !== body.messageIds.length))) {
         return json(res, 400, { error: 'Select between 1 and 10 distinct WhatsApp messages to prepare a survey draft.' });
       }
@@ -2630,8 +2634,8 @@ async function handleApi(req, res) {
         return json(res, 403, { error: 'Enable WhatsApp AI survey processing in Today before preparing a draft.' });
       }
       const inbox = (installer.whatsappInbox || []).filter(item => Date.parse(item.receivedAt || '') > Date.now() - whatsappInboxRetentionDays * 24 * 60 * 60 * 1000);
-      const messageIds = body.messageIds || [whatsappPrepareSurveyRoute[1]];
-      if (!messageIds.includes(whatsappPrepareSurveyRoute[1])) return json(res, 400, { error: 'The selected messages must include the survey message being prepared.' });
+      const messageIds = body.messageIds || [routeMessageId];
+      if (!messageIds.includes(routeMessageId)) return json(res, 400, { error: 'The selected messages must include the survey message being prepared.' });
       const selectedEntries = messageIds.map(id => inbox.find(item => item.id === id));
       if (selectedEntries.some(item => !item)) return json(res, 404, { error: 'One or more selected WhatsApp messages were not found. Refresh Today and select them again.' });
       if (selectedEntries.some(item => ['queued', 'extracting', 'replying'].includes(item.autoSurveyDraft?.status))) {
@@ -2654,7 +2658,7 @@ async function handleApi(req, res) {
           const currentEntries = messageIds.map(id => currentInbox.find(item => item.id === id));
           if (currentEntries.some(item => !item)) return false;
           for (const currentEntry of currentEntries) delete currentEntry.surveyDraft;
-          const currentEntry = currentEntries.find(item => item.id === whatsappPrepareSurveyRoute[1]);
+          const currentEntry = currentEntries.find(item => item.id === routeMessageId);
           currentEntry.surveyDraft = { version: 1, createdAt: new Date().toISOString(), draft, missing, sourceMessageIds: messageIds, sourceMessageCount: messageIds.length };
           return true;
         });
