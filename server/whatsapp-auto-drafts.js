@@ -150,7 +150,8 @@ function createWhatsAppAutoDraftWorker({
           return {
             installerId: installer.id, messageId: item.id, message: item.message,
             receivedAt: item.receivedAt, phone, attempt: job.attempts, leaseId: job.leaseId,
-            sourceMessageIds, messages: sourceItems.map(entry => ({ id: entry.id, receivedAt: entry.receivedAt, message: entry.message }))
+            sourceMessageIds, customerDetails: job.customerDetails || null,
+            messages: sourceItems.map(entry => ({ id: entry.id, receivedAt: entry.receivedAt, message: entry.message }))
           };
         }
       }
