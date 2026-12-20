@@ -343,6 +343,41 @@ test('login IP limit is configurable, hashed at rest, and persists across restar
   assert.equal(result.response.status, 429, 'IP counter survives process restart');
 });
 
+test('trusted-proxy login IP throttle is shared across two server processes', async t => {
+  const sharedRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'sunwise-login-shared-ip-'));
+  const env = { DATA_DIR: path.join(sharedRoot, 'data'), LOGIN_IP_LIMIT: '2', TRUST_PROXY: 'true' };
+  let first, second;
+  t.after(async () => {
+    if (second) await stopServer(second);
+    if (first) await stopServer(first);
+    fs.rmSync(sharedRoot, { recursive: true, force: true });
+  });
+
+  first = await startServer(env);
+  second = await startServer(env);
+  const forwarded = address => ({ 'X-Forwarded-For': address });
+  let result = await api(first, '/api/login', {
+    method: 'POST', body: { email: 'unknown@example.test', password: 'Wrong-password-123' },
+    headers: forwarded('198.51.100.17')
+  });
+  assert.equal(result.response.status, 401);
+  result = await api(second, '/api/login', {
+    method: 'POST', body: { email: 'another@example.test', password: 'Wrong-password-123' },
+    headers: forwarded('198.51.100.17')
+  });
+  assert.equal(result.response.status, 401, 'the shared address has one allowance across both processes');
+  result = await api(first, '/api/login', {
+    method: 'POST', body: { email: 'third@example.test', password: 'Wrong-password-123' },
+    headers: forwarded('198.51.100.17')
+  });
+  assert.equal(result.response.status, 429, 'the shared IP limit is enforced after requests hit different processes');
+  result = await api(second, '/api/login', {
+    method: 'POST', body: { email: 'fourth@example.test', password: 'Wrong-password-123' },
+    headers: forwarded('198.51.100.18')
+  });
+  assert.equal(result.response.status, 401, 'a distinct trusted-proxy client IP has an independent allowance');
+});
+
 test('sizing formula uses each appliance standby duration and adjustable assumptions', () => {
   const { calculateDesign: calculate, DEFAULT_SIZING_PARAMS: defaults, SIZING_VERSION } = require('./sizing-core');
   const appliances = [
