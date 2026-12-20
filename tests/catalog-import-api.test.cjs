@@ -38,6 +38,7 @@ test('catalog import reports a retryable timeout without saving and succeeds whe
   const installerId = 'ad707297-846d-4eae-b926-181762cbfd91';
   let slowNextGeneration = true;
   let generationCount = 0;
+  let successfulRequestBody;
   const aiMock = http.createServer((req, res) => {
     let body = '';
     req.setEncoding('utf8');
@@ -49,15 +50,24 @@ test('catalog import reports a retryable timeout without saving and succeeds whe
         return;
       }
       generationCount++;
+      const shouldDelay = slowNextGeneration;
       const finish = () => {
         if (res.destroyed) return;
+        if (!shouldDelay) successfulRequestBody = JSON.parse(body);
         res.writeHead(200, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify({
-          status: 'completed', output_text: JSON.stringify({ items: [] }),
+          status: 'completed', output_text: JSON.stringify({ items: shouldDelay ? [] : [{
+            category: 'Solar panel', brand: 'SolarCo', name: 'Panel 600', spec: '600 W', capacity: 600, unit: 'W', warrantyYears: null,
+            purchaseCost: 20000, sellingPrice: null,
+            sourceText: 'supplier-prices.csv row 2; panel-datasheet.csv page 1',
+            priceSourceText: 'supplier-prices.csv row 2, supplier/unit cost NGN 20,000',
+            datasheetSourceText: 'panel-datasheet.csv page 1, 600 W', confidence: 0.96, duplicateId: null,
+            matchReason: '', technicalSpecsJson: '{}'
+          }] }),
           usage: { input_tokens: 100, output_tokens: 10 }
         }));
       };
-      if (slowNextGeneration) {
+      if (shouldDelay) {
         slowNextGeneration = false;
         setTimeout(finish, timeoutMs + 250);
       } else finish();
@@ -89,7 +99,10 @@ test('catalog import reports a retryable timeout without saving and succeeds whe
   const headers = { Cookie: `sunwise_session=${token}`, Origin: url, 'Content-Type': 'application/json' };
   const body = JSON.stringify({
     consent: true,
-    files: [{ role: 'prices', name: 'supplier.csv', contentType: 'text/csv', data: Buffer.from('brand,model,price\nSolarCo,Panel 600,20000').toString('base64') }]
+    files: [
+      { role: 'combined', name: 'supplier-prices.csv', contentType: 'text/csv', data: Buffer.from('brand,model,price\nSolarCo,Panel 600,20000').toString('base64') },
+      { role: 'combined', name: 'panel-datasheet.csv', contentType: 'text/csv', data: Buffer.from('model,watts\nPanel 600,600').toString('base64') }
+    ]
   });
 
   try {
@@ -100,7 +113,14 @@ test('catalog import reports a retryable timeout without saving and succeeds whe
 
     response = await fetch(`${url}/api/catalog/import-preview`, { method: 'POST', headers, body });
     assert.equal(response.status, 200);
-    assert.deepEqual((await response.json()).items, []);
+    const result = await response.json();
+    assert.equal(result.items.length, 1);
+    assert.equal(result.items[0].purchaseCost, 20000);
+    assert.match(result.items[0].priceSourceText, /supplier-prices\.csv/);
+    assert.match(result.items[0].datasheetSourceText, /panel-datasheet\.csv/);
+    const inputText = successfulRequestBody.input.flatMap(item => item.content || []).filter(item => item.type === 'input_text').map(item => item.text).join('\n');
+    assert.match(inputText, /supplier-prices\.csv/);
+    assert.match(inputText, /panel-datasheet\.csv/);
     assert.equal(generationCount, 2, 'timed-out extraction is not cached, and a later attempt can succeed');
   } finally {
     child.kill();

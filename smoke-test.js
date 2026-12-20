@@ -545,7 +545,7 @@ test('equipment catalog keeps installation add-ons inside the main equipment flo
   assert.match(source, /\[\.\.\.equipmentCategories,\.\.\.normalizeCustomCategories\(db\.customCategories\)\]/, 'built-in categories appear for every account and custom categories are added per account');
   assert.match(source, /id="open-equipment-form"/);
   assert.match(source, /catalog-import-inline/, 'catalog file upload is discoverable inside Add inventory');
-  assert.match(source, /data-action="open-catalog-import">↑ Upload inventory list/, 'Add inventory opens the existing safe file import preview flow');
+  assert.match(source, /data-action="open-catalog-import">↑ Import files/, 'Add inventory opens the safe multi-file import preview flow');
   const restoreSource = fs.readFileSync(path.join(root, 'catalog-restore.js'), 'utf8');
   assert.doesNotMatch(restoreSource, /showModal|data-action="open-catalog-restore"|Restore catalog/, 'catalog restore controls and dialog are removed from the UI');
 });
@@ -1294,9 +1294,11 @@ test('catalog image import sends a Responses API vision request and gives a usab
   assert.equal(capturedRequest.authorization, 'Bearer test-only-key');
   assert.equal(capturedRequest.body.model, 'gpt-6-luna');
   assert.equal(capturedRequest.body.max_output_tokens, 8000);
-  assert.equal(capturedRequest.body.input[0].content[1].type, 'input_image');
-  assert.match(capturedRequest.body.input[0].content[1].image_url, /^data:image\/jpeg;base64,/);
-  assert.match(capturedRequest.body.input[0].content[0].text, /use purchaseCost for supplier\/unit cost and sellingPrice only for explicit retail\/MSRP\/selling prices; never copy one price into both/i, 'the model is instructed to map supplier price columns to purchase cost without duplicating it as a selling price');
+  const catalogImportContent = capturedRequest.body.input[0].content;
+  const imageInput = catalogImportContent.find(item => item.type === 'input_image');
+  assert.ok(imageInput, 'the source image is still sent as a vision input');
+  assert.match(imageInput.image_url, /^data:image\/jpeg;base64,/);
+  assert.match(catalogImportContent.find(item => item.type === 'input_text')?.text || '', /use purchaseCost for supplier\/unit cost and sellingPrice only for explicit retail\/MSRP\/selling prices; never copy one price into both/i, 'the model is instructed to map supplier price columns to purchase cost without duplicating it as a selling price');
 
   response = await api(server, '/api/catalog/import-preview', { method: 'POST', cookie, body });
   assert.equal(response.response.status, 200);
@@ -2587,7 +2589,8 @@ test('inventory terminology is consistent while installation-stage API values st
   assert.match(index, /My inventory/);
   assert.match(app, /pageHead\('YOUR BUSINESS','Inventory'/);
   assert.match(app, /Add inventory item/);
-  assert.match(workspace, /Import price list and datasheet/);
+  assert.match(workspace, /Import supplier files/);
+  assert.match(workspace, /name="importFiles" multiple/);
   assert.match(workspace, /\['equipment', 'Inventory purchased'\]/);
   assert.match(app, /Preparing equipment'\?'Preparing inventory'/);
   assert.match(server, /Preparing equipment/);

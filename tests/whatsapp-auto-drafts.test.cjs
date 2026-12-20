@@ -70,6 +70,55 @@ test('worker saves a review-only draft, returns one app link, and never retries 
   await worker.stop();
 });
 
+test('worker sends recovery instructions after terminal extraction failure within the WhatsApp reply window', async () => {
+  const now = Date.now();
+  const account = installer();
+  setAutomaticDraftPreference(account, true, PHONE, CONSENT, now);
+  const item = { id: 'wamid.auto-draft-failed-01', message: 'Two freezers', receivedAt: new Date(now).toISOString(), status: 'new' };
+  account.whatsappInbox.push(item);
+  enqueueAutomaticDraft(account, item, PHONE, CONSENT, normalizePhone, now);
+  const store = { installers: [account] };
+  const failureReplies = [];
+  const worker = createWhatsAppAutoDraftWorker({
+    readStore: async () => structuredClone(store),
+    updateStore: async update => update(store),
+    consentVersion: CONSENT, normalizePhone, clock: () => now,
+    extractDraft: async () => { throw Object.assign(new Error('provider rejected request'), { providerStatus: 401 }); },
+    sendReply: async () => assert.fail('a failed extraction must not send a review link'),
+    sendFailureReply: async details => { failureReplies.push(details); return { messageId: 'wamid.failure-reply-01' }; }
+  });
+
+  assert.equal(await worker.processOne(), true);
+  assert.equal(item.autoSurveyDraft.status, 'failed');
+  assert.deepEqual(failureReplies, [{ installerId: 'installer-1', phone: PHONE, messageId: item.id }]);
+  assert.equal(await worker.processOne(), false, 'terminal failures do not send duplicate recovery replies');
+  await worker.stop();
+});
+
+test('worker does not send failure instructions while a retryable extraction is queued', async () => {
+  const now = Date.now();
+  const account = installer();
+  setAutomaticDraftPreference(account, true, PHONE, CONSENT, now);
+  const item = { id: 'wamid.auto-draft-failed-02', message: 'One freezer', receivedAt: new Date(now).toISOString(), status: 'new' };
+  account.whatsappInbox.push(item);
+  enqueueAutomaticDraft(account, item, PHONE, CONSENT, normalizePhone, now);
+  const store = { installers: [account] };
+  const failureReplies = [];
+  const worker = createWhatsAppAutoDraftWorker({
+    readStore: async () => structuredClone(store),
+    updateStore: async update => update(store),
+    consentVersion: CONSENT, normalizePhone, clock: () => now,
+    extractDraft: async () => { throw Object.assign(new TypeError('temporary network failure'), { providerStatus: 503 }); },
+    sendReply: async () => assert.fail('a failed extraction must not send a review link'),
+    sendFailureReply: async details => { failureReplies.push(details); }
+  });
+
+  assert.equal(await worker.processOne(), true);
+  assert.equal(item.autoSurveyDraft.status, 'queued');
+  assert.equal(failureReplies.length, 0, 'transient provider failures remain queued for retry');
+  await worker.stop();
+});
+
 test('revocation cancels pending automatic drafts and clears the separate auto-draft preference', () => {
   const account = installer();
   setAutomaticDraftPreference(account, true, PHONE, CONSENT);
