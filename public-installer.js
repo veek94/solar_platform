@@ -32,6 +32,23 @@
       stats.append(rating);
     }
     container.append(stats);
+    const photos = Array.isArray(profile.photos) ? profile.photos : [];
+    const validPhotos = photos.filter(photo => photo && typeof photo.url === 'string'
+      && photo.url.startsWith(`/api/public/installers/${encodeURIComponent(profile.slug)}/photos/`));
+    if (validPhotos.length) {
+      const section = element('section', 'public-installer-photos');
+      section.append(element('h2', '', 'Project photos'));
+      const gallery = element('div', 'public-installer-photo-grid');
+      for (const photo of validPhotos.slice(0, 12)) {
+        const image = element('img');
+        image.src = photo.url;
+        image.alt = 'Installer project photo shared with permission';
+        image.loading = 'lazy';
+        gallery.append(image);
+      }
+      section.append(gallery);
+      container.append(section);
+    }
     container.append(element('p', 'public-installer-note', 'Installer contact details are shared directly by the installer.'));
   }
 

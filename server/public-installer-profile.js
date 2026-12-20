@@ -19,6 +19,19 @@ function publicInstallerProfile(installer, ratings = []) {
   }
   const visibleRatings = [...oneRatingPerProject.values()];
   const enoughRatings = visibleRatings.length >= 3;
+  const photos = [];
+  const seenPhotoIds = new Set();
+  for (const project of installer.workspace?.projects || []) {
+    for (const entry of project?.journal || []) {
+      for (const photo of entry?.photos || []) {
+        const id = String(photo?.id || '').toLowerCase();
+        if (photo?.public !== true || !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(id) || seenPhotoIds.has(id)) continue;
+        seenPhotoIds.add(id);
+        photos.push({ id, createdAt: Number.isFinite(Date.parse(entry?.createdAt || '')) ? Date.parse(entry.createdAt) : 0 });
+      }
+    }
+  }
+  photos.sort((a, b) => b.createdAt - a.createdAt);
   return {
     slug,
     businessName: String(profile.businessName || installer.name || 'Installer').trim().slice(0, 120),
@@ -29,7 +42,10 @@ function publicInstallerProfile(installer, ratings = []) {
     averageRating: enoughRatings
       ? Math.round(visibleRatings.reduce((sum, rating) => sum + rating.stars, 0) / visibleRatings.length * 10) / 10
       : null,
-    ratingCount: enoughRatings ? visibleRatings.length : null
+    ratingCount: enoughRatings ? visibleRatings.length : null,
+    photos: photos.slice(0, 12).map(photo => ({
+      url: `/api/public/installers/${slug}/photos/${photo.id}`
+    }))
   };
 }
 

@@ -149,7 +149,7 @@ function buildLegacyWorkspaceRows(installer, { idMap, catalogIds = new Map(), fi
           id: photoId,
           project_id: projectId,
           object_key: photoId,
-          public: false,
+          public: photo.public === true,
           created_at: createdAt,
           journal_entry_id: entryId,
           name_enc: encryptLegacyText(String(photo.name || entry.stage).slice(0, 120), 'project_photos.name_enc', photoId, fieldKeys, activeKid),

@@ -8,7 +8,7 @@ const net = require('node:net');
 const os = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
-const { encodeStore } = require('../store-crypto');
+const { decodeStore, encodeStore } = require('../store-crypto');
 
 async function freePort() {
   const server = net.createServer();
@@ -72,7 +72,12 @@ test('public installer profile is opt-in, renders a public route, and never expo
 
     const page = await fetch(`${url}/i/test-solar-ltd-131a4f7c`);
     assert.equal(page.status, 200);
-    assert.match(await page.text(), /installer-profile/);
+    const pageHtml = await page.text();
+    assert.match(pageHtml, /installer-profile/);
+    assert.match(pageHtml, /public-installer\.js\?v=2/);
+    const publicPhotoStyles = await fetch(`${url}/journal-public-photos.css?v=1`);
+    assert.equal(publicPhotoStyles.status, 200);
+    assert.match(await publicPhotoStyles.text(), /public-installer-photo-grid/);
 
     const enable = await fetch(`${url}/api/account/public-profile`, {
       method: 'PUT', headers: { Cookie: `sunwise_session=${token}`, 'Content-Type': 'application/json' }, body: JSON.stringify({ enabled: true })
@@ -89,7 +94,46 @@ test('public installer profile is opt-in, renders a public route, and never expo
     assert.equal(profile.city, 'Ikeja');
     assert.equal(profile.verified, true);
     assert.equal(profile.completedJobs, 1);
+    assert.deepEqual(profile.photos, []);
     for (const privateField of ['email', 'phone', 'address', 'registrationNumber', 'workspace', 'id']) assert.equal(Object.hasOwn(profile, privateField), false);
+
+    const pngHeader = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
+    const upload = await fetch(`${url}/api/projects/p1/journal-media`, {
+      method: 'POST', headers: { Cookie: `sunwise_session=${token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: 'private-customer-details.png', contentType: 'image/png', data: pngHeader.toString('base64') })
+    });
+    assert.equal(upload.status, 201);
+    const uploadedPhoto = await upload.json();
+    const storePath = path.join(dataDir, 'store.json');
+    const stored = decodeStore(fs.readFileSync(storePath, 'utf8'), key, { requireEncryption: true });
+    const storedProject = stored.installers.find(item => item.id === installerId).workspace.projects.find(item => item.id === 'p1');
+    storedProject.journal = [{
+      id: 'private-entry-id', stage: 'completed', note: 'Private customer note', includeInPortfolio: false, createdAt: now,
+      photos: [{ id: uploadedPhoto.id, name: uploadedPhoto.name, contentType: uploadedPhoto.contentType, public: false }]
+    }];
+    fs.writeFileSync(storePath, encodeStore(stored, key), { mode: 0o600 });
+    const privateProfile = await (await fetch(`${url}/api/public/installers/${enabled.slug}`)).json();
+    assert.deepEqual(privateProfile.photos, [], 'uploaded journal photos stay private unless the per-photo permission is enabled');
+    const privatePhoto = await fetch(`${url}/api/public/installers/${enabled.slug}/photos/${uploadedPhoto.id}`);
+    assert.equal(privatePhoto.status, 404);
+
+    const shareStore = decodeStore(fs.readFileSync(storePath, 'utf8'), key, { requireEncryption: true });
+    shareStore.installers.find(item => item.id === installerId).workspace.projects.find(item => item.id === 'p1').journal[0].photos[0].public = true;
+    fs.writeFileSync(storePath, encodeStore(shareStore, key), { mode: 0o600 });
+    const photoProfileResponse = await fetch(`${url}/api/public/installers/${enabled.slug}`);
+    const photoProfile = await photoProfileResponse.json();
+    assert.deepEqual(photoProfile.photos, [{ url: `/api/public/installers/${enabled.slug}/photos/${uploadedPhoto.id}` }]);
+    assert.equal(JSON.stringify(photoProfile).includes('private-customer-details'), false);
+    const publicPhoto = await fetch(`${url}${photoProfile.photos[0].url}`);
+    assert.equal(publicPhoto.status, 200);
+    assert.equal(publicPhoto.headers.get('content-type'), 'image/png');
+    assert.equal(publicPhoto.headers.get('cache-control'), 'private, no-store');
+    assert.deepEqual(Buffer.from(await publicPhoto.arrayBuffer()), pngHeader);
+
+    const unshareStore = decodeStore(fs.readFileSync(storePath, 'utf8'), key, { requireEncryption: true });
+    unshareStore.installers.find(item => item.id === installerId).workspace.projects.find(item => item.id === 'p1').journal[0].photos[0].public = false;
+    fs.writeFileSync(storePath, encodeStore(unshareStore, key), { mode: 0o600 });
+    assert.equal((await fetch(`${url}${photoProfile.photos[0].url}`)).status, 404, 'revoked permission immediately blocks the public photo URL');
 
     const incompleteConsent = await fetch(`${url}/api/customer/${customerToken}/rating`, {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ stars: 5, consentToPublicSummary: false })
@@ -118,6 +162,7 @@ test('public installer profile is opt-in, renders a public route, and never expo
     });
     assert.equal(disable.status, 200);
     assert.equal((await fetch(`${url}/api/public/installers/${enabled.slug}`)).status, 404);
+    assert.equal((await fetch(`${url}${photoProfile.photos[0].url}`)).status, 404, 'disabling the public profile also blocks its photo URLs');
   } finally {
     child.kill();
     await new Promise(resolve => child.once('exit', resolve));

@@ -249,7 +249,7 @@ const mime = {
   '.svg': 'image/svg+xml',
   '.webmanifest': 'application/manifest+json; charset=utf-8'
 };
-const publicFiles = new Set(['privacy.html', 'terms.html', 'landing.html', 'landing.js', 'platform-metrics.html', 'platform-metrics.js', 'platform-metrics.css', 'public-installer.html', 'public-installer.js', 'index.html', 'styles.css', 'action-feedback.css', 'action-feedback.js', 'payment-match.css', 'app.js', 'payment-match.js', 'sizing-core.js', 'shared/sizing.js', 'shared/utils.js', 'shared/today-queue.js', 'shared/catalog-validation.js', 'catalog-specs.js', 'quote-review.js', 'account-settings.js', 'startup.js', 'dashboard-greeting.js', 'catalog-restore.js', 'workspace-today.js', 'workspace-features.js', 'survey-engineering.js', 'survey-outbox.js', 'survey-outbox-core.js', 'peak-sun-hours.json', 'manifest.webmanifest', 'sunwise-icon.svg', 'service-worker.js', 'robots.txt']);
+const publicFiles = new Set(['privacy.html', 'terms.html', 'landing.html', 'landing.js', 'platform-metrics.html', 'platform-metrics.js', 'platform-metrics.css', 'public-installer.html', 'public-installer.js', 'index.html', 'styles.css', 'journal-public-photos.css', 'action-feedback.css', 'action-feedback.js', 'payment-match.css', 'app.js', 'payment-match.js', 'sizing-core.js', 'shared/sizing.js', 'shared/utils.js', 'shared/today-queue.js', 'shared/catalog-validation.js', 'catalog-specs.js', 'quote-review.js', 'account-settings.js', 'startup.js', 'dashboard-greeting.js', 'catalog-restore.js', 'workspace-today.js', 'workspace-features.js', 'survey-engineering.js', 'survey-outbox.js', 'survey-outbox-core.js', 'peak-sun-hours.json', 'manifest.webmanifest', 'sunwise-icon.svg', 'service-worker.js', 'robots.txt']);
 const dataDir = process.env.DATA_DIR ? path.resolve(process.env.DATA_DIR) : path.join(root, 'data');
 const storeFile = path.join(dataDir, 'store.json');
 const sessionDuration = 7 * 24 * 60 * 60 * 1000;
@@ -2193,6 +2193,29 @@ async function handleApi(req, res) {
         business: businessConfig,
         foundingSlotsRemaining: foundingSlotsRemaining(pricing.founding_slots_total, store.installers)
       });
+    }
+    const publicInstallerPhotoRoute = method === 'GET' && /^\/api\/public\/installers\/([a-z0-9]+(?:-[a-z0-9]+)*)\/photos\/([0-9a-f-]{36})$/i.exec(pathname);
+    if (publicInstallerPhotoRoute) {
+      const [, slug, photoId] = publicInstallerPhotoRoute;
+      const rate = await takePersistentRateLimit(`public:installer-photo:${requestIp(req)}`, 120, 60 * 60 * 1000);
+      if (!rate.allowed) return json(res, 429, { error: 'Too many profile photo requests. Try again later.' }, { 'Retry-After': String(rate.retryAfter) });
+      const data = await readStore();
+      const account = data.installers.find(item => item.slug === slug && item.showPublicProfile === true);
+      const project = account?.workspace?.projects?.find(item => (item.journal || []).some(entry => (entry.photos || []).some(photo => photo.id === photoId && photo.public === true)));
+      if (!account || !project) return json(res, 404, { error: 'This public profile photo is not available.' });
+      const photo = await readProjectMedia(account.id, project.id, photoId);
+      if (!photo || !['image/jpeg', 'image/png', 'image/webp'].includes(photo.contentType)) return json(res, 404, { error: 'This public profile photo is not available.' });
+      const extension = photo.contentType === 'image/jpeg' ? 'jpg' : photo.contentType === 'image/png' ? 'png' : 'webp';
+      res.writeHead(200, {
+        'Content-Type': photo.contentType,
+        'Content-Length': String(photo.bytes.length),
+        'Content-Disposition': `inline; filename="sunwise-project-photo.${extension}"`,
+        'Cache-Control': 'private, no-store',
+        'X-Content-Type-Options': 'nosniff',
+        'Cross-Origin-Resource-Policy': 'same-origin'
+      });
+      res.end(photo.bytes);
+      return;
     }
     const publicInstallerRoute = method === 'GET' && /^\/api\/public\/installers\/([a-z0-9]+(?:-[a-z0-9]+)*)$/.exec(pathname);
     if (publicInstallerRoute) {

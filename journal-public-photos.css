@@ -1,0 +1,9 @@
+.journal-photo-item{display:grid;align-content:start;gap:7px;min-width:0;margin:0}
+.journal-public-photo-toggle{display:flex;align-items:flex-start;gap:6px;color:var(--muted);font-size:10px;line-height:1.4;cursor:pointer}
+.journal-public-photo-toggle input{flex:0 0 auto;margin:1px 0 0}
+.journal-privacy{line-height:1.45}
+.public-installer-photos{margin-top:26px}
+.public-installer-photos h2{margin:0 0 12px;color:#234532;font-size:18px}
+.public-installer-photo-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px}
+.public-installer-photo-grid img{display:block;width:100%;height:170px;object-fit:cover;border-radius:12px;background:#eef3ec}
+@media(max-width:520px){.public-installer-photo-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.public-installer-photo-grid img{height:140px}}

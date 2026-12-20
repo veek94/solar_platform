@@ -46,7 +46,7 @@ test('Today dashboard modules are shipped, publicly served, and ordered after pr
   assert.match(html, /app\.js\?v=139/);
   assert.match(serviceWorker, /startup\.js\?v=2/);
   assert.match(html, /startup\.js\?v=2/);
-  assert.match(serviceWorker, /sunwise-shell-v159/);
+  assert.match(serviceWorker, /sunwise-shell-v160/);
   assert.match(serviceWorker, /shared\/sizing\.js\?v=3/);
   assert.match(html, /shared\/sizing\.js\?v=3/);
   assert.match(serviceWorker, /survey-engineering\.js\?v=6/);
@@ -59,8 +59,8 @@ test('Today dashboard modules are shipped, publicly served, and ordered after pr
   assert.match(serviceWorker, /account-settings\.js\?v=17/);
   assert.match(html, /account-settings\.js\?v=17/);
   assert.match(serviceWorker, /workspace-today\.js\?v=9/);
-  assert.match(serviceWorker, /workspace-features\.js\?v=16/);
-  assert.match(html, /workspace-features\.js\?v=16/);
+  assert.match(serviceWorker, /workspace-features\.js\?v=17/);
+  assert.match(html, /workspace-features\.js\?v=17/);
 });
 
 test('nested dialogs expose a back action that restores the prior dialog', () => {
@@ -1281,7 +1281,7 @@ test('AI features fail closed when no provider key is configured and load only i
   response = await api(server, '/api/catalog/import-preview', { method: 'POST', cookie, body: { consent: true, name: 'supplier.xlsx', contentType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', data: 'UEsDBA==' } });
   assert.equal(response.response.status, 503);
   const html = await (await fetch(`${server.base}/workspace`)).text();
-  assert.match(html, /workspace-features\.js\?v=16/);
+  assert.match(html, /workspace-features\.js\?v=17/);
   for (const route of ['/workspace-features.js', '/api/copilot/status']) {
     const result = route.startsWith('/api/') ? await api(server, route, { cookie }) : { response: await fetch(`${server.base}${route}`) };
     assert.equal(result.response.status, 200, `${route} must be available`);

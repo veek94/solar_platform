@@ -26,7 +26,9 @@ function fixture() {
         customerMessages: [{ from: 'Customer', message: 'Please call me', createdAt: stamp, invoiceId: 'invoice-1' }],
         installationProgress: { stage: 'Installation in progress', updatedAt: stamp },
         customerRequest: { status: 'Pending review', message: 'Change the panel option' },
-        journal: [{ id: 'entry-1', stage: 'survey', note: 'Survey completed', includeInPortfolio: true, createdAt: stamp, photos: [] }]
+        journal: [{ id: 'entry-1', stage: 'survey', note: 'Survey completed', includeInPortfolio: true, createdAt: stamp, photos: [
+          { id: 'photo-1', name: 'Survey photo.webp', contentType: 'image/webp', public: true }
+        ] }]
       }],
       invoices: [{
         id: 'invoice-1', projectId: 'project-1', paymentNotices: [
@@ -48,6 +50,7 @@ test('workspace mapper preserves customer access, conversation, progress, journa
   assert.equal(rows.notices[0].amount_kobo, 15000);
   assert.equal(rows.notices[0].status, 'pending');
   assert.equal(rows.journalEntries[0].include_in_portfolio, true);
+  assert.equal(rows.photos[0].public, true, 'explicit public photo permission survives relational backfill');
   assert.equal(rows.preferences.quote_defaults[0].catalogId, '9f37c91a-d55b-4f2b-b45f-843ba39f9659');
   assert.equal(rows.preferences.sizing_params.batteryUsablePct, 80);
   assert.equal(JSON.parse(decryptField(rows.copilotState.messages_enc, encryption.fieldKeys, `copilot_state.messages_enc:${installerId}`))[0].content, 'Open this project');
