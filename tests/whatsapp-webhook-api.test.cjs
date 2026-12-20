@@ -660,7 +660,7 @@ test('WhatsApp webhook verifies Meta callbacks, saves only verified senders once
     assert.equal((await postWebhook(makePayload(locationMessageId, verifiedPhone.slice(1), '1234567890', 'Ikeja, Lagos'))).status, 200);
     const locationResult = await readInboxUntil(locationMessageId, item => item.acknowledgementStatus === 'accepted');
     assert.equal(locationResult.message.autoSurveyDraft, null, 'location advances to a separate customer-details step');
-    assert.match(outboundTexts.at(-1), /send customer details as/i);
+    assert.match(outboundTexts.at(-1), /customer.?s name, phone number, and area together in one message/i);
 
     const customerDetailsMessageId = 'wamid.auto-survey-customer-004';
     const automaticMessageId = customerDetailsMessageId;
