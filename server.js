@@ -1984,7 +1984,7 @@ async function handleWhatsAppWebhook(req, res) {
           if (data.whatsappWebhookReceipts.length > 20_000) data.whatsappWebhookReceipts.splice(0, data.whatsappWebhookReceipts.length - 20_000);
           return { installerId: installer.id, aiOptOut: true };
         }
-        if (workspaceIdentityAccess(installer).identityVerificationRequired) {
+        if (workspaceIdentityAccess(installer).workspaceAccessRequired) {
           data.whatsappWebhookReceipts.push({ messageId: message.messageId, receivedAt: new Date(now).toISOString() });
           if (data.whatsappWebhookReceipts.length > 20_000) data.whatsappWebhookReceipts.splice(0, data.whatsappWebhookReceipts.length - 20_000);
           return { installerId: installer.id, identityRequired: true };
@@ -2203,7 +2203,7 @@ async function handleApi(req, res) {
     if (method === 'POST' && pathname === '/api/analytics/event') {
       const sessionInstaller = await installerFor(req);
       if (!sessionInstaller) return json(res, 401, { error: 'Sign in required.' });
-      if (workspaceIdentityAccess(sessionInstaller).identityVerificationRequired) return rejectUnverifiedWorkspace(res);
+      if (workspaceIdentityAccess(sessionInstaller).workspaceAccessRequired) return rejectUnverifiedWorkspace(res);
       const body = await requestJson(req, 1000);
       if (!body || Object.keys(body).length !== 1 || body.name !== 'whatsapp_share') return json(res, 400, { error: 'Choose a supported event.' });
       await updateStore(data => appendPlatformEvent(data, 'whatsapp_share', new Date().toISOString(), { installerId: sessionInstaller.id }));
@@ -2289,7 +2289,7 @@ async function handleApi(req, res) {
         appendPlatformEvent(data, 'signup_completed', installer.createdAt, { installerId: installer.id });
         const identity = workspaceIdentityAccess(installer);
         const profile = { id: installer.id, name, email, businessProfile: installer.businessProfile, platformMetricsAdmin: installer.id.toLowerCase() === metricsAdminInstallerId, ...identity };
-        if (!identity.identityVerificationRequired) Object.assign(profile, { version: installer.version, workspace: installer.workspace });
+        if (!identity.workspaceAccessRequired) Object.assign(profile, { version: installer.version, workspace: installer.workspace });
         return { installer: profile, referralCode: referralResult.referralCode, cookie: setSessionCookie(pair.token, production || !!req.socket.encrypted || req.headers['x-forwarded-proto'] === 'https') };
       });
       if (result.referralError) return json(res, 400, { error: result.referralError });
@@ -2396,7 +2396,7 @@ async function handleApi(req, res) {
       });
       const identity = workspaceIdentityAccess(installer);
       const profile = { id: installer.id, name: installer.name, email: installer.email, businessProfile: installer.businessProfile || {}, platformMetricsAdmin: installer.id.toLowerCase() === metricsAdminInstallerId, ...identity };
-      if (!identity.identityVerificationRequired) Object.assign(profile, { version: installer.version, workspace: installer.workspace });
+      if (!identity.workspaceAccessRequired) Object.assign(profile, { version: installer.version, workspace: installer.workspace });
       return json(res, 200, { installer: profile }, { 'Set-Cookie': setSessionCookie(pair.token, production || !!req.socket.encrypted || req.headers['x-forwarded-proto'] === 'https') });
     }
     if (method === 'POST' && pathname === '/api/logout') {
@@ -2485,12 +2485,12 @@ async function handleApi(req, res) {
     if (linkRoute && method === 'POST') {
       const installer = await installerFor(req);
       if (!installer) return json(res, 401, { error: 'Sign in required.' });
-      if (workspaceIdentityAccess(installer).identityVerificationRequired) return rejectUnverifiedWorkspace(res);
+      if (workspaceIdentityAccess(installer).workspaceAccessRequired) return rejectUnverifiedWorkspace(res);
       const projectId = decodeURIComponent(linkRoute[1]);
       const revoke = !!linkRoute[2];
       const result = await updateStore(data => {
         const owner = data.installers.find(x => x.id === installer.id);
-        if (owner && workspaceIdentityAccess(owner).identityVerificationRequired) return { identityRequired: true };
+        if (owner && workspaceIdentityAccess(owner).workspaceAccessRequired) return { identityRequired: true };
         const project = owner?.workspace.projects.find(x => x.id === projectId);
         if (!project) return { notFound:true };
         if (revoke) {
@@ -2583,7 +2583,7 @@ async function handleApi(req, res) {
     const identityRoute = pathname === '/api/me'
       || /^\/api\/account\/(?:verification(?:\/(?:email|phone)\/(?:request|confirm))?|profile|data-use-consent|delete|kyc(?:\/request)?)$/.test(pathname)
       || /^\/api\/admin\/kyc(?:\/(?:document|review))?$/.test(pathname);
-    if (installer && !identityRoute && workspaceIdentityAccess(installer).identityVerificationRequired) return rejectUnverifiedWorkspace(res);
+    if (installer && !identityRoute && workspaceIdentityAccess(installer).workspaceAccessRequired) return rejectUnverifiedWorkspace(res);
     if (method === 'POST' && pathname === '/api/payments/transfer-match/proposal') {
       if (!installer) return json(res, 401, { error: 'Sign in to prepare a transfer match.' });
       if (!openAiApiKey) return json(res, 503, { error: 'AI transfer matching is not configured yet.' });

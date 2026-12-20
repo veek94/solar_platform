@@ -404,7 +404,7 @@ let showAuth = function showAuthWithReferral(error='') {
   else form.querySelector('button[type="submit"]')?.before(field);
 };
 function showWorkspaceIdentityGate(installer) {
-  activeInstaller = { ...installer, identityVerificationRequired: true };
+  activeInstaller = { ...installer };
   apiMode = true;
   deferredWorkspaceRefresh = null;
   clearServerWorkspaceCaches();
@@ -415,9 +415,9 @@ function showWorkspaceIdentityGate(installer) {
     <main class="auth-screen" id="workspace-identity-gate">
       <section class="auth-card">
         <a class="brand auth-brand" href="/" aria-label="Sunwise home"><span class="brand-mark">☼</span>Sunwise</a>
-        <h1>${reviewer ? 'Installer identity review' : 'Verify your installer identity'}</h1>
-        <p>${reviewer ? 'Open Account settings to review installer submissions. This reviewer account is reserved for identity reviews.' : 'Your projects will be available after your identity check is approved.'}</p>
-        <p data-identity-status role="status"${reviewer ? ' hidden' : ''}>${reviewer ? '' : 'Checking verification status…'}</p>
+        <h1>${reviewer ? 'Installer identity review' : 'Verify your email and phone'}</h1>
+        <p>${reviewer ? 'Open Account settings to review installer submissions. This reviewer account is reserved for identity reviews.' : 'Verify the email address and phone number on your account to use the platform. Government ID verification is optional for beginners and may be required for premium features later.'}</p>
+        <p data-identity-status role="status"${reviewer ? ' hidden' : ''}>${reviewer ? '' : 'Checking contact verification…'}</p>
         <button class="button-primary" type="button" data-action="account-settings">Account settings</button>
         <button class="button-quiet" type="button" data-action="check-identity-status">Check status</button>
         <button class="button-quiet" type="button" data-action="logout">Sign out</button>
@@ -435,7 +435,7 @@ async function refreshIdentityStatus(button, initial = false) {
   button.disabled = true;
   const finish = SunwiseFeedback.beginButton(button);
   status.hidden = false;
-  status.textContent = 'Checking verification status…';
+  status.textContent = 'Checking contact verification…';
   try {
     let installer = activeInstaller;
     if (!initial) {
@@ -450,13 +450,24 @@ async function refreshIdentityStatus(button, initial = false) {
       if (!account.ok) throw new Error('Could not read installer account.');
       installer = await account.json();
       if (!button.isConnected) return;
-      if (!installer.identityVerificationRequired) {
+      if (!installer.workspaceAccessRequired) {
         await loadInstallerWorkspace(installer);
         return;
       }
     }
     const reviewer = installer.identityReviewer === true;
-    const response = await fetch(reviewer ? '/api/admin/kyc' : '/api/account/kyc', requestOptions);
+    if (!reviewer) {
+      const contacts = installer.contactVerification || {};
+      const missing = [];
+      if (!contacts.emailVerified) missing.push('email');
+      if (!contacts.phoneVerified) missing.push('phone');
+      status.textContent = missing.length
+        ? `Verify your ${missing.join(' and ')} in Account settings to open your workspace. ID verification is optional.`
+        : 'Your email and phone are verified. Opening your workspace…';
+      if (!missing.length) await loadInstallerWorkspace(installer);
+      return;
+    }
+    const response = await fetch('/api/admin/kyc', requestOptions);
     if (!response.ok) throw new Error('Could not read identity status.');
     const result = await response.json();
     if (!button.isConnected) return;
@@ -506,7 +517,7 @@ async function checkWorkspaceIdentityBlock(response, installer) {
   showWorkspaceIdentityGate(installer);
   return true;
 }
-async function loadInstallerWorkspace(installer){if(installer.identityVerificationRequired){showWorkspaceIdentityGate(installer);return}const result=await fetch('/api/workspace',{credentials:'same-origin'});if(await checkWorkspaceIdentityBlock(result,installer))return;if(!result.ok)throw new Error('Could not load your workspace.');const data=await result.json();activeInstaller={...installer,plan:data.plan||'free',projectQuota:data.projectQuota||null};apiVersion=data.version;db=normalizeWorkspaceState(data.workspace);clearServerWorkspaceCaches();apiMode=true;document.body.classList.remove('auth-pending');document.querySelector('#auth-root').innerHTML='';const displayName=typeof installer.name==='string'&&installer.name.trim()?installer.name:'Installer',initials=displayName.split(/\s+/).slice(0,2).map(s=>s[0]).join('').toUpperCase();document.querySelector('.profile-copy strong').textContent=displayName;document.querySelector('.top-avatar').textContent=initials||'IS';document.querySelector('.avatar').textContent=initials||'IS';document.querySelector('.account-settings-button').hidden=false;const metricsLink=document.querySelector('.platform-metrics-link');if(metricsLink)metricsLink.hidden=installer.platformMetricsAdmin!==true;document.querySelector('.account-password-button').hidden=false;setWorkspaceSyncStatus('Synced to this workspace','success');render();window.dispatchEvent(new Event('sunwise:workspace-ready'));}
+async function loadInstallerWorkspace(installer){if(installer.workspaceAccessRequired){showWorkspaceIdentityGate(installer);return}const result=await fetch('/api/workspace',{credentials:'same-origin'});if(await checkWorkspaceIdentityBlock(result,installer))return;if(!result.ok)throw new Error('Could not load your workspace.');const data=await result.json();activeInstaller={...installer,plan:data.plan||'free',projectQuota:data.projectQuota||null};apiVersion=data.version;db=normalizeWorkspaceState(data.workspace);clearServerWorkspaceCaches();apiMode=true;document.body.classList.remove('auth-pending');document.querySelector('#auth-root').innerHTML='';const displayName=typeof installer.name==='string'&&installer.name.trim()?installer.name:'Installer',initials=displayName.split(/\s+/).slice(0,2).map(s=>s[0]).join('').toUpperCase();document.querySelector('.profile-copy strong').textContent=displayName;document.querySelector('.top-avatar').textContent=initials||'IS';document.querySelector('.avatar').textContent=initials||'IS';document.querySelector('.account-settings-button').hidden=false;const metricsLink=document.querySelector('.platform-metrics-link');if(metricsLink)metricsLink.hidden=installer.platformMetricsAdmin!==true;document.querySelector('.account-password-button').hidden=false;setWorkspaceSyncStatus('Synced to this workspace','success');render();window.dispatchEvent(new Event('sunwise:workspace-ready'));}
 async function bootAuthLegacy167(){try{const response=await fetch('/api/me',{credentials:'same-origin'});if(!response.ok){authView=new URLSearchParams(location.search).get('mode')==='register'?'register':'login';showAuth();return}await loadInstallerWorkspace(await response.json())}catch{authView=new URLSearchParams(location.search).get('mode')==='register'?'register':'login';showAuth('The workspace server is unavailable. Please try again in a moment.')}}
 document.addEventListener('click', event => {
   const button = event.target.closest('#auth-form [data-action="toggle-auth-password"]');
@@ -691,7 +702,7 @@ function captureWorkspaceViewFields(){return{scrollY:window.scrollY,fields:[...d
 function restoreWorkspaceViewFields(snapshot){for(const saved of snapshot.fields){const field=document.getElementById(saved.id);if(!field||!field.matches('#app-content input,#app-content textarea,#app-content select'))continue;if(field.tagName!=='SELECT'||[...field.options].some(option=>option.value===saved.value))field.value=saved.value;if(saved.checked!==undefined)field.checked=saved.checked}window.scrollTo(0,snapshot.scrollY)}
 function applyWorkspaceRefresh(remote){if(!remote||!workspaceRefreshIsNewer(remote.version))return false;const view=captureWorkspaceViewFields();db=normalizeWorkspaceState(remote.workspace);apiVersion=remote.version;clearServerWorkspaceCaches();render();restoreWorkspaceViewFields(view);deferredWorkspaceRefresh=null;return true}
 function applyDeferredWorkspaceRefresh(){if(!deferredWorkspaceRefresh||!canApplyWorkspaceRefresh({apiMode,syncPending,syncFailed,modalOpen:!!document.querySelector('#modal-root .modal'),editing:!!document.activeElement?.matches('input,textarea,select')}))return false;return applyWorkspaceRefresh(deferredWorkspaceRefresh)}
-async function refreshWorkspaceFromServer(){if(activeInstaller?.identityVerificationRequired||!canRefreshWorkspace({apiMode,syncPending,syncFailed})||document.hidden)return;try{const response=await fetch('/api/workspace',{credentials:'same-origin',cache:'no-store'});if(await checkWorkspaceIdentityBlock(response,activeInstaller))return;if(!response.ok)return;const remote=await response.json();if(!workspaceRefreshIsNewer(remote.version))return;if(!canApplyWorkspaceRefresh({apiMode,syncPending,syncFailed,modalOpen:!!document.querySelector('#modal-root .modal'),editing:!!document.activeElement?.matches('input,textarea,select')})){deferredWorkspaceRefresh=remote;return}applyWorkspaceRefresh(remote)}catch{}}
+async function refreshWorkspaceFromServer(){if(activeInstaller?.workspaceAccessRequired||!canRefreshWorkspace({apiMode,syncPending,syncFailed})||document.hidden)return;try{const response=await fetch('/api/workspace',{credentials:'same-origin',cache:'no-store'});if(await checkWorkspaceIdentityBlock(response,activeInstaller))return;if(!response.ok)return;const remote=await response.json();if(!workspaceRefreshIsNewer(remote.version))return;if(!canApplyWorkspaceRefresh({apiMode,syncPending,syncFailed,modalOpen:!!document.querySelector('#modal-root .modal'),editing:!!document.activeElement?.matches('input,textarea,select')})){deferredWorkspaceRefresh=remote;return}applyWorkspaceRefresh(remote)}catch{}}
 const workspaceModalRefreshObserver=new MutationObserver(()=>{if(!document.querySelector('#modal-root .modal'))queueMicrotask(applyDeferredWorkspaceRefresh)});
 workspaceModalRefreshObserver.observe(document.querySelector('#modal-root'),{childList:true,subtree:true});
 document.addEventListener('focusout',()=>setTimeout(applyDeferredWorkspaceRefresh,0));
