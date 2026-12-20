@@ -9,12 +9,15 @@ The relational backfill verifier is a read-only gate between backfilling the leg
 - `DATA_ENCRYPTION_KEY`, `FIELD_KEYS`, and `FIELD_KEY_ACTIVE` configured in the environment running the command. Do not put secret values in shell history or commit them.
 - For file-backed media, the matching `DATA_DIR`. For PostgreSQL-backed media, set `STORAGE_BACKEND=postgres` so the verifier loads the legacy media records from PostgreSQL.
 
+For a PostgreSQL-backed workspace, create the encrypted snapshot artifact with `npm run export:relational-source -- <new-encrypted-backup.json>`. This read-only command selects and authenticates the existing encrypted workspace row, then creates a new file with exclusive-create semantics; it does not create tables, run migrations, seed an empty snapshot, or modify PostgreSQL. It does not copy photos: leave the same database available so preflight can validate the snapshot's photo references against PostgreSQL media. The export is a point-in-time row copy. If workspace or media changes before backfill, the preflight and locked backfill consistency checks must pass; any mismatch stops the process.
+
 ## Sequence
 
-1. Run the existing read-only source check: `npm run preflight:relational -- <verified-store-backup.json>`.
-2. After resolving every blocker, run the one-time relational backfill: `npm run backfill:relational -- <verified-store-backup.json>`.
-3. Run the new read-only destination check: `npm run verify:relational -- <verified-store-backup.json>`.
-4. Proceed with a separately reviewed application cutover only if the verifier reports `"verified": true` for every installer. A mismatch means stop and reconcile; do not retry by overwriting relational rows.
+1. For PostgreSQL source storage, create a new encrypted source artifact with `npm run export:relational-source -- <new-encrypted-backup.json>`. For file source storage, take a consistent encrypted snapshot and media backup instead.
+2. Run the existing read-only source check: `npm run preflight:relational -- <verified-store-backup.json>`.
+3. After resolving every blocker, run the one-time relational backfill: `npm run backfill:relational -- <verified-store-backup.json>`.
+4. Run the new read-only destination check: `npm run verify:relational -- <verified-store-backup.json>`.
+5. Proceed with a separately reviewed application cutover only if the verifier reports `"verified": true` for every installer. A mismatch means stop and reconcile; do not retry by overwriting relational rows.
 
 The verifier confirms that all expected migration versions and checksums are applied, each installer's backfill receipt matches the supplied source snapshot and media, relational row counts match the source-derived mapping, and quote and invoice financial invariants still hold. When the current app stores media in PostgreSQL, the backfill preserves its original photo rows for the still-active snapshot-backed app and adds normalized-ID copies. The verifier checks both copies until the app cutover. It prints per-installer verification results and a source SHA-256 digest, but no installer PII, credential, or raw session token.
 

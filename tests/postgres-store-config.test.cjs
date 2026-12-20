@@ -44,7 +44,9 @@ class ConfigPool {
       return { rows: [] };
     }
     if (sql === 'BEGIN' || sql === 'COMMIT' || sql === 'ROLLBACK') return { rows: [] };
-    if (sql.includes('SELECT payload FROM "billing_test"."sunwise_workspace_state"')) return { rows: [{ payload: this.workspacePayload }] };
+    if (sql.includes('SELECT payload FROM "billing_test"."sunwise_workspace_state"')) {
+      return { rows: this.snapshotPresent ? [{ payload: this.workspacePayload }] : [] };
+    }
     if (sql.includes('UPDATE "billing_test"."sunwise_workspace_state"')) {
       this.workspacePayload = values[0];
       return { rows: [] };
@@ -117,4 +119,21 @@ test('PostgresStore preserves a present snapshot when normalized installer rows 
   await store.initialize();
   assert.equal(store.pool.snapshotPresent, true);
   assert.ok(!store.pool.calls.some(({ sql }) => sql === 'SELECT to_regclass($1) IS NOT NULL AS available'));
+});
+
+test('PostgresStore exports only an authenticated encrypted snapshot without running DDL or writes', async () => {
+  const store = testStore();
+  const before = store.pool.workspacePayload;
+  const exported = await store.readEncryptedSnapshot();
+  assert.equal(exported, before);
+  assert.deepEqual(decodeStore(exported, store.key, { requireEncryption: true }), { installers: [], sessions: [] });
+  assert.deepEqual(store.pool.calls.map(({ sql }) => sql), ['SELECT payload FROM "billing_test"."sunwise_workspace_state" WHERE id = 1']);
+});
+
+test('PostgresStore refuses to export a missing or unauthenticatable source snapshot', async () => {
+  const missing = testStore({ snapshotPresent: false });
+  await assert.rejects(missing.readEncryptedSnapshot(), /workspace state is missing; refusing to export/);
+  const tampered = testStore();
+  tampered.pool.workspacePayload = '{"format":"sunwise-aes-256-gcm-v1","iv":"bad"}';
+  await assert.rejects(tampered.readEncryptedSnapshot(), /Could not authenticate encrypted PostgreSQL workspace data/);
 });

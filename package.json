@@ -12,6 +12,7 @@
     "encrypt-store": "node encrypt-store.js",
     "restore-store": "node restore-store.js",
     "migrate-to-postgres": "node migrate-to-postgres.js",
+    "export:relational-source": "node scripts/export-relational-source.js",
     "preflight:relational": "node scripts/preflight-relational-backfill.js",
     "backfill:relational": "node scripts/backfill-relational-postgres.js",
     "verify:relational": "node scripts/verify-relational-cutover.js",

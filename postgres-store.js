@@ -229,6 +229,17 @@ class PostgresStore {
     await this.read();
   }
 
+  async readEncryptedSnapshot() {
+    const result = await this.pool.query(`SELECT payload FROM ${this.table} WHERE id = 1`);
+    if (!result.rows.length) throw new Error('PostgreSQL workspace state is missing; refusing to export a source snapshot.');
+    const payload = result.rows[0].payload;
+    let data;
+    try { data = decodeStore(payload, this.key, { requireEncryption: true }); }
+    catch (error) { throw new Error(`Could not authenticate encrypted PostgreSQL workspace data: ${error.message}`); }
+    validateStore(data);
+    return payload;
+  }
+
   async read() {
     const result = await this.pool.query(`SELECT payload FROM ${this.table} WHERE id = 1`);
     if (!result.rows.length) throw new Error('PostgreSQL workspace state is missing; migrate or initialize the database.');
