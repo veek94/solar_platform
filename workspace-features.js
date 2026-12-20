@@ -166,9 +166,16 @@
     if (!apiMode) { toast('Catalog imports require a synced installer workspace.', true); return; }
     try {
       const status = await fetch('/api/copilot/status', { credentials: 'same-origin', cache: 'no-store' }).then(response => response.json());
-      if (!status.configured) { toast('Catalog import is unavailable until the workspace owner configures AI access.', true); return; }
+      if (!status.configured) {
+        const reason = !status.providerConfigured
+          ? 'AI import is unavailable because the server has no AI provider configured. The workspace owner needs to configure the provider before imports can run.'
+          : !status.spendProtectionConfigured
+            ? 'AI import is unavailable because AI spending limits are not configured. The workspace owner needs to set the daily budget and model cost rates.'
+            : 'AI import is unavailable because the workspace AI setup is incomplete. The workspace owner needs to check the provider and spending settings.';
+        toast(reason, true); return;
+      }
     } catch { toast('Could not check AI availability. Please try again when the workspace is online.', true); return; }
-    showModal('Import price list and datasheet', 'Upload a price list and one or more datasheets together. Sunwise will show extracted rows for you to match and review.', `<form id="catalog-import-form"><label class="form-field"><span>Price list (optional)</span><input type="file" name="priceFile" accept=".pdf,.jpg,.jpeg,.png,.webp,.xlsx,.docx,.csv,application/pdf,image/jpeg,image/png,image/webp"><small>PDF, JPG, PNG, WebP, Excel (.xlsx), Word (.docx), or CSV</small></label><label class="form-field"><span>Technical datasheets (optional · select multiple)</span><input type="file" name="datasheetFile" multiple accept=".pdf,.jpg,.jpeg,.png,.webp,.xlsx,.docx,.csv,application/pdf,image/jpeg,image/png,image/webp"><small>Select all pages or files that contain product specifications</small></label><small class="auth-hint">Choose up to 8 files total. Combined size up to 24 MB.</small><label class="ai-data-consent"><input type="checkbox" name="consent" required><span>I approve sending these supplier files and their extracted text to the configured AI provider to prepare an import preview. To avoid duplicate extraction charges, identical requests may be cached for up to 24 hours in this encrypted workspace. Results are not applied to inventory unless you choose Apply. Catalog details such as purchase prices are confidential; review the privacy terms before continuing.</span></label><p class="notice">Review product names, sizes, extracted values, prices, and source documents before applying updates. Possible matches will be clearly marked for your confirmation.</p></form>`, '<button class="button-quiet" data-action="close-modal">Cancel</button><button class="button-primary" type="submit" form="catalog-import-form">Prepare import preview</button>', true);
+    showModal('Import supplier files', 'Select price lists and technical datasheets together. Sunwise will match product models across the files and prepare changes for your review.', `<form id="catalog-import-form"><label class="form-field"><span>Price lists and datasheets</span><input type="file" name="importFiles" multiple accept=".pdf,.jpg,.jpeg,.png,.webp,.xlsx,.docx,.csv,application/pdf,image/jpeg,image/png,image/webp"><small>Choose up to 8 PDF, JPG, JPEG, PNG, WebP, Excel (.xlsx), Word (.docx), or CSV files at once.</small></label><small class="auth-hint">Combined size up to 24 MB. Sunwise reads every selected file as a catalog source and matches only explicit model codes or SKUs.</small><label class="ai-data-consent"><input type="checkbox" name="consent" required><span>I approve sending these supplier files and their extracted text to the configured AI provider to prepare an import preview. To avoid duplicate extraction charges, identical requests may be cached for up to 24 hours in this encrypted workspace. Results are not applied to inventory unless I choose Apply. Catalog details such as purchase prices are confidential; review the privacy terms before continuing.</span></label><p class="notice">Review product names, sizes, extracted values, prices, and source documents before applying updates. Possible matches are marked for your confirmation.</p></form>`, '<button class="button-quiet" data-action="close-modal">Cancel</button><button class="button-primary" type="submit" form="catalog-import-form">Prepare import preview</button>', true);
   }
   async function fileBase64(file) {
     return new Promise((resolve, reject) => { const reader = new FileReader(); reader.onload = () => resolve(String(reader.result).split(',')[1] || ''); reader.onerror = () => reject(new Error('Could not read the selected file.')); reader.readAsDataURL(file); });
@@ -403,8 +410,9 @@
   });
   document.addEventListener('submit', async event => {
     if (event.target.id === 'catalog-import-form') {
-      event.preventDefault(); const form = event.target, priceFile = form.elements.priceFile.files?.[0], datasheetFiles = [...form.elements.datasheetFile.files];
-      const files = [priceFile && { role: 'prices', file: priceFile }, ...datasheetFiles.map(file=>({role:'datasheet',file}))].filter(Boolean);
+      event.preventDefault(); const form = event.target, selectedFiles = [...form.elements.importFiles.files];
+      const files = selectedFiles.map(file => ({ role: 'combined', file }));
+      if (files.length > 8) { toast('Choose no more than 8 files at once.', true); return; }
       if (!files.length || !form.elements.consent.checked) { toast('Choose at least one file and confirm the AI data notice.', true); return; }
       if (files.reduce((sum, entry) => sum + entry.file.size, 0) > 24 * 1024 * 1024) { toast('Choose files with a combined size no larger than 24 MB.', true); return; }
       const button = document.querySelector('#modal-root button[form="catalog-import-form"]'); if (button) button.disabled = true;

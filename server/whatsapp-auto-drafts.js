@@ -88,7 +88,7 @@ function retryable(error) {
 }
 
 function createWhatsAppAutoDraftWorker({
-  readStore, updateStore, consentVersion, normalizePhone, extractDraft, sendReply,
+  readStore, updateStore, consentVersion, normalizePhone, extractDraft, sendReply, sendFailureReply,
   onError = () => {}, clock = Date.now
 }) {
   if (typeof readStore !== 'function' || typeof updateStore !== 'function' || typeof normalizePhone !== 'function'
@@ -167,19 +167,25 @@ function createWhatsAppAutoDraftWorker({
     try {
       extracted = await extractDraft(job);
     } catch (error) {
+      const retry = retryable(error) && job.attempt < MAX_ATTEMPTS;
       try {
         await updateClaim(job, (_installer, _item, state) => {
           delete state.leaseId;
           delete state.leaseUntil;
-          if (retryable(error) && job.attempt < MAX_ATTEMPTS) {
+          if (retry) {
             state.status = 'queued';
             state.nextAt = clock() + (15_000 * job.attempt);
           } else {
             state.status = 'failed';
           }
         });
-      } catch (saveError) { onError({ phase: 'save-extraction-failure', error: saveError.name || 'Error' }); }
-      onError({ phase: 'extract', error: error.name || 'Error' });
+      } catch (saveError) { onError({ phase: 'save-extraction-failure', error: saveError.name || 'Error', cause: saveError }); }
+      onError({ phase: 'extract', error: error.name || 'Error', cause: error });
+      const receivedAt = Date.parse(job.receivedAt || '');
+      if (!retry && typeof sendFailureReply === 'function' && Number.isFinite(receivedAt) && clock() < receivedAt + REPLY_WINDOW_MS) {
+        try { await sendFailureReply({ installerId: job.installerId, phone: job.phone, messageId: job.messageId }); }
+        catch (replyError) { onError({ phase: 'send-failure-reply', error: replyError.name || 'Error', cause: replyError }); }
+      }
       return true;
     }
 
@@ -213,8 +219,8 @@ function createWhatsAppAutoDraftWorker({
           delete state.leaseId;
           delete state.leaseUntil;
         });
-      } catch (saveError) { onError({ phase: 'save-reply-failure', error: saveError.name || 'Error' }); }
-      onError({ phase: 'send-reply', error: error.name || 'Error' });
+      } catch (saveError) { onError({ phase: 'save-reply-failure', error: saveError.name || 'Error', cause: saveError }); }
+      onError({ phase: 'send-reply', error: error.name || 'Error', cause: error });
     }
     return true;
   }
@@ -223,7 +229,7 @@ function createWhatsAppAutoDraftWorker({
     if (stopped || working) return working;
     working = (async () => {
       while (!stopped && await processOne()) { /* Drain due jobs serially. */ }
-    })().catch(error => onError({ phase: 'worker', error: error.name || 'Error' })).finally(() => { working = null; });
+    })().catch(error => onError({ phase: 'worker', error: error.name || 'Error', cause: error })).finally(() => { working = null; });
     return working;
   }
 
