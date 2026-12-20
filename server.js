@@ -36,7 +36,8 @@ const {
   createWhatsAppAutoDraftWorker
 } = require('./server/whatsapp-auto-drafts');
 const {
-  readAiSpendPolicy, costMicrosForRequest, reserveAiSpend, settleAiSpend
+  readAiSpendPolicy, costMicrosForRequest, reserveCostMicrosForRequest,
+  reserveAiSpend, settleAiSpend
 } = require('./server/ai-spend-budget');
 const {
   DEFAULT_TTL_MS: aiResponseCacheTtlMs, aiResponseCacheKey,
@@ -1150,8 +1151,8 @@ async function reserveAiProviderSpend(installerId, requestBody, model, maxSearch
     });
   }
   const maxOutputTokens = Number(requestBody.max_output_tokens);
-  const estimateMicros = costMicrosForRequest({ inputTokens: counted.input_tokens, outputTokens: maxOutputTokens, webSearchCalls: maxSearchCalls }, policy.rates);
-  if (!Number.isSafeInteger(estimateMicros)) throw Object.assign(new Error('AI spend protection could not estimate this request cost.'), { aiSpendConfiguration: true });
+  const estimateMicros = reserveCostMicrosForRequest({ inputTokens: counted.input_tokens, outputTokens: maxOutputTokens, webSearchCalls: maxSearchCalls }, policy.rates);
+  if (!Number.isSafeInteger(estimateMicros)) throw Object.assign(new Error('AI spend protection cannot reserve this request within the configured short-context price tier. No AI generation was sent.'), { aiSpendConfiguration: true });
   const reservationId = crypto.randomUUID();
   const reservation = await updateStore(data => reserveAiSpend(data, {
     installerId, estimateMicros, reservationId, policy
@@ -1270,10 +1271,10 @@ async function requestDatasheetLookup(input, instructions, schema, installerId) 
     const requestBody = {
       model: openAiSearchModel, instructions, input, store: false, max_output_tokens: 1800,
       tools: [{ type: 'web_search', search_context_size: 'medium' }],
-      tool_choice: 'required', max_tool_calls: 3, include: ['web_search_call.action.sources'],
+      tool_choice: 'required', max_tool_calls: 1, include: ['web_search_call.action.sources'],
       text: { format: { type: 'json_schema', name: 'sunwise_datasheet_lookup', strict: true, schema } }
     };
-    spendReservation = await reserveAiProviderSpend(installerId, requestBody, openAiSearchModel, 3);
+    spendReservation = await reserveAiProviderSpend(installerId, requestBody, openAiSearchModel, 1);
     const response = await fetch(openAiEndpoint, {
       method: 'POST', signal: controller.signal,
       headers: { Authorization: `Bearer ${openAiApiKey}`, 'Content-Type': 'application/json' },
@@ -2844,7 +2845,7 @@ async function handleApi(req, res) {
     if (method === 'GET' && pathname === '/api/copilot/status') {
       const copilot = installer.copilot && typeof installer.copilot === 'object' ? installer.copilot : {};
       const spendPolicy = readAiSpendPolicy(process.env, openAiModel);
-      const searchSpendPolicy = readAiSpendPolicy(process.env, openAiSearchModel, { webSearchCalls: 3 });
+      const searchSpendPolicy = readAiSpendPolicy(process.env, openAiSearchModel, { webSearchCalls: 1 });
       const spendReady = spendPolicy.configured || !production;
       const consentAccepted = copilot.consentVersion === '2026-12-v1';
       const surveyDrafts = consentAccepted && Array.isArray(copilot.surveyDrafts)

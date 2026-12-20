@@ -3,7 +3,8 @@
 const assert = require('node:assert/strict');
 const test = require('node:test');
 const {
-  parseUsdMicros, readAiSpendPolicy, costMicrosForRequest,
+  parseUsdMicros, readAiSpendPolicy, costMicrosForRequest, reserveCostMicrosForRequest,
+  MAX_WEB_SEARCH_CONTEXT_TOKENS, MAX_SHORT_RATE_INPUT_TOKENS,
   reserveAiSpend, settleAiSpend
 } = require('../server/ai-spend-budget');
 
@@ -37,6 +38,16 @@ test('AI policy requires a valid budget and a rate entry for the exact model', (
 test('request cost rounds each component up to a micro-dollar', () => {
   assert.equal(costMicrosForRequest({ inputTokens: 1, outputTokens: 1, webSearchCalls: 1 }, rates), 10_012);
   assert.equal(costMicrosForRequest({ inputTokens: -1, outputTokens: 0 }, rates), null);
+});
+
+test('request reservation budgets the full web-search context and fails closed across the short-rate boundary', () => {
+  assert.equal(MAX_WEB_SEARCH_CONTEXT_TOKENS, 128_000);
+  assert.equal(MAX_SHORT_RATE_INPUT_TOKENS, 272_000);
+  assert.equal(reserveCostMicrosForRequest({ inputTokens: 100, outputTokens: 1, webSearchCalls: 1 }, rates), 266_210);
+  assert.equal(reserveCostMicrosForRequest({ inputTokens: 144_000, outputTokens: 1, webSearchCalls: 1 }, rates), 554_010);
+  assert.equal(reserveCostMicrosForRequest({ inputTokens: 144_001, outputTokens: 1, webSearchCalls: 1 }, rates), null);
+  assert.equal(reserveCostMicrosForRequest({ inputTokens: 272_001, outputTokens: 1 }, rates), null);
+  assert.equal(reserveCostMicrosForRequest({ inputTokens: 1, outputTokens: -1 }, rates), null);
 });
 
 test('global and installer budgets reserve concurrently and block over-budget requests', () => {

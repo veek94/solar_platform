@@ -3,6 +3,13 @@
 const DAY_MS = 24 * 60 * 60 * 1000;
 const MICRO_USD_PER_USD = 1_000_000;
 const TOKENS_PER_MILLION = 1_000_000;
+// OpenAI's Responses web_search context window is capped at 128k tokens.
+// Keep one search in a lookup request and reserve the full window before it runs.
+const MAX_WEB_SEARCH_CONTEXT_TOKENS = 128_000;
+// GPT-6 Luna switches to long-context prices above 272k input tokens. This
+// guard uses only the configured standard short-context rates and fails closed
+// if the complete preflight allowance could cross that threshold.
+const MAX_SHORT_RATE_INPUT_TOKENS = 272_000;
 
 function parseUsdMicros(value, { allowZero = false } = {}) {
   if (!(typeof value === 'string' || typeof value === 'number')) return null;
@@ -51,6 +58,14 @@ function costMicrosForRequest({ inputTokens, outputTokens, webSearchCalls = 0 },
   const search = BigInt(webSearchCalls) * BigInt(rates.webSearchUsdPerCall);
   const total = input + output + search;
   return total <= BigInt(Number.MAX_SAFE_INTEGER) ? Number(total) : null;
+}
+
+function reserveCostMicrosForRequest({ inputTokens, outputTokens, webSearchCalls = 0 }, rates) {
+  if (!Number.isSafeInteger(inputTokens) || inputTokens < 0
+    || !Number.isSafeInteger(webSearchCalls) || webSearchCalls < 0) return null;
+  const reservedInputTokens = inputTokens + webSearchCalls * MAX_WEB_SEARCH_CONTEXT_TOKENS;
+  if (!Number.isSafeInteger(reservedInputTokens) || reservedInputTokens > MAX_SHORT_RATE_INPUT_TOKENS) return null;
+  return costMicrosForRequest({ inputTokens: reservedInputTokens, outputTokens, webSearchCalls }, rates);
 }
 
 function dayKey(now) { return new Date(now).toISOString().slice(0, 10); }
@@ -118,6 +133,7 @@ function settleAiSpend(data, reservationId, actualMicros, { now = Date.now(), re
 }
 
 module.exports = {
-  parseUsdMicros, readAiSpendPolicy, costMicrosForRequest,
+  parseUsdMicros, readAiSpendPolicy, costMicrosForRequest, reserveCostMicrosForRequest,
+  MAX_WEB_SEARCH_CONTEXT_TOKENS, MAX_SHORT_RATE_INPUT_TOKENS,
   reserveAiSpend, settleAiSpend
 };

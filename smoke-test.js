@@ -1211,7 +1211,8 @@ test('AI features fail closed when no provider key is configured and load only i
   assert.match(serverSource, /sunwise_catalog_import',\s*\{\s*maxOutputTokens:\s*8000,\s*timeoutMs:\s*catalogImportTimeout,\s*installerId:\s*installer\.id,\s*cacheTtlMs:\s*aiResponseCacheTtlMs\s*\}/, 'catalog extraction gets an extended timeout, installer-scoped spend limit, and identical-upload retry cache');
   assert.match(featureSource, /identical requests may be cached for up to 24 hours in this encrypted workspace/i, 'the explicit file-processing consent explains the temporary retry cache');
   assert.match(serverSource, /responses\/input_tokens/, 'AI input is counted before generating provider-billed output');
-  assert.match(serverSource, /max_tool_calls:\s*3/, 'datasheet lookup bounds provider web-search calls');
+  assert.match(serverSource, /reserveCostMicrosForRequest/, 'AI spend preflight reserves result-token allowance before provider generation');
+  assert.match(serverSource, /max_tool_calls:\s*1/, 'datasheet lookup bounds provider web-search calls to the reserved context');
   assert.match(serverSource, /setTimeout\(\(\) => controller\.abort\(\), timeoutMs\)/, 'AI request timeout is configurable per workflow');
   assert.match(serverSource, /providerCode:\s*safeCode\(providerError\.code\)/, 'provider failure logs should keep safe error codes for diagnosis');
   assert.match(serverSource, /incomplete catalog preview/, 'truncated model output should tell the installer how to retry');
