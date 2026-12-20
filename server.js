@@ -1660,6 +1660,7 @@ async function handleWhatsAppWebhook(req, res) {
     return res.end(challenge);
   }
   if (req.method !== 'POST') return json(res, 405, { error: 'Method not allowed.' }, { Allow: 'GET, POST' });
+  console.info(JSON.stringify({ event: 'whatsapp_webhook_post_received', requestId: req.requestId, configured: whatsappReceiveConfigured }));
   if (!whatsappReceiveConfigured) return json(res, 503, { error: 'WhatsApp message intake is not configured.' });
   try {
     const rawBody = await requestRawBody(req);
