@@ -37,7 +37,7 @@ test('Today dashboard modules are shipped, publicly served, and ordered after pr
   const serviceWorker = fs.readFileSync(path.join(root, 'service-worker.js'), 'utf8');
   assert.match(html, /data-view="today"[\s\S]*?id="today-count"/);
   assert.match(html, /\/shared\/today-queue\.js\?v=1/);
-  assert.match(html, /\/workspace-today\.js\?v=7/);
+  assert.match(html, /\/workspace-today\.js\?v=8/);
   assert.ok(html.indexOf('workspace-features.js') < html.indexOf('workspace-today.js'), 'WhatsApp project actions extend the fully rendered project link card');
   assert.match(server, /'shared\/today-queue\.js'/);
   assert.match(server, /'workspace-today\.js'/);
@@ -47,7 +47,7 @@ test('Today dashboard modules are shipped, publicly served, and ordered after pr
   assert.match(html, /app\.js\?v=135/);
   assert.match(serviceWorker, /startup\.js\?v=2/);
   assert.match(html, /startup\.js\?v=2/);
-  assert.match(serviceWorker, /sunwise-shell-v153/);
+  assert.match(serviceWorker, /sunwise-shell-v154/);
   assert.match(serviceWorker, /shared\/sizing\.js\?v=3/);
   assert.match(html, /shared\/sizing\.js\?v=3/);
   assert.match(serviceWorker, /survey-engineering\.js\?v=6/);
@@ -59,7 +59,7 @@ test('Today dashboard modules are shipped, publicly served, and ordered after pr
   assert.match(serviceWorker, /payment-match\.css\?v=1/);
   assert.match(serviceWorker, /account-settings\.js\?v=14/);
   assert.match(html, /account-settings\.js\?v=14/);
-  assert.match(serviceWorker, /workspace-today\.js\?v=7/);
+  assert.match(serviceWorker, /workspace-today\.js\?v=8/);
   assert.match(serviceWorker, /workspace-features\.js\?v=15/);
   assert.match(html, /workspace-features\.js\?v=15/);
 });

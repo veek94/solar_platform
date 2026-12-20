@@ -117,6 +117,10 @@ test('WhatsApp webhook verifies Meta callbacks, saves only verified senders once
     backupWindow: { start: null, end: null },
     appliances: [{ name: 'Freezer', qty: 2, watts: null, hoursPerDay: null, backupHours: null }]
   };
+  const generatedSizingDraft = {
+    ...generatedDraft,
+    appliances: [{ name: 'Freezer', qty: 2, watts: 200, hoursPerDay: 8, backupHours: 6 }]
+  };
   const aiMock = http.createServer((req, res) => {
     let body = '';
     req.setEncoding('utf8');
@@ -126,7 +130,9 @@ test('WhatsApp webhook verifies Meta callbacks, saves only verified senders once
       providerGenerationCount++;
       res.writeHead(200, { 'Content-Type': 'application/json' });
       const formatName = providerRequest.body.text?.format?.name;
-      res.end(JSON.stringify({ status: 'completed', output_text: JSON.stringify(formatName === 'sunwise_whatsapp_command' ? generatedCommand : generatedDraft) }));
+      const sizingConversation = JSON.stringify(providerRequest.body.input).includes('Two freezers rated 200 W each, used 8 hours daily');
+      const output = formatName === 'sunwise_whatsapp_command' ? generatedCommand : sizingConversation ? generatedSizingDraft : generatedDraft;
+      res.end(JSON.stringify({ status: 'completed', output_text: JSON.stringify(output) }));
     });
   });
   const aiPort = await listen(aiMock);
@@ -150,12 +156,12 @@ test('WhatsApp webhook verifies Meta callbacks, saves only verified senders once
         }
         const outboundText = JSON.parse(requestBody).text.body;
         outboundTexts.push(outboundText);
-        if (outboundText.startsWith('Your survey draft is ready for review:') && sendEarlySurveyDeliveryCallback) {
+        if (outboundText.includes('/workspace#whatsapp-draft=') && sendEarlySurveyDeliveryCallback) {
           sendEarlySurveyDeliveryCallback = false;
           const callback = await postWebhook(makeStatusPayload(outboundReplyId, 'delivered'));
           assert.equal(callback.status, 200, 'the automatic review-link delivery callback can arrive before its message ID is saved');
         }
-        if (outboundText.startsWith('Your survey draft is ready for review:') && failNextSurveyReply) {
+        if (outboundText.includes('/workspace#whatsapp-draft=') && failNextSurveyReply) {
           failNextSurveyReply = false;
           res.writeHead(503, { 'Content-Type': 'application/json' });
           return res.end(JSON.stringify({ error: { message: 'temporary survey reply failure' } }));
@@ -245,15 +251,17 @@ test('WhatsApp webhook verifies Meta callbacks, saves only verified senders once
     const cookie = { Cookie: `sunwise_session=${sessionToken}` };
     const readInboxUntil = async (messageId, predicate, timeoutMs = 10_000) => {
       const deadline = Date.now() + timeoutMs;
+      let latestInbox = null;
       while (Date.now() < deadline) {
         const response = await fetch(`${url}/api/whatsapp/inbox`, { headers: cookie });
         assert.equal(response.status, 200);
         const current = await response.json();
+        latestInbox = current;
         const message = current.messages.find(item => item.id === messageId);
         if (message && predicate(message, current)) return { message, inbox: current };
         await new Promise(resolve => setTimeout(resolve, 40));
       }
-      throw new Error(`Timed out waiting for WhatsApp inbox message ${messageId}.`);
+      throw new Error(`Timed out waiting for WhatsApp inbox message ${messageId}. Latest inbox IDs: ${JSON.stringify(latestInbox?.messages?.map(item => item.id) || [])}. Server output: ${child.__output.slice(-3000)}`);
     };
     let inboxResponse = await fetch(`${url}/api/whatsapp/inbox`, { headers: cookie });
     assert.equal(inboxResponse.status, 200);
@@ -637,7 +645,7 @@ test('WhatsApp webhook verifies Meta callbacks, saves only verified senders once
     assert.match(outboundTexts.at(-1), /say \*done\*/i);
 
     const loadsMessageId = 'wamid.auto-survey-loads-001';
-    assert.equal((await postWebhook(makePayload(loadsMessageId, verifiedPhone.slice(1), '1234567890', 'Two freezers, one TV'))).status, 200);
+    assert.equal((await postWebhook(makePayload(loadsMessageId, verifiedPhone.slice(1), '1234567890', 'Two freezers rated 200 W each, used 8 hours daily'))).status, 200);
     const loadsResult = await readInboxUntil(loadsMessageId, item => item.acknowledgementStatus === 'accepted');
     assert.equal(loadsResult.message.autoSurveyDraft, null, 'the intake collects details before starting extraction');
     assert.match(outboundTexts.at(-1), /which appliances must stay on/i);
@@ -649,27 +657,38 @@ test('WhatsApp webhook verifies Meta callbacks, saves only verified senders once
     assert.match(outboundTexts.at(-1), /what city and state is the site in/i);
 
     const locationMessageId = 'wamid.auto-survey-location-003';
-    const automaticMessageId = locationMessageId;
-    sendEarlySurveyDeliveryCallback = true;
     assert.equal((await postWebhook(makePayload(locationMessageId, verifiedPhone.slice(1), '1234567890', 'Ikeja, Lagos'))).status, 200);
-    const automaticResult = await readInboxUntil(locationMessageId, item => item.autoSurveyDraft?.status === 'complete' && item.autoSurveyDraft.replyStatus === 'delivered');
+    const locationResult = await readInboxUntil(locationMessageId, item => item.acknowledgementStatus === 'accepted');
+    assert.equal(locationResult.message.autoSurveyDraft, null, 'location advances to a separate customer-details step');
+    assert.match(outboundTexts.at(-1), /send customer details as/i);
+
+    const customerDetailsMessageId = 'wamid.auto-survey-customer-004';
+    const automaticMessageId = customerDetailsMessageId;
+    sendEarlySurveyDeliveryCallback = true;
+    assert.equal((await postWebhook(makePayload(customerDetailsMessageId, verifiedPhone.slice(1), '1234567890', 'Name: Amina Yusuf; Phone: +2348031234567; Address: 10 Test Road'))).status, 200);
+    const automaticResult = await readInboxUntil(customerDetailsMessageId, item => ['complete', 'failed'].includes(item.autoSurveyDraft?.status));
+    assert.equal(automaticResult.message.autoSurveyDraft.status, 'complete', JSON.stringify(automaticResult.message.autoSurveyDraft));
     assert.equal(automaticResult.message.surveyDraft.sourceMessageCount, 3);
     assert.equal(automaticResult.message.autoSurveyDraft.replyStatus, 'delivered', 'early Meta delivery status is applied to the automatic review link');
     assert.equal(Object.hasOwn(automaticResult.message.surveyDraft.draft, 'price'), false);
     const extractedConversation = JSON.stringify(providerRequest.body.input);
-    assert.match(extractedConversation, /Two freezers, one TV/);
+    assert.match(extractedConversation, /Two freezers rated 200 W each, used 8 hours daily/);
     assert.match(extractedConversation, /Keep the freezers and TV on for 6 hours/);
     assert.match(extractedConversation, /Ikeja, Lagos/);
-    const surveyReviewReply = outboundTexts.find(text => text.startsWith('Your survey draft is ready for review:'));
+    assert.doesNotMatch(extractedConversation, /Amina Yusuf|\+2348031234567|10 Test Road/, 'customer details are not sent to AI sizing extraction');
+    const surveyReviewReply = outboundTexts.find(text => text.includes(`${url}/workspace#whatsapp-draft=${automaticMessageId}`));
+    assert.ok(surveyReviewReply);
     assert.ok(surveyReviewReply.includes(`${url}/workspace#whatsapp-draft=${automaticMessageId}`));
-    assert.match(surveyReviewReply, /No quote or invoice has been created/);
+    assert.match(surveyReviewReply, /Preliminary sizing:/);
+    assert.match(surveyReviewReply, /installer review required/);
+    assert.match(surveyReviewReply, /An invoice can be drafted after the customer accepts the quote/);
 
     failNextSurveyReply = true;
     const ambiguousMessageId = 'wamid.auto-survey-ambiguous-002';
     assert.equal((await postWebhook(makePayload(ambiguousMessageId, verifiedPhone.slice(1), '1234567890', 'One freezer'))).status, 200);
     const ambiguousResult = await readInboxUntil(ambiguousMessageId, item => item.autoSurveyDraft?.status === 'complete');
     assert.equal(ambiguousResult.message.autoSurveyDraft.replyStatus, 'unknown');
-    assert.equal(outboundTexts.filter(text => text.startsWith('Your survey draft is ready for review:')).length, 2,
+    assert.equal(outboundTexts.filter(text => text.includes('/workspace#whatsapp-draft=')).length, 2,
       'an ambiguous outbound result is recorded and is not automatically retried');
 
     const disableAutomaticDrafts = await fetch(`${url}/api/whatsapp/auto-draft`, {
