@@ -34,6 +34,11 @@ function whatsappAiOptOutCommand(text) {
   return /^(?:STOP|UNSUBSCRIBE|QUIT|CANCEL|END)[.!\s]*$/i.test(text.trim());
 }
 
+function isValidWhatsAppMessageId(value) {
+  return typeof value === 'string' && value.length >= 8 && value.length <= 200
+    && /^[\x21-\x7e]+$/.test(value);
+}
+
 function findVerifiedInstallerByWhatsAppPhone(installers, phone) {
   const normalized = normalizeWhatsAppPhone(phone);
   if (!normalized || !Array.isArray(installers)) return null;
@@ -57,7 +62,7 @@ function parseIncomingTextMessages(payload) {
       const phoneNumberId = typeof value.metadata?.phone_number_id === 'string' ? value.metadata.phone_number_id : '';
       if (!/^\d{5,30}$/.test(phoneNumberId)) continue;
       for (const message of value.messages) {
-        if (!message || message.type !== 'text' || typeof message.id !== 'string' || !/^[A-Za-z0-9._-]{8,200}$/.test(message.id)) continue;
+        if (!message || message.type !== 'text' || !isValidWhatsAppMessageId(message.id)) continue;
         const from = normalizeWhatsAppPhone(message.from);
         const body = typeof message.text?.body === 'string' ? message.text.body.trim() : '';
         const timestamp = typeof message.timestamp === 'string' && /^\d{1,12}$/.test(message.timestamp)
@@ -93,7 +98,7 @@ function summarizeIncomingTextMessageRejections(payload) {
       }
       for (const message of value.messages) {
         if (!message || message.type !== 'text') { counts.unsupportedMessageType += 1; continue; }
-        if (typeof message.id !== 'string' || !/^[A-Za-z0-9._-]{8,200}$/.test(message.id)) { counts.invalidMessageId += 1; continue; }
+        if (!isValidWhatsAppMessageId(message.id)) { counts.invalidMessageId += 1; continue; }
         if (!normalizeWhatsAppPhone(message.from)) { counts.invalidSender += 1; continue; }
         const body = typeof message.text?.body === 'string' ? message.text.body.trim() : '';
         if (!body || body.length > 2000 || /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/.test(body)) { counts.invalidBody += 1; continue; }
@@ -118,7 +123,7 @@ function parseWhatsAppMessageStatuses(payload) {
       const phoneNumberId = typeof value.metadata?.phone_number_id === 'string' ? value.metadata.phone_number_id : '';
       if (!/^\d{5,30}$/.test(phoneNumberId)) continue;
       for (const status of value.statuses) {
-        if (!status || typeof status.id !== 'string' || !/^[A-Za-z0-9._-]{8,200}$/.test(status.id)
+        if (!status || !isValidWhatsAppMessageId(status.id)
           || !allowedStatuses.has(status.status) || typeof status.timestamp !== 'string' || !/^\d{1,12}$/.test(status.timestamp)) continue;
         const timestamp = Number(status.timestamp);
         if (!Number.isSafeInteger(timestamp) || timestamp <= 0) continue;
