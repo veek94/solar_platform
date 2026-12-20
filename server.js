@@ -1292,11 +1292,18 @@ async function requestDatasheetLookup(input, instructions, schema, installerId) 
       if (spendReservation && response.status >= 400 && response.status < 500) await settleAiProviderSpend(spendReservation, null, true);
       const providerError = result.error || {};
       const safeCode = value => /^[a-z0-9_-]{1,80}$/i.test(String(value || '')) ? String(value) : '';
+      const retryHeader = response.headers.get('retry-after');
+      const retryNumber = /^\d{1,6}$/.test(String(retryHeader || '').trim()) ? Number(String(retryHeader).trim()) : null;
+      const retryDate = retryNumber === null ? Date.parse(String(retryHeader || '')) : NaN;
+      const providerRetryAfter = retryNumber !== null
+        ? Math.max(1, Math.min(86_400, retryNumber))
+        : Number.isFinite(retryDate) ? Math.max(1, Math.min(86_400, Math.ceil((retryDate - Date.now()) / 1000))) : null;
       throw Object.assign(new Error('AI provider request failed.'), {
         providerStatus: response.status,
         providerCode: safeCode(providerError.code),
         providerType: safeCode(providerError.type),
-        providerParam: safeCode(providerError.param)
+        providerParam: safeCode(providerError.param),
+        providerRetryAfter
       });
     }
     await settleAiProviderSpend(spendReservation, result);
@@ -3075,7 +3082,14 @@ async function handleApi(req, res) {
         if (error.providerStatus || error.providerIncomplete || error.providerMalformedOutput || error.providerFailed) console.error(JSON.stringify({ event: 'datasheet_lookup_failed', requestId: req.requestId, installerId: installer.id, error: error.name || 'Error', providerStatus: error.providerStatus || null, providerCode: error.providerCode || null, providerType: error.providerType || null, providerParam: error.providerParam || null, incomplete: Boolean(error.providerIncomplete), malformedOutput: Boolean(error.providerMalformedOutput), providerFailed: Boolean(error.providerFailed) }));
         if (error.name === 'AbortError') return json(res, 504, { error: 'The datasheet search timed out. Try again or enter the values from the manufacturer document.' });
         if (error.providerStatus === 401 || error.providerStatus === 403) return json(res, 503, { error: 'AI authentication failed. Check the configured provider key.' });
-        if (error.providerStatus === 429 && error.providerCode === 'rate_limit_exceeded' && error.providerType === 'tokens') return json(res, 503, { error: 'The AI provider is temporarily limiting token usage. Wait for the limit to reset or check the provider project’s token limits.' });
+        if (error.providerStatus === 429 && error.providerCode === 'rate_limit_exceeded' && error.providerType === 'tokens') {
+          const retryAfter = Number(error.providerRetryAfter);
+          const retryAvailable = Number.isInteger(retryAfter) && retryAfter >= 1 && retryAfter <= 86_400;
+          const message = retryAvailable
+            ? `The AI provider is temporarily limiting token usage. Try again in about ${retryAfter} seconds or check the provider project’s token limits.`
+            : 'The AI provider is temporarily limiting token usage. Wait for the limit to reset or check the provider project’s token limits.';
+          return json(res, 503, { error: message, ...(retryAvailable ? { retryAfterSeconds: retryAfter } : {}) }, retryAvailable ? { 'Retry-After': String(retryAfter) } : {});
+        }
         if (error.providerStatus === 429) return json(res, 503, { error: 'AI provider is busy or out of quota. Try again later.' });
         if (error.providerStatus === 404) return json(res, 503, { error: 'The configured AI search model is unavailable. Check OPENAI_SEARCH_MODEL in the hosting environment.' });
         if ([400, 413, 422].includes(error.providerStatus)) return json(res, 503, { error: 'The configured AI model could not run web search with structured results. Set OPENAI_SEARCH_MODEL to a Responses API model that supports web_search.' });
