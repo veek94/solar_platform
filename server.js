@@ -52,6 +52,9 @@ const { publicSizingEstimate } = require('./server/public-sizing');
 const { parseSupplierPriceCsv, previewSupplierPriceRows, normalizeProductKey } = require('./server/price-import');
 const { benchmarkComparisons } = require('./server/price-benchmarks');
 const { copilotClaimsCompletedMutation } = require('./server/copilot-safety');
+const {
+  registerReferral, grantReferralForFirstQuote, publicReferralSummary
+} = require('./server/referrals');
 
 const root = __dirname;
 const peakSunHoursConfig = (() => { try { return JSON.parse(fs.readFileSync(path.join(root, 'peak-sun-hours.json'), 'utf8')); } catch { return { states: {} }; } })();
@@ -2134,6 +2137,9 @@ async function handleApi(req, res) {
       const result = await updateStore(data => {
         if (data.installers.some(x => x.email === email)) return { error: 'An account with this email already exists.' };
         const installer = { id: crypto.randomUUID(), name, email, ...credential, plan: 'free', businessProfile: {}, version: 1, workspace: { projects: [], catalog: [], invoices: [], customCategories: [] }, createdAt: new Date().toISOString() };
+        let referralResult;
+        try { referralResult = registerReferral(data, installer, body.referralCode, Date.now()); }
+        catch (error) { return { referralError: error.message }; }
         const pair = tokenPair(installer.id);
         data.installers.push(installer);
         addSession(data, pair.session);
@@ -2141,8 +2147,9 @@ async function handleApi(req, res) {
         const identity = workspaceIdentityAccess(installer);
         const profile = { id: installer.id, name, email, businessProfile: installer.businessProfile, platformMetricsAdmin: installer.id.toLowerCase() === metricsAdminInstallerId, ...identity };
         if (!identity.identityVerificationRequired) Object.assign(profile, { version: installer.version, workspace: installer.workspace });
-        return { installer: profile, cookie: setSessionCookie(pair.token, production || !!req.socket.encrypted || req.headers['x-forwarded-proto'] === 'https') };
+        return { installer: profile, referralCode: referralResult.referralCode, cookie: setSessionCookie(pair.token, production || !!req.socket.encrypted || req.headers['x-forwarded-proto'] === 'https') };
       });
+      if (result.referralError) return json(res, 400, { error: result.referralError });
       if (result.error) return json(res, 409, { error: result.error });
       return json(res, 201, { installer: result.installer }, { 'Set-Cookie': result.cookie });
     }
@@ -2332,6 +2339,13 @@ async function handleApi(req, res) {
           if (!currentMatch.installer.firstQuoteReachedCustomerAt) {
             currentMatch.installer.firstQuoteReachedCustomerAt = reachedAt;
             appendPlatformEvent(current, 'first_quote_sent', reachedAt, { installerId: currentMatch.installer.id, projectId: currentMatch.project.id, unique: true });
+          }
+          for (const grant of grantReferralForFirstQuote(current, currentMatch.installer.id, Date.parse(reachedAt))) {
+            appendPlatformAdminAudit(current, {
+              id: crypto.randomUUID(), actor: 'referral_system', action: 'referral_month_credited',
+              entityId: grant.installerId, referralId: grant.referralId,
+              before: grant.before, after: grant.after, createdAt: reachedAt
+            });
           }
         });
       }
@@ -2930,6 +2944,26 @@ async function handleApi(req, res) {
     }
     if (method === 'GET' && pathname === '/api/me') return installer ? json(res, 200, { id: installer.id, name: installer.name, email: installer.email, businessProfile: installer.businessProfile || {}, dataUseConsent: installer.dataUseConsent === true, dataUseConsentVersion: installer.dataUseConsent === true ? installer.dataUseConsentVersion || null : null, dataUseConsentAt: installer.dataUseConsent === true ? installer.dataUseConsentAt || null : null, contactVerification: contactVerificationStatus(installer), platformMetricsAdmin: !!metricsAdminInstallerId && installer.id.toLowerCase() === metricsAdminInstallerId, ...workspaceIdentityAccess(installer) }) : json(res, 401, { error: 'Sign in required.' });
     if (!installer) return json(res, 401, { error: 'Sign in required.' });
+    if (pathname === '/api/account/referrals' && method === 'GET') {
+      const data = await readStore();
+      const account = data.installers.find(item => item.id === installer.id);
+      if (!account) return json(res, 401, { error: 'Sign in again to view your referral link.' });
+      const summary = publicReferralSummary(account, data.referrals);
+      const linkOrigin = publicOrigin ? new URL(publicOrigin).origin : `${req.socket.encrypted || req.headers['x-forwarded-proto'] === 'https' ? 'https' : 'http'}://${req.headers.host}`;
+      const link = summary.code ? `${linkOrigin}/?mode=register&ref=${encodeURIComponent(summary.code)}` : null;
+      return json(res, 200, { ...summary, link });
+    }
+    if (pathname === '/api/account/referrals' && method === 'POST') {
+      const result = await updateStore(data => {
+        const account = data.installers.find(item => item.id === installer.id);
+        if (!account) return { missing: true };
+        if (!account.referralCode) account.referralCode = registerReferral(data, account, '', Date.now()).referralCode;
+        return publicReferralSummary(account, data.referrals);
+      });
+      if (result.missing) return json(res, 401, { error: 'Sign in again to create your referral link.' });
+      const linkOrigin = publicOrigin ? new URL(publicOrigin).origin : `${req.socket.encrypted || req.headers['x-forwarded-proto'] === 'https' ? 'https' : 'http'}://${req.headers.host}`;
+      return json(res, 200, { ...result, link: `${linkOrigin}/?mode=register&ref=${encodeURIComponent(result.code)}` });
+    }
     if (method === 'GET' && pathname === '/api/account/verification') return json(res, 200, { ...contactVerificationStatus(installer), email: installer.email, phone: installer.businessProfile?.phone || '' });
     const contactVerificationRoute = pathname.match(/^\/api\/account\/verification\/(email|phone)\/(request|confirm)$/);
     if (method === 'POST' && contactVerificationRoute) {

@@ -212,6 +212,9 @@ a.text-button{text-decoration:none;display:inline-block}
 .settings-section-heading h3,.account-kyc h3{font-size:17px;letter-spacing:-.2px}
 .settings-section-heading p{font-size:13px}
 .settings-section-heading [data-profile-save-status]{display:block;margin-top:7px;font-size:12px}
+.referral-actions{display:flex;flex-wrap:wrap;align-items:center;gap:10px;margin-top:10px}
+.referral-actions .auth-hint{margin:0}
+.referral-settings-section input[readonly]{background:#f8faf7;color:#3d5145}
 .account-profile-grid{column-gap:18px;row-gap:16px}
 .account-profile-grid .form-field>span,.account-profile-grid .contact-field>label{font-size:12px;font-weight:700;color:#46574d}
 .account-profile-grid input,.account-profile-grid textarea{min-height:43px;border-radius:10px}

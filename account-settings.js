@@ -11,6 +11,7 @@ window.openAccountSettings = async function openAccountSettings(profileDraft = n
   const profile = activeInstaller.businessProfile || {};
   let inPerson = false, contactEmail = null;
   let kyc = null, kycLoadFailed = false, intakePaused = false, privacyUrl = null, isKycReviewer = false, submissionEnabled = false, contacts = activeInstaller.contactVerification || {};
+  let referralSummary = null, referralLoadFailed = false;
   try {
     const response = await fetch('/api/account/kyc', { credentials: 'same-origin', cache: 'no-store' });
     if (response.status === 404) {
@@ -30,6 +31,13 @@ window.openAccountSettings = async function openAccountSettings(profileDraft = n
   } catch (error) {
     kycLoadFailed = true;
     toast(error.message || 'Could not load verification status.', true);
+  }
+  try {
+    const response = await fetch('/api/account/referrals', { credentials: 'same-origin', cache: 'no-store' });
+    if (!response.ok) throw new Error('Could not load referral details.');
+    referralSummary = await response.json();
+  } catch {
+    referralLoadFailed = true;
   }
 
   const verifiedBadge = verified => `<span class="verification-badge ${verified ? 'is-verified' : 'is-pending'}">${verified ? 'Verified' : 'Not verified'}</span>`;
@@ -61,6 +69,9 @@ window.openAccountSettings = async function openAccountSettings(profileDraft = n
   const phoneMessage = contacts.phoneVerified
     ? 'This business number is verified.'
     : contacts.phoneConfigured ? `A one-time SMS code will be sent via ${phoneProviderName}.` : 'SMS codes are unavailable until Messaging.ng or Twilio is configured.';
+  const referralPanel = referralLoadFailed
+    ? '<section class="settings-section"><div class="settings-section-heading"><div><h3>Invite installers</h3><p>We could not load your referral details. Close and reopen account settings to try again.</p></div></div></section>'
+    : `<section class="settings-section referral-settings-section"><div class="settings-section-heading"><div><h3>Invite installers</h3><p>Share your personal invite link. You and the installer you refer each receive one free month of Pro after their first priced quote reaches a customer.</p></div></div><div data-referral-content>${referralSummary?.link ? `<label class="form-field"><span>Your invite link</span><input id="referral-link" type="url" readonly value="${esc(referralSummary.link)}"></label><div class="referral-actions"><button type="button" class="button-secondary" data-action="copy-referral-link">Copy invite link</button><small class="auth-hint">${Number(referralSummary.credited) || 0} of ${Number(referralSummary.total) || 0} referrals have earned the reward.</small></div>` : '<p class="auth-hint">Create a link to invite another installer.</p><button type="button" class="button-secondary" data-action="create-referral-link">Create invite link</button>'}</div></section>`;
   businessDetailsLocked = !!(contacts.phoneVerified || kyc?.status === 'Verified');
   const inPersonInstructions = `
     ${intakePaused ? '<div class="kyc-empty" role="status">In-person identity checks are paused.</div>' : '' }
@@ -90,6 +101,7 @@ window.openAccountSettings = async function openAccountSettings(profileDraft = n
         <p class="auth-hint verified-profile-lock" role="status" data-profile-identity-lock-note${businessDetailsLocked ? '' : ' hidden'}>Verified business details are locked. Contact Sunwise support to request a correction.</p>
       </section>
     </form>
+    ${referralPanel}
     <section class="settings-section price-data-sharing-section">
       <div class="settings-section-heading"><div><h3>Optional price benchmarks</h3><p>Choose whether Sunwise may use your selling-price history in anonymous regional comparisons.</p></div></div>
       <form id="price-data-consent-form"><label class="price-data-consent-option"><input type="checkbox" name="enabled" ${activeInstaller.dataUseConsent === true ? 'checked' : ''}><span><strong>Contribute eligible selling prices</strong><small>When enabled, Sunwise uses the product model, broad region, month, and selling price for a regional median. A result appears only after at least five installers contribute. Your identity, customer details, and purchase costs are excluded. You can turn this off later.</small></span></label><p class="auth-hint" data-price-consent-status role="status">${activeInstaller.dataUseConsent === true ? 'Price sharing is on.' : 'Price sharing is off. Your pricing history stays in your account.'}</p><button class="button-secondary" type="submit">Save sharing preference</button></form>
@@ -146,6 +158,39 @@ document.addEventListener('click', async event => {
   } finally {
     finish();
     button.disabled = false;
+  }
+});
+document.addEventListener('click', async event => {
+  const createButton = event.target.closest('[data-action="create-referral-link"]');
+  if (createButton) {
+    createButton.disabled = true;
+    const finish = SunwiseFeedback.beginButton(createButton, 'Creating link…');
+    try {
+      const response = await fetch('/api/account/referrals', { method: 'POST', credentials: 'same-origin', cache: 'no-store' });
+      const result = await response.json();
+      if (!response.ok || !result.link) throw new Error(result.error || 'Could not create your invite link.');
+      const content = document.querySelector('[data-referral-content]');
+      if (content) content.innerHTML = `<label class="form-field"><span>Your invite link</span><input id="referral-link" type="url" readonly value="${esc(result.link)}"></label><div class="referral-actions"><button type="button" class="button-secondary" data-action="copy-referral-link">Copy invite link</button><small class="auth-hint">0 of 0 referrals have earned the reward.</small></div>`;
+      toast('Your invite link is ready.');
+    } catch (error) {
+      toast(error.message || 'Could not create your invite link.', true);
+    } finally { finish(); }
+    return;
+  }
+  const copyButton = event.target.closest('[data-action="copy-referral-link"]');
+  if (!copyButton) return;
+  const input = document.querySelector('#referral-link');
+  if (!input?.value) return;
+  try {
+    if (navigator.clipboard?.writeText) await navigator.clipboard.writeText(input.value);
+    else {
+      input.focus(); input.select();
+      if (!document.execCommand('copy')) throw new Error('Copy is unavailable. Select the invite link and copy it.');
+    }
+    toast('Invite link copied.');
+  } catch (error) {
+    input.focus(); input.select();
+    toast(error.message || 'Select and copy your invite link.', true);
   }
 });
 document.addEventListener('submit', async event => {
