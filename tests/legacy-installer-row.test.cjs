@@ -45,6 +45,17 @@ test('installer row conversion preserves verified profile and serializes the sup
   assert.equal(row.service_area, 'Lagos');
 });
 
+test('optional identity review does not set the verified installer badge column', () => {
+  const reviewed = fixture();
+  reviewed.kyc = { status: 'Verified', reviewedAt: '2026-12-05T10:00:00.000Z' };
+  assert.equal(buildLegacyInstallerRow(reviewed, { fieldKeys: keys, activeKid: 1 }).verified_at, null);
+
+  reviewed.verifiedAt = '2026-12-20T02:00:00.000Z';
+  assert.equal(buildLegacyInstallerRow(reviewed, { fieldKeys: keys, activeKid: 1 }).verified_at, reviewed.verifiedAt);
+  reviewed.verifiedAt = 'invalid';
+  assert.throws(() => buildLegacyInstallerRow(reviewed, { fieldKeys: keys, activeKid: 1 }), /installer verification timestamp is invalid/);
+});
+
 test('installer row conversion persists explicit data-use consent timestamp only when consent is enabled', () => {
   const optedIn = fixture();
   optedIn.dataUseConsent = true;

@@ -72,6 +72,8 @@ window.openAccountSettings = async function openAccountSettings(profileDraft = n
   const referralPanel = referralLoadFailed
     ? '<section class="settings-section"><div class="settings-section-heading"><div><h3>Invite installers</h3><p>We could not load your referral details. Close and reopen account settings to try again.</p></div></div></section>'
     : `<section class="settings-section referral-settings-section"><div class="settings-section-heading"><div><h3>Invite installers</h3><p>Share your personal invite link. You and the installer you refer each receive one free month of Pro after their first priced quote reaches a customer.</p></div></div><div data-referral-content>${referralSummary?.link ? `<label class="form-field"><span>Your invite link</span><input id="referral-link" type="url" readonly value="${esc(referralSummary.link)}"></label><div class="referral-actions"><button type="button" class="button-secondary" data-action="copy-referral-link">Copy invite link</button><small class="auth-hint">${Number(referralSummary.credited) || 0} of ${Number(referralSummary.total) || 0} referrals have earned the reward.</small></div>` : '<p class="auth-hint">Create a link to invite another installer.</p><button type="button" class="button-secondary" data-action="create-referral-link">Create invite link</button>'}</div></section>`;
+  const publicProfileUrl = activeInstaller.publicProfileSlug ? `${window.location.origin}/i/${encodeURIComponent(activeInstaller.publicProfileSlug)}` : '';
+  const publicProfilePanel = `<section class="settings-section"><div class="settings-section-heading"><div><h3>Public installer profile</h3><p>Choose whether customers can find a public summary of your business.</p></div></div><form id="public-installer-profile-form"><label class="price-data-consent-option"><input type="checkbox" name="enabled" ${activeInstaller.showPublicProfile === true ? 'checked' : ''}><span><strong>Show my public profile</strong><small>Displays your business name, city, verification badge, completed installation count, and a customer rating when at least three ratings are available. Email, phone, address, registration number, and customer details stay private.</small></span></label><p class="auth-hint" data-public-profile-status role="status">${activeInstaller.showPublicProfile === true ? 'Your profile is public.' : 'Your profile is private.'}</p><p data-public-profile-link-row${publicProfileUrl && activeInstaller.showPublicProfile === true ? '' : ' hidden'}><a data-public-profile-link href="${esc(publicProfileUrl)}" target="_blank" rel="noopener noreferrer">View your public profile</a></p><button class="button-secondary" type="submit">Save profile visibility</button></form></section>`;
   businessDetailsLocked = !!(contacts.phoneVerified || kyc?.status === 'Verified');
   const inPersonInstructions = `
     ${intakePaused ? '<div class="kyc-empty" role="status">In-person identity checks are paused.</div>' : '' }
@@ -94,6 +96,9 @@ window.openAccountSettings = async function openAccountSettings(profileDraft = n
         <div class="settings-section-heading"><div><h3>Business profile</h3><p>These details appear on customer quotations and invoices.</p><small class="auth-hint" data-profile-save-status aria-live="polite">${businessDetailsLocked ? 'Verified business details are locked.' : 'Changes save automatically.'}</small></div></div>
         <div class="form-grid account-profile-grid">
           <label class="form-field full"><span>Business name</span><input name="businessName" maxlength="120" autocomplete="organization" value="${esc(profile.businessName || '')}" placeholder="Registered or trading name"${businessDetailsLocked ? ' disabled' : ''}></label>
+          <label class="form-field"><span>Business registration number</span><input name="registrationNumber" maxlength="120" autocomplete="off" value="${esc(profile.registrationNumber || activeInstaller.registrationNumber || '')}" placeholder="CAC / registration number"${businessDetailsLocked ? ' disabled' : ''}><small class="auth-hint">Used for the installer verification badge. It is not shown publicly.</small></label>
+          <label class="form-field"><span>Business city</span><input name="city" maxlength="120" autocomplete="address-level2" value="${esc(profile.city || '')}" placeholder="City"${businessDetailsLocked ? ' disabled' : ''}></label>
+          <label class="form-field"><span>Business state</span><input name="stateCode" maxlength="20" autocomplete="address-level1" value="${esc(profile.stateCode || '')}" placeholder="State, e.g. Lagos"${businessDetailsLocked ? ' disabled' : ''}></label>
           <div class="form-field contact-field"><label for="profile-business-phone">Business phone</label><input id="profile-business-phone" name="phone" maxlength="40" autocomplete="tel" value="${esc(profile.phone || '')}" placeholder="+234 801 234 5678"${contacts.phoneVerified ? ' disabled aria-describedby="profile-phone-note"' : ''}><div class="contact-action-row"><button type="button" class="button-secondary" data-action="edit-verified-contact" data-kind="phone"${contacts.phoneVerified ? '' : ' hidden'}>Change phone</button><button type="button" class="button-secondary contact-code-send" data-action="send-contact-code" data-kind="phone"${contacts.phoneVerified ? ' hidden' : ''}${contacts.phoneConfigured ? '' : ' disabled'}>Send verification code</button></div><small id="profile-phone-note" class="auth-hint" data-phone-status>${phoneMessage}</small><div class="contact-code-entry" data-contact-code="phone" hidden><input inputmode="numeric" autocomplete="one-time-code" maxlength="6" pattern="[0-9]{6}" placeholder="6-digit code" aria-label="Phone verification code"><button type="button" class="button-primary" data-action="confirm-contact-code" data-kind="phone">Confirm phone</button></div></div>
           <label class="form-field"><span>Service area</span><input name="serviceArea" maxlength="300" value="${esc(profile.serviceArea || '')}" placeholder="States or cities served"${businessDetailsLocked ? ' disabled' : ''}></label>
           <label class="form-field full"><span>Business address</span><textarea name="address" maxlength="200" autocomplete="street-address"${businessDetailsLocked ? ' disabled' : ''}>${esc(profile.address || '')}</textarea></label>
@@ -102,6 +107,7 @@ window.openAccountSettings = async function openAccountSettings(profileDraft = n
       </section>
     </form>
     ${referralPanel}
+    ${publicProfilePanel}
     <section class="settings-section price-data-sharing-section">
       <div class="settings-section-heading"><div><h3>Optional price benchmarks</h3><p>Choose whether Sunwise may use your selling-price history in anonymous regional comparisons.</p></div></div>
       <form id="price-data-consent-form"><label class="price-data-consent-option"><input type="checkbox" name="enabled" ${activeInstaller.dataUseConsent === true ? 'checked' : ''}><span><strong>Contribute eligible selling prices</strong><small>When enabled, Sunwise uses the product model, broad region, month, and selling price for a regional median. A result appears only after at least five installers contribute. Your identity, customer details, and purchase costs are excluded. You can turn this off later.</small></span></label><p class="auth-hint" data-price-consent-status role="status">${activeInstaller.dataUseConsent === true ? 'Price sharing is on.' : 'Price sharing is off. Your pricing history stays in your account.'}</p><button class="button-secondary" type="submit">Save sharing preference</button></form>
@@ -219,10 +225,40 @@ document.addEventListener('submit', async event => {
   } finally { finish(); button.disabled = false; }
 });
 
+document.addEventListener('submit', async event => {
+  if (event.target.id !== 'public-installer-profile-form') return;
+  event.preventDefault();
+  const form = event.target, checkbox = form.elements.enabled, button = form.querySelector('button[type="submit"]');
+  if (!checkbox || !button) return;
+  button.disabled = true;
+  const finish = SunwiseFeedback.beginButton(button, 'Saving visibility…');
+  try {
+    const response = await fetch('/api/account/public-profile', {
+      method: 'PUT', credentials: 'same-origin', cache: 'no-store',
+      headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ enabled: checkbox.checked })
+    });
+    const result = await response.json();
+    if (!response.ok) throw new Error(result.error || 'Could not update your public profile.');
+    activeInstaller = { ...activeInstaller, showPublicProfile: result.showPublicProfile, publicProfileSlug: result.slug };
+    const status = form.querySelector('[data-public-profile-status]');
+    if (status) status.textContent = result.showPublicProfile ? 'Your profile is public.' : 'Your profile is private.';
+    const row = form.querySelector('[data-public-profile-link-row]');
+    const link = form.querySelector('[data-public-profile-link]');
+    if (row && link && result.url) { link.href = result.url; row.hidden = !result.showPublicProfile; }
+    else if (row) row.hidden = true;
+    toast(result.showPublicProfile ? 'Public profile enabled.' : 'Public profile hidden.');
+  } catch (error) {
+    checkbox.checked = activeInstaller?.showPublicProfile === true;
+    const status = form.querySelector('[data-public-profile-status]');
+    if (status) status.textContent = error.message || 'Could not update your public profile.';
+    toast(error.message || 'Could not update your public profile.', true);
+  } finally { finish(); button.disabled = false; }
+});
+
 let profileSaveQueue = Promise.resolve();
 let profileDraftRevision = 0;
 let businessDetailsLocked = false;
-const businessDetailFieldNames = ['businessName', 'serviceArea', 'address'];
+  const businessDetailFieldNames = ['businessName', 'registrationNumber', 'city', 'stateCode', 'serviceArea', 'address'];
 const identityFieldNames = ['name', ...businessDetailFieldNames];
 function setProfileIdentityLock(locked) {
   businessDetailsLocked = locked;
@@ -241,6 +277,9 @@ function profileDraftFromForm(form) {
   return {
     name: String(form.elements.name?.value || '').trim(),
     businessName: String(form.elements.businessName?.value || '').trim(),
+    registrationNumber: String(form.elements.registrationNumber?.value || '').trim(),
+    city: String(form.elements.city?.value || '').trim(),
+    stateCode: String(form.elements.stateCode?.value || '').trim(),
     // Keep the active verified number in the profile until the replacement OTP succeeds.
     phone: verifiedPhone ?? String(form.elements.phone?.value || '').trim(),
     address: String(form.elements.address?.value || '').trim(),
@@ -252,6 +291,9 @@ function profileDraftMatchesAccount(draft) {
   const comparablePhone = value => String(value || '').replace(/[^\d+]/g, '');
   return draft.name === String(activeInstaller?.name || '').trim()
     && draft.businessName === String(profile.businessName || '').trim()
+    && draft.registrationNumber === String(profile.registrationNumber || activeInstaller?.registrationNumber || '').trim()
+    && draft.city === String(profile.city || '').trim()
+    && draft.stateCode === String(profile.stateCode || '').trim()
     && comparablePhone(draft.phone) === comparablePhone(profile.phone)
     && draft.address === String(profile.address || '').trim()
     && draft.serviceArea === String(profile.serviceArea || '').trim();
@@ -299,7 +341,7 @@ window.saveInstallerProfileDraft = function saveInstallerProfileDraft(form) {
 
 document.addEventListener('input', event => {
   const field = event.target;
-  if (field?.form?.id !== 'installer-profile-form' || !['name', 'businessName', 'phone', 'address', 'serviceArea'].includes(field.name)) return;
+  if (field?.form?.id !== 'installer-profile-form' || !['name', 'businessName', 'registrationNumber', 'city', 'stateCode', 'phone', 'address', 'serviceArea'].includes(field.name)) return;
   if (identityFieldNames.includes(field.name) && businessDetailsLocked) return;
   profileDraftRevision++;
   setProfileSaveStatus('Unsaved changes. Saving automatically…');
@@ -310,7 +352,7 @@ document.addEventListener('input', event => {
 
 document.addEventListener('change', event => {
   const field = event.target;
-  if (field?.form?.id === 'installer-profile-form' && ['name', 'businessName', 'phone', 'address', 'serviceArea'].includes(field.name)
+  if (field?.form?.id === 'installer-profile-form' && ['name', 'businessName', 'registrationNumber', 'city', 'stateCode', 'phone', 'address', 'serviceArea'].includes(field.name)
     && !(identityFieldNames.includes(field.name) && businessDetailsLocked)) {
     window.saveInstallerProfileDraft(field.form).catch(() => {});
   }

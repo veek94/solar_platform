@@ -85,7 +85,7 @@ test('phone verification survives profile autosave and concurrent confirmation r
 
     response = await fetch(`${url}/api/account/profile`, {
       method: 'PUT', headers,
-      body: JSON.stringify({ name: 'Test Installer', businessName: 'Test Solar', phone: '+2348031234567', address: '1 Example Road', serviceArea: 'Lagos' })
+      body: JSON.stringify({ name: 'Test Installer', businessName: 'Test Solar', registrationNumber: 'RC-12345', city: 'Ikeja', stateCode: 'Lagos', phone: '+2348031234567', address: '1 Example Road', serviceArea: 'Lagos' })
     });
     assert.equal(response.status, 200, 'the settings autosave must not remove the pending challenge');
 
@@ -101,6 +101,9 @@ test('phone verification survives profile autosave and concurrent confirmation r
     const saved = decodeStore(fs.readFileSync(path.join(dataDir, 'store.json'), 'utf8'), encryptionKey, { requireEncryption: true });
     const installer = saved.installers.find(item => item.id === installerId);
     assert.equal(installer.businessProfile.phone, '+2348031234567');
+    assert.equal(installer.businessProfile.registrationNumber, 'RC-12345');
+    assert.equal(installer.businessProfile.city, 'Ikeja');
+    assert.equal(installer.businessProfile.stateCode, 'LAGOS');
     assert.equal(installer.contactVerification.phone.number, '+2348031234567');
     assert.equal(installer.contactVerificationChallenges?.phone, undefined, 'the successful challenge must be consumed');
   } finally {

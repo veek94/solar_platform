@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#123a2e">
+  <title>Installer profile · Sunwise</title>
+  <link rel="stylesheet" href="/styles.css">
+  <style>
+    body.public-installer-page{margin:0;background:#f4f7f1;color:#18251f;font-family:Inter,system-ui,sans-serif}
+    .public-installer-shell{width:min(760px,calc(100% - 32px));margin:48px auto}
+    .public-installer-top{display:flex;justify-content:space-between;align-items:center;margin-bottom:22px}
+    .public-installer-brand{font-size:20px;font-weight:800;color:#123a2e;text-decoration:none}
+    .public-installer-card{background:white;border:1px solid #e0e7df;border-radius:22px;padding:clamp(24px,5vw,44px);box-shadow:0 18px 48px rgba(20,46,36,.07)}
+    .public-installer-eyebrow{font-size:12px;letter-spacing:.12em;text-transform:uppercase;color:#6c8174;font-weight:700}
+    .public-installer-card h1{font-size:clamp(30px,5vw,42px);line-height:1.1;margin:12px 0}
+    .public-installer-location{font-size:17px;color:#68796f;margin:0 0 22px}
+    .public-installer-badge{display:inline-flex;border-radius:999px;background:#e6f4e8;color:#276a3f;padding:8px 13px;font-size:13px;font-weight:700}
+    .public-installer-badge.pending{background:#f1f3ef;color:#6d786f}
+    .public-installer-stats{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;margin-top:28px}
+    .public-installer-stat{background:#f7f9f5;border-radius:14px;padding:18px}
+    .public-installer-stat span{display:block;color:#718075;font-size:13px;margin-bottom:8px}
+    .public-installer-stat strong{font-size:22px}
+    .public-installer-note{border-top:1px solid #e8ece6;margin-top:26px;padding-top:18px;color:#6b786f;font-size:13px;line-height:1.6}
+    @media(max-width:520px){.public-installer-shell{margin:20px auto}.public-installer-stats{grid-template-columns:1fr}}
+  </style>
+  <script src="/public-installer.js" defer></script>
+</head>
+<body class="public-installer-page">
+  <main class="public-installer-shell">
+    <header class="public-installer-top"><a class="public-installer-brand" href="/">sunwise.</a><span>Installer profile</span></header>
+    <section id="installer-profile" class="public-installer-card" aria-live="polite"><p>Loading installer profile…</p></section>
+  </main>
+</body>
+</html>

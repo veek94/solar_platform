@@ -1,0 +1,89 @@
+'use strict';
+
+const assert = require('node:assert/strict');
+const { createHash, randomBytes } = require('node:crypto');
+const { spawn } = require('node:child_process');
+const fs = require('node:fs');
+const net = require('node:net');
+const os = require('node:os');
+const path = require('node:path');
+const test = require('node:test');
+const { encodeStore } = require('../store-crypto');
+
+async function freePort() {
+  const server = net.createServer();
+  await new Promise((resolve, reject) => server.listen(0, '127.0.0.1', error => error ? reject(error) : resolve()));
+  const port = server.address().port;
+  await new Promise((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
+  return port;
+}
+
+async function waitForServer(url, child) {
+  const deadline = Date.now() + 10000;
+  while (Date.now() < deadline) {
+    if (child.exitCode !== null) throw new Error(`Server exited during startup: ${child.__output}`);
+    try { if ((await fetch(`${url}/healthz`)).ok) return; } catch {}
+    await new Promise(resolve => setTimeout(resolve, 100));
+  }
+  throw new Error(`Server did not start: ${child.__output}`);
+}
+
+function project(id, token) {
+  return {
+    id, name: 'Solar installation', customer: 'Customer', city: 'Ikeja', state: 'Lagos', status: 'Completed',
+    items: [{ label: 'Solar panel', qty: 1, price: 1000 }], design: { inverter: 1, battery: 2, pv: 1, energy: 2 },
+    customerAccess: { tokenHash: createHash('sha256').update(token).digest('hex'), createdAt: new Date().toISOString(), expiresAt: Date.now() + 60000 }
+  };
+}
+
+test('customer quote badge follows registration/contact/completed-job rule and ignores optional KYC approval', async () => {
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sunwise-public-verification-badge-'));
+  const port = await freePort();
+  const url = `http://127.0.0.1:${port}`;
+  const key = randomBytes(32);
+  const unqualifiedToken = randomBytes(32).toString('base64url');
+  const qualifiedToken = randomBytes(32).toString('base64url');
+  const now = new Date().toISOString();
+  const installers = [
+    {
+      id: 'bdc643c4-c333-4cc4-84d5-c7f341d609e8', name: 'KYC-only Installer', email: 'kyc@example.test',
+      businessProfile: { businessName: 'KYC Solar', phone: '+2348011111111' }, kyc: { status: 'Verified', reviewedAt: now },
+      workspace: { projects: [project('p-kyc', unqualifiedToken)], catalog: [], invoices: [] }
+    },
+    {
+      id: 'c8c7244f-4815-4bd6-9a45-9c58fe1991ae', name: 'Qualified Installer', email: 'verified@example.test',
+      businessProfile: { businessName: 'Verified Solar', registrationNumber: 'RC-12345', phone: '+2348022222222' },
+      contactVerification: {
+        email: { address: 'verified@example.test', verifiedAt: now },
+        phone: { number: '+2348022222222', verifiedAt: now }
+      }, workspace: { projects: [project('p-verified', qualifiedToken)], catalog: [], invoices: [] }
+    }
+  ];
+  fs.writeFileSync(path.join(dataDir, 'store.json'), encodeStore({ installers, sessions: [] }, key), { mode: 0o600 });
+  const child = spawn(process.execPath, [path.join(__dirname, '..', 'server.js')], {
+    cwd: path.join(__dirname, '..'),
+    env: {
+      ...process.env, NODE_ENV: 'test', HOST: '127.0.0.1', PORT: String(port),
+      STORAGE_BACKEND: 'file', DATA_DIR: dataDir, DATABASE_URL: '', TEST_POSTGRES_URL: '',
+      DATA_ENCRYPTION_KEY: key.toString('base64'), PUBLIC_ORIGIN: ''
+    }, stdio: ['ignore', 'pipe', 'pipe']
+  });
+  child.__output = '';
+  child.stdout.setEncoding('utf8').on('data', chunk => { child.__output += chunk; });
+  child.stderr.setEncoding('utf8').on('data', chunk => { child.__output += chunk; });
+
+  try {
+    await waitForServer(url, child);
+    const kycResponse = await fetch(`${url}/api/customer/${unqualifiedToken}`);
+    assert.equal(kycResponse.status, 200);
+    assert.equal((await kycResponse.json()).businessContact.verified, false);
+
+    const verifiedResponse = await fetch(`${url}/api/customer/${qualifiedToken}`);
+    assert.equal(verifiedResponse.status, 200);
+    assert.equal((await verifiedResponse.json()).businessContact.verified, true);
+  } finally {
+    child.kill();
+    await new Promise(resolve => child.once('exit', resolve));
+    fs.rmSync(dataDir, { recursive: true, force: true });
+  }
+});

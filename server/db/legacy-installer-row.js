@@ -103,8 +103,8 @@ function buildLegacyInstallerRow(installer, { fieldKeys, activeKid } = {}) {
   if (!Number.isInteger(version) || version < 1 || version > 2_147_483_647) throw new Error('Legacy installer version is invalid.');
   const createdAt = timestamp(installer.createdAt, 'creation');
   if (!createdAt) throw new Error('Legacy installer creation timestamp is missing.');
-  const verifiedAt = installer.kyc?.status === 'Verified' ? timestamp(installer.kyc.reviewedAt, 'identity verification') : null;
-  if (installer.kyc?.status === 'Verified' && !verifiedAt) throw new Error('Legacy installer identity verification timestamp is missing.');
+  // verified_at is the public installer badge from spec 7.5, not the optional ID/KYC result.
+  const verifiedAt = timestamp(installer.verifiedAt, 'installer verification');
 
   return {
     id,

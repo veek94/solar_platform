@@ -19,6 +19,8 @@ const {
   parsePlanAssignment, pricingConfigOrDefault, validatePricingConfig
 } = require('./server/plan-billing');
 const { foundingSlotsRemaining, publicBusinessOrNull, validateProofEntries, validatePublicBusiness, validatePublicEvent, verifiedProofEntries } = require('./server/landing-config');
+const { refreshVerifiedInstallers } = require('./server/verified-installer');
+const { publicInstallerProfile } = require('./server/public-installer-profile');
 const { createProductEvent, calculateProductMetrics, PRODUCT_EVENT_NAMES } = require('./server/product-metrics');
 const { applySurveyCreate, applySurveyPhoto } = require('./server/commands/sync-survey');
 const { normalizeCategory: normalizeDatasheetCategory, schemaForCategory: datasheetSchemaForCategory, citationsFromResponse, normalizeProposal: normalizeDatasheetProposal } = require('./server/datasheet-lookup');
@@ -247,7 +249,7 @@ const mime = {
   '.svg': 'image/svg+xml',
   '.webmanifest': 'application/manifest+json; charset=utf-8'
 };
-const publicFiles = new Set(['privacy.html', 'terms.html', 'landing.html', 'landing.js', 'platform-metrics.html', 'platform-metrics.js', 'platform-metrics.css', 'index.html', 'styles.css', 'action-feedback.css', 'action-feedback.js', 'payment-match.css', 'app.js', 'payment-match.js', 'sizing-core.js', 'shared/sizing.js', 'shared/utils.js', 'shared/today-queue.js', 'shared/catalog-validation.js', 'catalog-specs.js', 'quote-review.js', 'account-settings.js', 'startup.js', 'dashboard-greeting.js', 'catalog-restore.js', 'workspace-today.js', 'workspace-features.js', 'survey-engineering.js', 'survey-outbox.js', 'survey-outbox-core.js', 'peak-sun-hours.json', 'manifest.webmanifest', 'sunwise-icon.svg', 'service-worker.js', 'robots.txt']);
+const publicFiles = new Set(['privacy.html', 'terms.html', 'landing.html', 'landing.js', 'platform-metrics.html', 'platform-metrics.js', 'platform-metrics.css', 'public-installer.html', 'public-installer.js', 'index.html', 'styles.css', 'action-feedback.css', 'action-feedback.js', 'payment-match.css', 'app.js', 'payment-match.js', 'sizing-core.js', 'shared/sizing.js', 'shared/utils.js', 'shared/today-queue.js', 'shared/catalog-validation.js', 'catalog-specs.js', 'quote-review.js', 'account-settings.js', 'startup.js', 'dashboard-greeting.js', 'catalog-restore.js', 'workspace-today.js', 'workspace-features.js', 'survey-engineering.js', 'survey-outbox.js', 'survey-outbox-core.js', 'peak-sun-hours.json', 'manifest.webmanifest', 'sunwise-icon.svg', 'service-worker.js', 'robots.txt']);
 const dataDir = process.env.DATA_DIR ? path.resolve(process.env.DATA_DIR) : path.join(root, 'data');
 const storeFile = path.join(dataDir, 'store.json');
 const sessionDuration = 7 * 24 * 60 * 60 * 1000;
@@ -443,6 +445,23 @@ const kycRetentionCleanup = production && (kycRetentionDays || inPersonMode)
     }, 24 * 60 * 60 * 1000)
   : null;
 kycRetentionCleanup?.unref();
+let installerVerificationTimer = null;
+async function refreshMarketplaceInstallerVerification() {
+  return updateStore(data => refreshVerifiedInstallers(data.installers));
+}
+function scheduleMarketplaceInstallerVerification() {
+  if (installerVerificationTimer) clearTimeout(installerVerificationTimer);
+  const now = new Date();
+  const next = new Date(now);
+  next.setUTCHours(2, 0, 0, 0);
+  if (next <= now) next.setUTCDate(next.getUTCDate() + 1);
+  installerVerificationTimer = setTimeout(async () => {
+    try { await refreshMarketplaceInstallerVerification(); }
+    catch { console.error('Installer verification refresh failed.'); }
+    finally { scheduleMarketplaceInstallerVerification(); }
+  }, next.getTime() - now.getTime());
+  installerVerificationTimer.unref();
+}
 function sha256(value) { return crypto.createHash('sha256').update(value).digest('hex'); }
 const PRICE_DATA_CONSENT_VERSION = 'price-benchmarks-v1';
 function installerPriceRegion(installer) {
@@ -1614,7 +1633,7 @@ function customerView(installer, project) {
     pendingRevision:i.pendingRevision ? { revision:i.pendingRevision.revision, stage:i.pendingRevision.stage, amount:i.pendingRevision.amount, due:i.pendingRevision.due, status:i.pendingRevision.status, items:publicItems(i.pendingRevision.items) } : null
   }));
   const profile = installer.businessProfile || {}, verification = contactVerificationStatus(installer);
-  const businessContact = { businessName:String(profile.businessName||installer.name||'Installer').slice(0,120), email:installer.email, phone:String(profile.phone||'').slice(0,40), address:String(profile.address||'').slice(0,200), verified:verification.canSubmitKyc&&installer.kyc?.status==='Verified'&&(installer.kyc.method!=='in-person'||!!currentInPersonReview(installer.kyc)) };
+  const businessContact = { businessName:String(profile.businessName||installer.name||'Installer').slice(0,120), email:installer.email, phone:String(profile.phone||'').slice(0,40), address:String(profile.address||'').slice(0,200), verified:!!installer.verifiedAt };
   return { businessName:businessContact.businessName, businessContact, project:{id:project.id,name:project.name,customer:project.customer,city:project.city,state:project.state,address:project.address,status:project.status,validity:project.validity || '14 days',design:project.design,psh:project.psh,pshSource:project.pshSource || 'Unverified peak sun-hours estimate',appliances:project.appliances || [],surveyMode:project.surveyMode || 'appliances',aggregateLoad:project.aggregateLoad || null,items:publicItems(project.items),budgetOffers:(project.budgetOffers||[]).map(o=>({id:o.id,title:o.title,amount:o.amount,description:o.description})),customerRequest:project.customerRequest?{status:project.customerRequest.status,message:project.customerRequest.message,budget:project.customerRequest.budget,selectedOfferId:project.customerRequest.selectedOfferId,selectedOfferTitle:project.customerRequest.selectedOfferTitle,selectedOfferAmount:project.customerRequest.selectedOfferAmount}:null,messages:(project.customerMessages || []).map(m=>({from:m.from,message:m.message,createdAt:m.createdAt})),installationProgress:publicInstallationProgress(project.installationProgress)},invoices };
 }
 function queuePasswordResetEmail(req, email, token, tokenHash, installerId) {
@@ -2174,6 +2193,15 @@ async function handleApi(req, res) {
         foundingSlotsRemaining: foundingSlotsRemaining(pricing.founding_slots_total, store.installers)
       });
     }
+    const publicInstallerRoute = method === 'GET' && /^\/api\/public\/installers\/([a-z0-9]+(?:-[a-z0-9]+)*)$/.exec(pathname);
+    if (publicInstallerRoute) {
+      const rate = await takePersistentRateLimit(`public:installer:${requestIp(req)}`, 60, 60 * 60 * 1000);
+      if (!rate.allowed) return json(res, 429, { error: 'Too many profile requests. Try again later.' }, { 'Retry-After': String(rate.retryAfter) });
+      const data = await readStore();
+      const account = data.installers.find(item => item.slug === publicInstallerRoute[1] && item.showPublicProfile === true);
+      const profile = account && publicInstallerProfile(account, data.ratings);
+      return profile ? json(res, 200, profile, { 'Cache-Control': 'public, max-age=300' }) : json(res, 404, { error: 'This installer profile is not available.' });
+    }
     if (method === 'POST' && pathname === '/api/public/size') {
       const rate = await takePersistentRateLimit(`public:size:${requestIp(req)}`, 30, 60 * 60 * 1000);
       if (!rate.allowed) return json(res, 429, { error: 'Too many sizing requests. Try again later.' }, { 'Retry-After': String(rate.retryAfter) });
@@ -2575,7 +2603,7 @@ async function handleApi(req, res) {
     }
     const installer = await installerFor(req);
     const identityRoute = pathname === '/api/me'
-      || /^\/api\/account\/(?:verification(?:\/(?:email|phone)\/(?:request|confirm))?|profile|data-use-consent|delete|kyc(?:\/request)?)$/.test(pathname)
+      || /^\/api\/account\/(?:verification(?:\/(?:email|phone)\/(?:request|confirm))?|profile|public-profile|data-use-consent|delete|kyc(?:\/request)?)$/.test(pathname)
       || /^\/api\/admin\/kyc(?:\/(?:document|review))?$/.test(pathname);
     if (installer && !identityRoute && workspaceIdentityAccess(installer).workspaceAccessRequired) return rejectUnverifiedWorkspace(res);
     if (method === 'POST' && pathname === '/api/payments/transfer-match/proposal') {
@@ -3133,7 +3161,7 @@ async function handleApi(req, res) {
       });
       return saved ? json(res, 200, { ok: true }) : json(res, 404, { error: 'WhatsApp message not found.' });
     }
-    if (method === 'GET' && pathname === '/api/me') return installer ? json(res, 200, { id: installer.id, name: installer.name, email: installer.email, businessProfile: installer.businessProfile || {}, dataUseConsent: installer.dataUseConsent === true, dataUseConsentVersion: installer.dataUseConsent === true ? installer.dataUseConsentVersion || null : null, dataUseConsentAt: installer.dataUseConsent === true ? installer.dataUseConsentAt || null : null, contactVerification: contactVerificationStatus(installer), platformMetricsAdmin: !!metricsAdminInstallerId && installer.id.toLowerCase() === metricsAdminInstallerId, ...workspaceIdentityAccess(installer) }) : json(res, 401, { error: 'Sign in required.' });
+    if (method === 'GET' && pathname === '/api/me') return installer ? json(res, 200, { id: installer.id, name: installer.name, email: installer.email, businessProfile: installer.businessProfile || {}, dataUseConsent: installer.dataUseConsent === true, dataUseConsentVersion: installer.dataUseConsent === true ? installer.dataUseConsentVersion || null : null, dataUseConsentAt: installer.dataUseConsent === true ? installer.dataUseConsentAt || null : null, contactVerification: contactVerificationStatus(installer), verifiedAt: installer.verifiedAt || null, showPublicProfile: installer.showPublicProfile === true, publicProfileSlug: installer.slug || null, platformMetricsAdmin: !!metricsAdminInstallerId && installer.id.toLowerCase() === metricsAdminInstallerId, ...workspaceIdentityAccess(installer) }) : json(res, 401, { error: 'Sign in required.' });
     if (!installer) return json(res, 401, { error: 'Sign in required.' });
     if (pathname === '/api/account/referrals' && method === 'GET') {
       const data = await readStore();
@@ -3143,6 +3171,35 @@ async function handleApi(req, res) {
       const linkOrigin = publicOrigin ? new URL(publicOrigin).origin : `${req.socket.encrypted || req.headers['x-forwarded-proto'] === 'https' ? 'https' : 'http'}://${req.headers.host}`;
       const link = summary.code ? `${linkOrigin}/?mode=register&ref=${encodeURIComponent(summary.code)}` : null;
       return json(res, 200, { ...summary, link });
+    }
+    if (pathname === '/api/account/public-profile' && method === 'PUT') {
+      const body = await requestJson(req, 1000);
+      if (!body || Object.keys(body).length !== 1 || typeof body.enabled !== 'boolean') {
+        return json(res, 400, { error: 'Choose whether to show your public installer profile.' });
+      }
+      const result = await updateStore(data => {
+        const target = data.installers.find(item => item.id === installer.id);
+        if (!target) return { notFound: true };
+        if (body.enabled) {
+          const profile = target.businessProfile || {};
+          if (!String(profile.businessName || '').trim() || !String(profile.city || '').trim()) return { missingDetails: true };
+          const suffix = String(target.id || '').replace(/[^a-z0-9]/gi, '').toLowerCase().slice(-8);
+          const base = String(profile.businessName).normalize('NFKD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 72).replace(/-+$/g, '') || 'installer';
+          const proposedSlug = `${base}-${suffix || 'profile'}`;
+          const existing = data.installers.find(item => item.id !== target.id && item.slug === proposedSlug);
+          if (existing) return { slugConflict: true };
+          if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(target.slug || '')) target.slug = proposedSlug;
+          target.showPublicProfile = true;
+        } else {
+          target.showPublicProfile = false;
+        }
+        return { ok: true, showPublicProfile: target.showPublicProfile === true, slug: target.slug || null };
+      });
+      if (result.notFound) return json(res, 401, { error: 'Sign in again to update your public profile.' });
+      if (result.missingDetails) return json(res, 409, { error: 'Add your business name and city before publishing your profile.' });
+      if (result.slugConflict) return json(res, 409, { error: 'A public profile address could not be reserved. Contact support.' });
+      const origin = publicOrigin ? new URL(publicOrigin).origin : `${req.socket.encrypted || req.headers['x-forwarded-proto'] === 'https' ? 'https' : 'http'}://${req.headers.host}`;
+      return json(res, 200, { ...result, url: result.showPublicProfile && result.slug ? `${origin}/i/${result.slug}` : null });
     }
     if (pathname === '/api/account/referrals' && method === 'POST') {
       const result = await updateStore(data => {
@@ -4095,10 +4152,15 @@ async function handleApi(req, res) {
       const phone = rawPhone ? normalizePhone(rawPhone) : '';
       const address = String(body.address || '').trim();
       const serviceArea = String(body.serviceArea || '').trim();
-      if (name.length < 2 || name.length > 100 || businessName.length > 120 || phone.length > 40 || address.length > 200 || serviceArea.length > 300) {
+      const registrationNumber = String(body.registrationNumber || '').trim();
+      const city = String(body.city || '').trim();
+      const rawStateCode = String(body.stateCode || '').trim();
+      const stateCode = rawStateCode.normalize('NFKD').replace(/[^a-z0-9]/gi, '').toUpperCase();
+      if (name.length < 2 || name.length > 100 || businessName.length > 120 || phone.length > 40 || address.length > 200 || serviceArea.length > 300 || registrationNumber.length > 120 || city.length > 120 || rawStateCode.length > 20) {
         return json(res, 400, { error: 'Check your name and business profile fields; some entries are too long or incomplete.' });
       }
       if (rawPhone && !phone) return json(res, 400, { error: 'Enter a valid phone number with its country code, for example +2348012345678.' });
+      if (stateCode && !Object.hasOwn(peakSunHoursConfig.states || {}, stateCode)) return json(res, 400, { error: 'Choose a valid Nigerian state for your business profile.' });
       const result = await updateStore(data => {
         const target = data.installers.find(x => x.id === installer.id);
         if (!target) return { notFound: true };
@@ -4110,13 +4172,16 @@ async function handleApi(req, res) {
         const hasVerifiedIdentity = verifiedIdentityFieldsLocked(target);
         const protectedProfileChanged = String(target.name || '').trim() !== name
           || String(priorProfile.businessName || '').trim() !== businessName
+          || String(priorProfile.registrationNumber || target.registrationNumber || '').trim() !== registrationNumber
+          || String(priorProfile.city || '').trim() !== city
+          || String(priorProfile.stateCode || '').trim() !== stateCode
           || String(priorProfile.address || '').trim() !== address
           || String(priorProfile.serviceArea || '').trim() !== serviceArea;
         if (hasVerifiedIdentity && protectedProfileChanged) return { verifiedIdentityLocked: true };
-        const identityChanged = target.name !== name || priorProfile.businessName !== businessName || priorProfile.address !== address || priorProfile.phone !== phone;
+        const identityChanged = target.name !== name || priorProfile.businessName !== businessName || priorProfile.registrationNumber !== registrationNumber || priorProfile.city !== city || priorProfile.stateCode !== stateCode || priorProfile.address !== address || priorProfile.phone !== phone;
         if (priorProfile.phone !== phone && target.contactVerification?.phone) delete target.contactVerification.phone;
         target.name = name;
-        target.businessProfile = { businessName, phone, address, serviceArea };
+        target.businessProfile = { ...priorProfile, businessName, registrationNumber, city, stateCode, phone, address, serviceArea };
         if (identityChanged) invalidateIdentityReview(target, 'Installer business details changed. Review the updated identity information.');
         return { id: target.id, name: target.name, email: target.email, businessProfile: target.businessProfile, contactVerification: contactVerificationStatus(target) };
       });
@@ -4357,7 +4422,7 @@ const server = http.createServer((req, res) => {
   }
 
   const publicPage = { '/': 'landing.html', '/workspace': 'index.html', '/workspace/': 'index.html', '/privacy': 'privacy.html', '/terms': 'terms.html' };
-  const requested = pathname.startsWith('/customer/') ? 'index.html' : publicPage[pathname] || pathname.replace(/^\/+/, '');
+  const requested = /^\/i\/[a-z0-9]+(?:-[a-z0-9]+)*$/.test(pathname) ? 'public-installer.html' : pathname.startsWith('/customer/') ? 'index.html' : publicPage[pathname] || pathname.replace(/^\/+/, '');
   if (!publicFiles.has(requested)) { res.writeHead(404).end('Not found'); return; }
   const file = path.resolve(root, requested);
   const relative = path.relative(root, file);
@@ -4416,6 +4481,7 @@ function shutdown(signal) {
   console.log(`Sunwise is shutting down (${signal}).`);
   clearInterval(rateLimitCleanup);
   if (kycRetentionCleanup) clearInterval(kycRetentionCleanup);
+  if (installerVerificationTimer) clearTimeout(installerVerificationTimer);
   const forceClose = setTimeout(() => server.closeAllConnections?.(), 10000);
   forceClose.unref();
   server.close(async error => {
@@ -4443,6 +4509,9 @@ process.once('SIGTERM', () => shutdown('SIGTERM'));
 process.once('SIGINT', () => shutdown('SIGINT'));
 initializeStore().then(async () => {
   if (production && (kycRetentionDays || inPersonMode)) await cleanupExpiredKyc();
+  try { await refreshMarketplaceInstallerVerification(); }
+  catch { console.error('Installer verification refresh failed during startup.'); }
+  scheduleMarketplaceInstallerVerification();
   server.listen(port, host, () => {
     const address = server.address();
     const boundPort = address && typeof address === 'object' ? address.port : port;
