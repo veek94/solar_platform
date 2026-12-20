@@ -8,7 +8,7 @@ const test = require('node:test');
 
 const accountSettingsSource = fs.readFileSync(path.join(__dirname, '..', 'account-settings.js'), 'utf8');
 
-async function renderSettings({ phoneVerified = false, kycVerified = false } = {}) {
+async function renderSettings({ phoneVerified = false, kycVerified = false, reviewer = false } = {}) {
   let modalBody = '';
   const profile = { businessName: 'Test Solar', phone: '+2348031234567', address: '1 Example Road', serviceArea: 'Lagos' };
   const installer = {
@@ -28,6 +28,7 @@ async function renderSettings({ phoneVerified = false, kycVerified = false } = {
       ? response({ ...installer })
       : response({
         kyc: kycVerified ? { status: 'Verified', documentType: 'National ID (NIN)', submittedAt: '2026-01-01T00:00:00.000Z', documents: [] } : null,
+        reviewer,
         contacts: { phoneVerified, phoneConfigured: true, phoneProvider: 'messaging.ng', emailVerified: false, emailConfigured: false, profileComplete: true, canSubmitKyc: false },
         intakePaused: true, submissionEnabled: false
       }),
@@ -69,4 +70,14 @@ test('installer and business fields remain editable before verification', async 
   const address = html.match(/<textarea[^>]*name="address"[^>]*>[\s\S]*?<\/textarea>/)?.[0];
   assert.ok(address, 'expected business address field');
   assert.doesNotMatch(address, /\bdisabled\b/);
+});
+
+test('account deletion is available to installers but hidden for the designated reviewer', async () => {
+  const installerHtml = await renderSettings();
+  assert.match(installerHtml, /data-action="delete-account"/);
+  assert.match(installerHtml, /Permanently remove your account/);
+
+  const reviewerHtml = await renderSettings({ reviewer: true });
+  assert.doesNotMatch(reviewerHtml, /data-action="delete-account"/);
+  assert.match(reviewerHtml, /Platform reviewer account/);
 });
