@@ -43,11 +43,11 @@ test('Today dashboard modules are shipped, publicly served, and ordered after pr
   assert.match(server, /'workspace-today\.js'/);
   assert.match(serviceWorker, /styles\.css\?v=125/);
   assert.match(html, /styles\.css\?v=125/);
-  assert.match(serviceWorker, /app\.js\?v=137/);
-  assert.match(html, /app\.js\?v=137/);
+  assert.match(serviceWorker, /app\.js\?v=138/);
+  assert.match(html, /app\.js\?v=138/);
   assert.match(serviceWorker, /startup\.js\?v=2/);
   assert.match(html, /startup\.js\?v=2/);
-  assert.match(serviceWorker, /sunwise-shell-v156/);
+  assert.match(serviceWorker, /sunwise-shell-v157/);
   assert.match(serviceWorker, /shared\/sizing\.js\?v=3/);
   assert.match(html, /shared\/sizing\.js\?v=3/);
   assert.match(serviceWorker, /survey-engineering\.js\?v=6/);
@@ -57,8 +57,8 @@ test('Today dashboard modules are shipped, publicly served, and ordered after pr
   assert.match(server, /'payment-match\.css'/);
   assert.match(serviceWorker, /payment-match\.js\?v=2/);
   assert.match(serviceWorker, /payment-match\.css\?v=1/);
-  assert.match(serviceWorker, /account-settings\.js\?v=15/);
-  assert.match(html, /account-settings\.js\?v=15/);
+  assert.match(serviceWorker, /account-settings\.js\?v=16/);
+  assert.match(html, /account-settings\.js\?v=16/);
   assert.match(serviceWorker, /workspace-today\.js\?v=9/);
   assert.match(serviceWorker, /workspace-features\.js\?v=16/);
   assert.match(html, /workspace-features\.js\?v=16/);
@@ -1073,7 +1073,6 @@ async function startServer(extraEnv = {}, initialStore) {
       PORT: String(port),
       DATA_DIR: dataDir,
       KYC_PRODUCTION_ENABLED: '',
-      KYC_WORKSPACE_REQUIRED: '',
       KYC_RETENTION_DAYS: '',
       KYC_REVIEWER_EMAIL: '',
       KYC_REVIEWER_INSTALLER_ID: '',
@@ -1712,7 +1711,7 @@ test('government ID documents require encryption, remain private, and can be rem
 
 test('production pauses KYC APIs until production intake is explicitly enabled', async t => {
   const key = crypto.randomBytes(32).toString('base64');
-  const server = await startServer({ NODE_ENV: 'production', STORAGE_BACKEND: 'file', PUBLIC_ORIGIN: 'https://sunwise.example', DATA_ENCRYPTION_KEY: key, KYC_RETENTION_DAYS: '730', KYC_REVIEWER_INSTALLER_ID: crypto.randomUUID(), FEATURE_ID_UPLOAD: 'true', KYC_WORKSPACE_REQUIRED: 'true' });
+  const server = await startServer({ NODE_ENV: 'production', STORAGE_BACKEND: 'file', PUBLIC_ORIGIN: 'https://sunwise.example', DATA_ENCRYPTION_KEY: key, KYC_RETENTION_DAYS: '730', KYC_REVIEWER_INSTALLER_ID: crypto.randomUUID(), FEATURE_ID_UPLOAD: 'true' });
   t.after(() => stopServer(server));
   const registered = await api(server, '/api/register', { method: 'POST', body: { name: 'Paused KYC Installer', email: 'paused-kyc@example.test', password: 'Paused-kyc-password-12345' } });
   assert.equal(registered.response.status, 201);
@@ -1720,7 +1719,9 @@ test('production pauses KYC APIs until production intake is explicitly enabled',
   assert.equal((await api(server, '/api/account/kyc', { cookie })).response.status, 404);
   assert.equal((await api(server, '/api/account/kyc', { method: 'POST', cookie, body: {} })).response.status, 404);
   assert.equal((await api(server, '/api/admin/kyc', { cookie })).response.status, 404);
-  assert.equal((await api(server, '/api/workspace', { cookie })).response.status, 200);
+  const workspace = await api(server, '/api/workspace', { cookie });
+  assert.equal(workspace.response.status, 403, 'production workspace access requires verified contact methods even when ID intake is paused');
+  assert.equal(workspace.data.code, 'workspace_identity_required');
   const accountSettings = fs.readFileSync(path.join(root, 'app.js'), 'utf8').split('\n').find(line => line.startsWith('async function openAccountSettings()')) || '';
   assert.match(accountSettings, /response\.status===404\)\{kycEnabled=false/);
   assert.match(accountSettings, /if\(!kycEnabled\)document\.querySelector\('\.account-kyc'\)\?\.remove\(\)/);
@@ -1757,7 +1758,7 @@ test('workspace save feedback waits for a confirmed result', async () => {
   const html = fs.readFileSync(path.join(root, 'index.html'), 'utf8');
   const worker = fs.readFileSync(path.join(root, 'service-worker.js'), 'utf8');
   const css = fs.readFileSync(path.join(root, 'action-feedback.css'), 'utf8');
-  assert.ok(html.indexOf('/action-feedback.js?v=1') > 0 && html.indexOf('/action-feedback.js?v=1') < html.indexOf('/app.js?v=137'));
+  assert.ok(html.indexOf('/action-feedback.js?v=1') > 0 && html.indexOf('/action-feedback.js?v=1') < html.indexOf('/app.js?v=138'));
   assert.match(worker, /action-feedback\.css\?v=1.*action-feedback\.js\?v=1/);
   assert.match(css, /prefers-reduced-motion: no-preference/);
   const start = app.indexOf('function setWorkspaceSyncStatus(');
@@ -1787,22 +1788,18 @@ test('workspace save feedback waits for a confirmed result', async () => {
   }
 });
 
-test('identity gate checks the current installer or reviewer status without reloading', async () => {
+test('workspace gate checks contact verification and keeps government ID optional', async () => {
   const source = fs.readFileSync(path.join(root, 'app.js'), 'utf8');
   const gate = source.slice(source.indexOf('function showWorkspaceIdentityGate('), source.indexOf('async function checkWorkspaceIdentityBlock('));
   assert.match(gate, /<button[^>]+data-action="check-identity-status">Check status<\/button>/);
   assert.match(gate, /data-identity-status role="status"/);
   const cases = [
-    { review: { kyc: { status: 'Pending verification' } }, text: 'Your identity review is still pending.' },
-    { auto: true, review: { mode: 'in-person', kyc: { status: 'Pending verification' }, contactEmail: 'support@example.test' }, text: 'Email VOAL to arrange your ID check' },
-    { auto: true, review: { mode: 'in-person', submissionEnabled: true }, text: 'Request in-person ID check' },
-    { auto: true, review: { mode: 'in-person' }, text: 'Verify your email and business phone' },
-    { review: { kyc: { status: 'Needs changes' } }, text: 'Your identity check needs changes.' },
-    { review: { kyc: null }, text: 'Open Account settings to see' },
+    { auto: true, contacts: { emailVerified: false, phoneVerified: false }, text: 'Verify your email and phone in Account settings to open your workspace. ID verification is optional.' },
+    { auto: true, contacts: { emailVerified: true, phoneVerified: false }, text: 'Verify your phone in Account settings to open your workspace. ID verification is optional.' },
+    { auto: true, contacts: { emailVerified: true, phoneVerified: true }, text: 'Your email and phone are verified. Opening your workspace…', opens: true },
     { reviewer: true, review: { submissions: [{ status: 'Verified' }] }, text: 'Your review queue has no pending identity requests.' },
     { reviewer: true, review: { submissions: [{ status: 'Pending verification' }] }, text: '1 identity request is in your review queue.' },
     { reviewError: true, text: 'Could not check verification status. Try again.' },
-    { approved: true },
     { signedOut: true },
   ];
   for (const scenario of cases) {
@@ -1812,7 +1809,11 @@ test('identity gate checks the current installer or reviewer status without relo
     };
     const requests = [];
     const button = { isConnected: true, disabled: false, closest: () => ({ querySelector: () => status }) };
-    const installer = { id: 'synthetic-installer', identityVerificationRequired: !scenario.approved, identityReviewer: !!scenario.reviewer };
+    const installer = {
+      id: 'synthetic-installer', identityReviewer: !!scenario.reviewer,
+      workspaceAccessRequired: !!scenario.reviewer || (!scenario.devMode && (!scenario.contacts?.emailVerified || !scenario.contacts?.phoneVerified)),
+      contactVerification: scenario.contacts || { emailVerified: false, phoneVerified: false }
+    };
     let shownAuth, enteredWorkspace;
     const authRoot = { innerHTML: '' };
     const appointmentLink = {};
@@ -1832,7 +1833,7 @@ test('identity gate checks the current installer or reviewer status without relo
         assert.equal(button.disabled, true);
         assert.equal(options.cache, 'no-store');
         requests.push(route);
-        if (route === '/api/me') return scenario.signedOut ? { status: 401 } : { ok: true, json: async () => installer };
+        if (route === '/api/me') return scenario.signedOut ? { status: 401 } : { ok: !scenario.reviewError, json: async () => installer };
         return { ok: !scenario.reviewError, json: async () => scenario.review };
       }
     });
@@ -1843,9 +1844,12 @@ test('identity gate checks the current installer or reviewer status without relo
     assert.equal(button.disabled, false);
     assert.equal(status.hidden, false);
     const expected = scenario.auto ? [] : ['/api/me'];
-    if (!scenario.approved && !scenario.signedOut) expected.push(scenario.reviewer ? '/api/admin/kyc' : '/api/account/kyc');
+    if (scenario.reviewer && !scenario.auto && !scenario.signedOut && !scenario.reviewError) expected.push('/api/admin/kyc');
     assert.deepEqual(requests, expected);
-    if (scenario.approved) assert.equal(enteredWorkspace, installer);
+    if (scenario.opens) {
+      assert.equal(enteredWorkspace.id, installer.id);
+      assert.equal(enteredWorkspace.workspaceAccessRequired, false);
+    }
     else if (scenario.signedOut) assert.match(shownAuth, /Your session has ended/);
     else assert.ok(status.textContent.includes(scenario.text), status.textContent);
   }
@@ -1879,7 +1883,7 @@ test('production KYC requires a published notice and an existing dedicated revie
   const env = {
     NODE_ENV: 'production', STORAGE_BACKEND: 'file', PUBLIC_ORIGIN: 'https://sunwise.example',
     DATA_ENCRYPTION_KEY: crypto.randomBytes(32).toString('base64'), KYC_RETENTION_DAYS: '730',
-    KYC_REVIEWER_INSTALLER_ID: reviewerId, KYC_PRODUCTION_ENABLED: 'true', KYC_WORKSPACE_REQUIRED: 'true'
+    KYC_REVIEWER_INSTALLER_ID: reviewerId, KYC_PRODUCTION_ENABLED: 'true'
   };
   const ownerCookie = 'sunwise_session=' + ownerToken, reviewerCookie = 'sunwise_session=' + reviewerToken;
   const upload = {
@@ -1920,7 +1924,7 @@ test('production KYC requires a published notice and an existing dedicated revie
     const expired = await api(server, '/api/account/kyc', { cookie: ownerCookie });
     assert.equal(expired.data.kyc, null);
     assert.equal(expired.data.submissionEnabled, true);
-    assert.equal((await api(server, '/api/workspace', { cookie: ownerCookie })).response.status, 403);
+    assert.equal((await api(server, '/api/workspace', { cookie: ownerCookie })).response.status, 200, 'expired government ID results do not block an installer with verified contacts');
   });
 
   await t.test('in-person reviews retain only decisions and block file routes', async subtest => {
@@ -1942,7 +1946,7 @@ test('production KYC requires a published notice and an existing dedicated revie
     assert.equal((await request(ownerCookie)).response.status, 201);
     assert.equal((await request(ownerCookie)).response.status, 200);
     assert.equal((await queue(ownerCookie)).response.status, 403);
-    assert.equal((await api(server, '/api/workspace', { cookie: ownerCookie })).response.status, 403);
+    assert.equal((await api(server, '/api/workspace', { cookie: ownerCookie })).response.status, 200, 'in-person review does not gate workspace access');
     const [pending] = (await queue(reviewerCookie)).data.submissions;
     assert.equal(pending.installerId, ownerId);
     assert.deepEqual(Object.keys(pending).sort(), ['contacts', 'installerEmail', 'installerId', 'installerName', 'status', 'submittedAt']);
@@ -1982,23 +1986,22 @@ test('production KYC requires a published notice and an existing dedicated revie
     method: 'POST', body: { email: owner.email, password: 'Synthetic-account-password-15' }
   });
   assert.equal(signedIn.response.status, 200);
-  assert.equal(signedIn.data.installer.identityVerificationRequired, true);
-  assert.equal(signedIn.data.installer.workspace, undefined);
+  assert.equal(signedIn.data.installer.identityVerificationRequired, false);
+  assert.equal(signedIn.data.installer.workspaceAccessRequired, false);
+  assert.ok(signedIn.data.installer.workspace);
   const newInstaller = await api(server, '/api/register', {
     method: 'POST', body: { name: 'New Synthetic Installer', email: 'new-owner@example.test', password: 'Synthetic-new-account-password-15' }
   });
   assert.equal(newInstaller.response.status, 201);
-  assert.equal(newInstaller.data.installer.identityVerificationRequired, true);
+  assert.equal(newInstaller.data.installer.identityVerificationRequired, false);
+  assert.equal(newInstaller.data.installer.workspaceAccessRequired, true);
   const newCookie = newInstaller.response.headers.get('set-cookie').split(';')[0];
   assert.equal((await api(server, '/api/workspace', { cookie: newCookie })).data.code, 'workspace_identity_required');
   const self = await api(server, '/api/me', { cookie: ownerCookie });
-  assert.equal(self.data.identityVerificationRequired, true);
+  assert.equal(self.data.identityVerificationRequired, false);
+  assert.equal(self.data.workspaceAccessRequired, false);
   assert.equal((await api(server, '/api/account/verification', { cookie: ownerCookie })).response.status, 200);
-  assert.equal((await api(server, '/api/workspace', { cookie: ownerCookie })).data.code, 'workspace_identity_required');
-  assert.equal((await api(server, '/api/workspace', { method: 'PUT', cookie: ownerCookie, body: {} })).data.code, 'workspace_identity_required');
-  assert.equal((await api(server, '/api/sync', { method: 'POST', cookie: ownerCookie, body: {} })).data.code, 'workspace_identity_required');
-  assert.equal((await api(server, '/api/projects/test/customer-link', { method: 'POST', cookie: ownerCookie, body: {} })).data.code, 'workspace_identity_required');
-  assert.equal((await api(server, '/api/whatsapp/inbox', { cookie: ownerCookie })).data.code, 'workspace_identity_required');
+  assert.equal((await api(server, '/api/workspace', { cookie: ownerCookie })).response.status, 200, 'verified email and phone are sufficient for workspace access');
   const status = await api(server, '/api/account/kyc', { cookie: ownerCookie });
   assert.equal(status.data.privacyUrl, initialStore.config.public_business.privacyUrl);
   assert.equal(status.data.submissionEnabled, true);
@@ -2007,7 +2010,7 @@ test('production KYC requires a published notice and an existing dedicated revie
   assert.equal(submitted.response.status, 201);
   assert.equal(submitted.data.kyc.status, 'Pending verification');
   assert.equal(Date.parse(submitted.data.kyc.expiresAt) - Date.parse(submitted.data.kyc.submittedAt), 730 * 24 * 60 * 60 * 1000);
-  assert.equal((await api(server, '/api/workspace', { cookie: ownerCookie })).data.code, 'workspace_identity_required');
+  assert.equal((await api(server, '/api/workspace', { cookie: ownerCookie })).response.status, 200, 'pending optional ID review does not block workspace access');
   assert.equal((await api(server, '/api/admin/kyc', { cookie: ownerCookie })).response.status, 403);
   assert.equal((await api(server, '/api/me', { cookie: reviewerCookie })).data.identityReviewer, true);
   assert.equal((await api(server, '/api/admin/kyc', { cookie: reviewerCookie })).response.status, 200);
@@ -2545,7 +2548,25 @@ test('installer, customer, invoice, security, and production smoke flows', async
   assert.equal((await fetch(`${dev.base}/healthz`)).status, 503, 'report invalid persisted data as unavailable');
 
   const productionKey = crypto.randomBytes(32).toString('base64');
-  const prod = await startServer({ NODE_ENV: 'production', STORAGE_BACKEND: 'file', PUBLIC_ORIGIN: 'https://sunwise.example', DATA_ENCRYPTION_KEY: productionKey });
+  const verifiedId = crypto.randomUUID(), verifiedSessionToken = crypto.randomBytes(32).toString('base64url');
+  const verifiedAt = new Date().toISOString();
+  const verifiedInstaller = {
+    id: verifiedId, name: 'Verified Production Installer', email: 'verified-prod@example.test',
+    ...await require('./server/security').createPasswordCredential('Verified-production-password-123'),
+    workspace: { projects: [], catalog: [], invoices: [], customCategories: [] }, version: 1,
+    businessProfile: { phone: '+2348000000999', businessName: 'Verified Production Solar', address: 'Test address' },
+    contactVerification: {
+      email: { address: 'verified-prod@example.test', verifiedAt },
+      phone: { number: '+2348000000999', verifiedAt }
+    }
+  };
+  const verifiedSession = {
+    hash: crypto.createHash('sha256').update(verifiedSessionToken).digest('hex'),
+    installerId: verifiedId, expires: Date.now() + 60 * 60 * 1000
+  };
+  const prod = await startServer({ NODE_ENV: 'production', STORAGE_BACKEND: 'file', PUBLIC_ORIGIN: 'https://sunwise.example', DATA_ENCRYPTION_KEY: productionKey }, {
+    installers: [verifiedInstaller], sessions: [verifiedSession]
+  });
   t.after(() => stopServer(prod));
   const productionHome = await fetch(`${prod.base}/`);
   assert.equal(productionHome.status, 200);
@@ -2581,7 +2602,9 @@ test('installer, customer, invoice, security, and production smoke flows', async
     assert.match(contents, /sunwise-aes-256-gcm-v1/);
     assert.doesNotMatch(contents, /prod@example\.test/);
   }
-  const prodSession = prodCookie.split(';')[0];
+  const prodSession = 'sunwise_session=' + verifiedSessionToken;
+  result = await api(prod, '/api/workspace', { cookie: prodCookie.split(';')[0] });
+  assert.equal(result.response.status, 403, 'a newly registered production account cannot access the workspace before verifying its contacts');
   result = await api(prod, '/api/workspace', {
     method: 'PUT', cookie: prodSession, origin: 'https://sunwise.example',
     body: { baseVersion: 1, workspace: { projects: [{ id: 'prod-1', name: 'Public link', status: 'Quote ready', items: [], appliances: [], design: {} }], catalog: [], invoices: [] } }

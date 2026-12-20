@@ -222,7 +222,6 @@ const inPersonReview = inPersonMode && !!kycReviewerInstallerId
 // Selecting in-person review disables file intake, even with existing upload flags.
 const featureIdUpload = !inPersonMode && String(process.env.FEATURE_ID_UPLOAD || 'true').toLowerCase() !== 'false'
   && (!production || (process.env.KYC_PRODUCTION_ENABLED === 'true' && !!encryptionKey && !!kycRetentionDays && !!kycReviewerInstallerId));
-const requireWorkspaceIdentity = production && (inPersonReview || featureIdUpload) && process.env.KYC_WORKSPACE_REQUIRED === 'true';
 const smsVerificationLimit = Math.min(100, Math.max(1, Number(process.env.SMS_VERIFICATION_LIMIT) || 3));
 const idUploadDailyLimit = Math.min(100, Math.max(1, Number(process.env.ID_UPLOAD_DAILY_LIMIT) || 10));
 const aiCallsHourlyLimit = Math.min(1000, Math.max(1, Number(process.env.AI_CALLS_HOURLY_LIMIT) || 30));
@@ -587,16 +586,11 @@ function isKycReviewer(installer) {
 }
 function workspaceIdentityAccess(installer) {
   const identityReviewer = isKycReviewer(installer);
-  const submission = installer.kyc;
-  const validApproval = submission?.status === 'Verified'
-    && (inPersonReview ? !!currentInPersonReview(submission)
-      : submission.method !== 'in-person' && Date.parse(submission.expiresAt) > Date.now())
-    && contactVerificationStatus(installer).canSubmitKyc;
   const contacts = contactVerificationStatus(installer);
   return {
-    identityVerificationRequired: requireWorkspaceIdentity && !identityReviewer && !validApproval,
+    identityVerificationRequired: false,
     identityReviewer,
-    workspaceAccessRequired: identityReviewer || !contacts.emailVerified || !contacts.phoneVerified,
+    workspaceAccessRequired: identityReviewer || (production && (!contacts.emailVerified || !contacts.phoneVerified)),
     contactVerification: contacts
   };
 }
