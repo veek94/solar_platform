@@ -55,6 +55,9 @@ test('landing API renders configured proof and pricing and records real funnel m
     const pageHtml = await pageResponse.text();
     for (const section of ['landing-title', 'see-it', 'calculator', 'pricing', 'workflow', 'proof', 'trust', 'faq']) assert.match(pageHtml, new RegExp(`id="${section}"`));
     assert.match(pageHtml, /id="public-sizing-form"/);
+    assert.match(pageHtml, /New surveys and their photos can be queued in this browser while offline/);
+    assert.match(pageHtml, /keep a separate record until the app shows Synced/);
+    assert.doesNotMatch(pageHtml, /offline survey submission and reliable later sync are not complete/);
     assert.match(pageHtml, /This calculator does not ask for contact details/);
     assert.match(pageHtml, /id="hero-whatsapp"[^>]*data-track="cta_whatsapp"[^>]*hidden/);
     assert.match(pageHtml, /id="pro-yearly-price"/);
