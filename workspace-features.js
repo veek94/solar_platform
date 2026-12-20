@@ -21,6 +21,7 @@
   let pendingCopilotInventoryProposal = null;
   let pendingCopilotInventoryChangeProposal = null;
   let pendingCopilotInventoryDeleteProposal = null;
+  let pendingWhatsAppInvoiceProposal = null;
   let copilotConfigured = false;
   let copilotConsentAccepted = false;
   const el = (selector, root = document) => root.querySelector(selector);
@@ -594,6 +595,18 @@
     const rows = proposal.items.map(item => `<li><span>${esc(item.label)} × ${Number(item.qty)}</span><strong>${money((Number(item.qty) || 0) * (Number(item.price) || 0))}</strong></li>`).join('');
     showModal('Review prepared quote', `Draft proposal for ${proposal.projectName}. No changes are saved yet.`, `<div class="copilot-quote-proposal"><ul>${rows}</ul><p class="copilot-proposal-total"><span>Proposed total</span><strong>${money(proposal.total)}</strong></p><div class="notice">Sunwise prepared this from your inventory selling prices. Review every line in the quotation editor. Saving there updates the quote; opening the editor alone does not.</div></div>`, `<button class="button-quiet" data-action="close-modal">Cancel</button><button class="button-primary" data-action="use-copilot-quote-proposal">Review in quote editor</button>`, true);
   }
+  function reviewWhatsAppInvoiceProposal(proposal) {
+    if (!proposal || proposal.kind !== 'invoice_draft' || !/^[A-Za-z0-9._-]{1,160}$/.test(String(proposal.projectId || ''))
+      || !['full', 'staged'].includes(proposal.invoiceKind) || !Number.isFinite(Number(proposal.amount)) || Number(proposal.amount) <= 0
+      || !Number.isFinite(Number(proposal.total)) || !Number.isFinite(Number(proposal.remaining))
+      || (proposal.invoiceKind === 'staged' && typeof proposal.stage !== 'string')) {
+      toast('This invoice draft is incomplete. Ask Sunwise to prepare it again.', true); return;
+    }
+    pendingWhatsAppInvoiceProposal = proposal;
+    const stage = proposal.invoiceKind === 'staged' ? proposal.stage : 'Full approved quotation';
+    const dueDate = proposal.dueDate ? `<li><span>Due date</span><strong>${esc(proposal.dueDate)}</strong></li>` : '';
+    showModal('Review invoice draft', `Draft for ${esc(proposal.projectName || 'this project')}. Nothing has been issued or sent.`, `<div class="copilot-quote-proposal"><ul><li><span>Invoice type</span><strong>${esc(proposal.invoiceKind === 'full' ? 'Full project invoice' : 'Staged invoice')}</strong></li><li><span>Stage / description</span><strong>${esc(stage)}</strong></li><li><span>Amount</span><strong>${money(proposal.amount)}</strong></li>${proposal.invoiceKind === 'staged' ? `<li><span>Remaining quote value</span><strong>${money(proposal.remaining)}</strong></li>` : ''}${dueDate}</ul><div class="notice">Review the project and amount in the existing invoice form. This proposal expires after 15 minutes. Opening the form does not create an invoice; you must submit it yourself.</div></div>`, '<button class="button-quiet" data-action="close-modal">Cancel</button><button class="button-primary" data-action="continue-whatsapp-invoice-proposal">Continue to invoice form</button>', true);
+  }
   function reviewCopilotProfileProposal(proposal) {
     const labels = { email: 'Account email', phone: 'Business phone', name: 'Installer name', businessName: 'Business name', serviceArea: 'Service area', address: 'Business address' };
     if (!proposal || proposal.kind !== 'profile_change' || !labels[proposal.field] || typeof proposal.value !== 'string') { toast('This profile suggestion is incomplete. Ask Sunwise to prepare it again.', true); return; }
@@ -647,7 +660,7 @@
       toast('This WhatsApp suggestion is invalid. Refresh the inbox and try again.', true);
       return;
     }
-    if (['prepare_quote_change', 'prepare_profile_change', 'prepare_inventory_item', 'prepare_inventory_change', 'prepare_inventory_delete'].includes(action.type)) {
+    if (['prepare_quote_change', 'prepare_profile_change', 'prepare_inventory_item', 'prepare_inventory_change', 'prepare_inventory_delete', 'prepare_invoice'].includes(action.type)) {
       closeCopilotPanel(); closeModal();
       try {
         const response = await fetch(`/api/whatsapp/inbox/${encodeURIComponent(messageId)}/command-proposals/redeem`, {
@@ -656,6 +669,7 @@
         const result = await response.json();
         if (!response.ok) throw new Error(result.error || 'This WhatsApp suggestion is unavailable.');
         if (result.kind === 'quote_change') reviewCopilotQuoteProposal(result);
+        else if (result.kind === 'invoice_draft') reviewWhatsAppInvoiceProposal(result);
         else if (result.kind === 'profile_change') reviewCopilotProfileProposal(result);
         else if (result.kind === 'inventory_item') reviewCopilotInventoryProposal(result);
         else if (result.kind === 'inventory_change') reviewCopilotInventoryChangeProposal(result);
@@ -698,6 +712,27 @@
     }
   }
   window.runSunwiseWhatsAppCommandAction = runWhatsAppCommandAction;
+  document.addEventListener('click', event => {
+    if (!event.target.closest('[data-action="continue-whatsapp-invoice-proposal"]')) return;
+    const proposal = pendingWhatsAppInvoiceProposal;
+    pendingWhatsAppInvoiceProposal = null;
+    if (!proposal) { toast('This invoice draft is no longer available. Ask Sunwise to prepare it again.', true); return; }
+    const project = findProject(proposal.projectId);
+    if (!project) { closeModal(); toast('That project is no longer available. Refresh Projects and prepare the invoice again.', true); return; }
+    closeModal();
+    if (proposal.invoiceKind === 'full') {
+      if (typeof invoiceChoiceModal === 'function') invoiceChoiceModal(project);
+      else toast('Open Invoices to prepare the full invoice.', true);
+      return;
+    }
+    if (typeof stagedInvoiceModal !== 'function') { toast('The staged invoice form is unavailable. Open Invoices and prepare it manually.', true); return; }
+    stagedInvoiceModal(project.id, false);
+    const form = el('#staged-invoice-form');
+    if (!form) return;
+    form.elements.stage.value = proposal.stage;
+    form.elements.amount.value = String(proposal.amount);
+    if (proposal.dueDate) form.elements.due.value = proposal.dueDate;
+  });
   document.addEventListener('click', event => {
     if (event.target.closest('[data-action="open-sunwise-copilot"]')) { openCopilot(); return; }
     if (event.target.id === 'sunwise-copilot-overlay') { closeCopilotPanel(); return; }

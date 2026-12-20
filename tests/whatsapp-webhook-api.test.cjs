@@ -184,7 +184,7 @@ test('WhatsApp webhook verifies Meta callbacks, saves only verified senders once
       contactVerification: { phone: { number: verifiedPhone, verifiedAt: '2026-12-01T00:00:00.000Z' } },
       workspace: {
         projects: [{
-          id: 'project-command-001', name: 'Command Review Project', status: 'Survey complete',
+          id: 'project-command-001', name: 'Command Review Project', status: 'Customer accepted',
           customerName: 'Private Customer', customerPhone: '+2348031234567', quoteRevision: 3,
           design: {},
           items: [{ catalogId: 'catalog-inverter-001', category: 'Inverter', label: 'Test 1 kVA inverter', qty: 1, price: 100000, cost: 70000 }]
@@ -561,6 +561,58 @@ test('WhatsApp webhook verifies Meta callbacks, saves only verified senders once
       method: 'POST', headers: requestHeaders, body: '{}'
     }).then(response => response.json());
     assert.equal(invalidInventoryDelete.commandDraft.action, null, 'cross-account inventory IDs cannot create delete proposals');
+
+    generatedCommand = {
+      answer: 'I prepared a full invoice draft for review. Nothing has been issued or sent.',
+      actions: [{
+        type: 'prepare_invoice', projectId: 'project-command-001', view: null, label: 'Review invoice draft',
+        edits: null, profileField: null, profileValue: null, inventoryItem: null, inventoryChanges: null, catalogId: null,
+        invoiceRequest: { kind: 'full', amount: null, stage: null, dueDate: null }
+      }]
+    };
+    assert.equal((await postWebhook(makePayload('wamid.invoice-full-009', verifiedPhone.slice(1), '1234567890', 'Create the full invoice for Command Review Project'))).status, 200);
+    const fullInvoicePrepare = await fetch(`${url}/api/whatsapp/inbox/wamid.invoice-full-009/prepare-command`, {
+      method: 'POST', headers: requestHeaders, body: JSON.stringify({ projectId: 'project-command-001' })
+    });
+    assert.equal(fullInvoicePrepare.status, 200);
+    const fullInvoiceCommand = await fullInvoicePrepare.json();
+    assert.equal(fullInvoiceCommand.commandDraft.action.type, 'prepare_invoice');
+    assert.equal(Object.hasOwn(fullInvoiceCommand.commandDraft.action, 'invoiceRequest'), false, 'private invoice details stay in the server-side proposal');
+    const fullInvoiceProposalPath = `${url}/api/whatsapp/inbox/wamid.invoice-full-009/command-proposals/redeem`;
+    const fullInvoiceResponse = await fetch(fullInvoiceProposalPath, { method: 'POST', headers: requestHeaders, body: '{}' });
+    assert.equal(fullInvoiceResponse.status, 200);
+    assert.deepEqual(await fullInvoiceResponse.json(), {
+      kind: 'invoice_draft', projectId: 'project-command-001', projectName: 'Command Review Project',
+      invoiceKind: 'full', amount: 100000, total: 100000, remaining: 100000, stage: 'Project invoice', dueDate: null
+    });
+    assert.equal((await fetch(`${url}/api/workspace`, { headers: cookie }).then(response => response.json())).workspace.invoices.length, 0,
+      'reviewing a full invoice proposal does not issue the invoice');
+    assert.equal((await fetch(fullInvoiceProposalPath, { method: 'POST', headers: requestHeaders, body: '{}' })).status, 410, 'invoice proposals are single-use');
+
+    generatedCommand = {
+      answer: 'I prepared the staged invoice details you gave me for review. Nothing has been issued.',
+      actions: [{
+        type: 'prepare_invoice', projectId: 'project-command-001', view: null, label: 'Review invoice draft',
+        edits: null, profileField: null, profileValue: null, inventoryItem: null, inventoryChanges: null, catalogId: null,
+        invoiceRequest: { kind: 'staged', amount: 40000, stage: 'Equipment deposit', dueDate: '2027-01-20' }
+      }]
+    };
+    assert.equal((await postWebhook(makePayload('wamid.invoice-stage-010', verifiedPhone.slice(1), '1234567890', 'Prepare a 40000 equipment deposit invoice due 2027-01-20 for Command Review Project'))).status, 200);
+    const stagedInvoicePrepare = await fetch(`${url}/api/whatsapp/inbox/wamid.invoice-stage-010/prepare-command`, {
+      method: 'POST', headers: requestHeaders, body: JSON.stringify({ projectId: 'project-command-001' })
+    });
+    assert.equal(stagedInvoicePrepare.status, 200);
+    const stagedInvoiceCommand = await stagedInvoicePrepare.json();
+    assert.equal(stagedInvoiceCommand.commandDraft.action.type, 'prepare_invoice');
+    const stagedInvoicePath = `${url}/api/whatsapp/inbox/wamid.invoice-stage-010/command-proposals/redeem`;
+    const stagedInvoiceResponse = await fetch(stagedInvoicePath, { method: 'POST', headers: requestHeaders, body: '{}' });
+    assert.equal(stagedInvoiceResponse.status, 200);
+    assert.deepEqual(await stagedInvoiceResponse.json(), {
+      kind: 'invoice_draft', projectId: 'project-command-001', projectName: 'Command Review Project',
+      invoiceKind: 'staged', amount: 40000, total: 100000, remaining: 100000, stage: 'Equipment deposit', dueDate: '2027-01-20'
+    });
+    assert.equal((await fetch(`${url}/api/workspace`, { headers: cookie }).then(response => response.json())).workspace.invoices.length, 0,
+      'reviewing a staged invoice proposal does not issue the invoice');
 
     const enableAutomaticDrafts = await fetch(`${url}/api/whatsapp/auto-draft`, {
       method: 'POST', headers: requestHeaders, body: JSON.stringify({ enabled: true })

@@ -787,6 +787,20 @@ test('remaining-balance invoice action preserves the full-balance flag through w
   assert.match(source, /value="\$\{invoiceRemaining\?chosen\.remaining:/);
 });
 
+test('WhatsApp invoice proposals remain review-only until existing invoice forms are submitted', () => {
+  const server = fs.readFileSync(path.join(root, 'server.js'), 'utf8');
+  const proposal = fs.readFileSync(path.join(root, 'server/whatsapp-invoice-proposal.js'), 'utf8');
+  const features = fs.readFileSync(path.join(root, 'workspace-features.js'), 'utf8');
+  assert.match(server, /'prepare_quote_change', 'prepare_invoice'/);
+  assert.match(server, /proposal\.kind === 'invoice_draft'/);
+  assert.match(proposal, /proposalLifetimeMs = 15 \* 60 \* 1000/);
+  assert.match(proposal, /proposal\.baseFingerprint !== projectInvoiceFingerprint/);
+  assert.match(features, /result\.kind === 'invoice_draft'\) reviewWhatsAppInvoiceProposal/);
+  assert.match(features, /data-action="continue-whatsapp-invoice-proposal"/);
+  assert.match(features, /form\.elements\.amount\.value = String\(proposal\.amount\)/);
+  assert.match(features, /Opening the form does not create an invoice; you must submit it yourself\./);
+});
+
 test('workspace startup keeps a visible loading and retry state', () => {
   const shell = fs.readFileSync(path.join(root, 'index.html'), 'utf8');
   const startup = fs.readFileSync(path.join(root, 'startup.js'), 'utf8');

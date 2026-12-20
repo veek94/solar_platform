@@ -22,7 +22,7 @@ test('WhatsApp command reply accepts one allowlisted navigation proposal', () =>
     answer: 'I can open your inventory.',
     action: {
       type: 'navigate', projectId: null, view: 'catalog', label: 'Open inventory',
-      edits: null, profileField: null, profileValue: null, catalogId: null
+      edits: null, profileField: null, profileValue: null, catalogId: null, invoiceRequest: null
     }
   });
 });
@@ -118,6 +118,40 @@ test('WhatsApp command reply accepts only an exact inventory delete-confirmation
     type: 'prepare_inventory_delete', projectId: null, view: null, label: 'Review inventory removal',
     edits: null, profileField: null, profileValue: null, inventoryItem: null, inventoryChanges: null, catalogId: null
   }] }), /missing required details/);
+});
+
+test('WhatsApp command accepts only explicit, review-only invoice details', () => {
+  const staged = normalizeWhatsAppCommandReply({ answer: 'I prepared the staged invoice for review.', actions: [{
+    type: 'prepare_invoice', projectId: 'project-1', view: null, label: 'Review invoice draft',
+    edits: null, profileField: null, profileValue: null, inventoryItem: null, inventoryChanges: null, catalogId: null,
+    invoiceRequest: { kind: 'staged', amount: 250000, stage: 'Equipment deposit', dueDate: '2027-01-15' }
+  }] });
+  assert.deepEqual(staged.action.invoiceRequest, { kind: 'staged', amount: 250000, stage: 'Equipment deposit', dueDate: '2027-01-15' });
+
+  const full = normalizeWhatsAppCommandReply({ answer: 'I prepared the full invoice for review.', actions: [{
+    type: 'prepare_invoice', projectId: 'project-1', view: null, label: 'Review invoice draft',
+    edits: null, profileField: null, profileValue: null, inventoryItem: null, inventoryChanges: null, catalogId: null,
+    invoiceRequest: { kind: 'full', amount: null, stage: null, dueDate: null }
+  }] });
+  assert.deepEqual(full.action.invoiceRequest, { kind: 'full', amount: null, stage: null, dueDate: null });
+
+  for (const invoiceRequest of [
+    { kind: 'staged', amount: null, stage: 'Deposit', dueDate: null },
+    { kind: 'staged', amount: 10, stage: '', dueDate: null },
+    { kind: 'staged', amount: 10, stage: 'Deposit', dueDate: '2027-02-30' },
+    { kind: 'full', amount: 10, stage: 'Deposit', dueDate: null },
+    { kind: 'staged', amount: 10, stage: 'Deposit', dueDate: null, customerPhone: '+2348012345678' }
+  ]) {
+    assert.throws(() => normalizeWhatsAppCommandReply({ answer: 'Prepare this.', actions: [{
+      type: 'prepare_invoice', projectId: 'project-1', view: null, label: 'Review invoice draft',
+      edits: null, profileField: null, profileValue: null, inventoryItem: null, inventoryChanges: null, catalogId: null, invoiceRequest
+    }] }), /invoice|stage/i);
+  }
+  assert.throws(() => normalizeWhatsAppCommandReply({ answer: 'Open the quote.', actions: [{
+    type: 'open_project', projectId: 'project-1', view: null, label: 'Open project',
+    edits: null, profileField: null, profileValue: null, inventoryItem: null, inventoryChanges: null, catalogId: null,
+    invoiceRequest: { kind: 'full', amount: null, stage: null, dueDate: null }
+  }] }), /proposal is missing/i);
 });
 
 test('WhatsApp command reply rejects invented inventory cost fields, invalid categories, and missing names', () => {
