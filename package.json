@@ -20,6 +20,7 @@
     "check-invariants": "node scripts/check-invariants.js",
     "benchmark:password": "node scripts/benchmark-password-kdf.js",
     "evaluate:golden-cases": "node scripts/evaluate-golden-cases.js",
+    "evaluate:survey-extraction": "node scripts/evaluate-survey-extraction.js",
     "rotate-field-keys": "node rotate-field-keys.js",
     "rotate-postgres-key": "node rotate-postgres-key.js",
     "test:engineering": "node --test tests/sizing.test.cjs"

@@ -192,9 +192,9 @@ test('WhatsApp webhook verifies Meta callbacks, saves only verified senders once
       contactVerification: { phone: { number: verifiedPhone, verifiedAt: '2026-12-01T00:00:00.000Z' } },
       workspace: {
         projects: [{
-          id: 'project-command-001', name: 'Command Review Project', status: 'Customer accepted',
+          id: 'project-command-001', name: 'Command Review Project', status: 'Customer accepted', createdAt: '2026-12-19T10:00:00.000Z',
           customerName: 'Private Customer', customerPhone: '+2348031234567', quoteRevision: 3,
-          design: {},
+          design: {}, appliances: [{ name: 'Freezer', qty: 1, watts: 180, hours: 8, backupHours: 4 }],
           items: [{ catalogId: 'catalog-inverter-001', category: 'Inverter', label: 'Test 1 kVA inverter', qty: 1, price: 100000, cost: 70000 }]
         }],
         catalog: [{ id: 'catalog-inverter-001', category: 'Inverter', brand: 'Test Brand', name: '1 kVA inverter', spec: '48 V', capacity: 1, unit: 'kVA', warrantyYears: 3, stock: 'In stock', price: 100000, cost: 70000 }],
@@ -336,8 +336,12 @@ test('WhatsApp webhook verifies Meta callbacks, saves only verified senders once
     const preparedResponse = await fetch(preparePath, { method: 'POST', headers: requestHeaders, body: '{}' });
     assert.equal(preparedResponse.status, 200);
     const prepared = await preparedResponse.json();
-    assert.equal(prepared.surveyDraft.draft.appliances[0].watts, null);
-    assert.ok(prepared.surveyDraft.missing.includes('Freezer wattage'));
+    assert.equal(prepared.surveyDraft.draft.appliances[0].watts, 180, 'WhatsApp draft uses this installer’s prior saved freezer wattage');
+    assert.deepEqual(prepared.surveyDraft.wattageDefaults, [{
+      applianceIndex: 0, applianceName: 'Freezer', watts: 180,
+      sourceProjectName: 'Command Review Project', sourceProjectCreatedAt: '2026-12-19T10:00:00.000Z'
+    }]);
+    assert.ok(!prepared.surveyDraft.missing.includes('Freezer wattage'));
     assert.equal(providerRequest.headers.authorization, 'Bearer test-openai-key');
     assert.equal(providerRequest.body.store, false);
     assert.match(JSON.stringify(providerRequest.body.input), /Two freezers, one TV and three lamps/);
@@ -363,6 +367,7 @@ test('WhatsApp webhook verifies Meta callbacks, saves only verified senders once
     assert.equal(inbox.aiConsentAccepted, true);
     const firstMessage = inbox.messages.find(item => item.id === 'wamid.first-message-001');
     assert.equal(firstMessage.surveyDraft.draft.customerName, 'Amina Yusuf');
+    assert.equal(firstMessage.surveyDraft.wattageDefaults[0].sourceProjectName, 'Command Review Project');
     assert.equal(firstMessage.surveyDraft.sourceMessageCount, 2);
 
     const stopMessage = await postWebhook(makePayload('wamid.optout-stop-001', verifiedPhone.slice(1), '1234567890', 'STOP'));

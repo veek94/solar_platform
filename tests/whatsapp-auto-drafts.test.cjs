@@ -56,15 +56,20 @@ test('worker saves a review-only draft, returns one app link, and never retries 
     readStore: async () => structuredClone(store),
     updateStore: async update => update(store),
     consentVersion: CONSENT, normalizePhone, clock: () => now,
-    extractDraft: async job => ({ draft: { customerName: null, customerPhone: null, projectName: null, address: null, city: null, state: null, appliances: [{ name: job.message, qty: 1 }] }, missing: ['Freezer wattage'] }),
+    extractDraft: async job => ({
+      draft: { customerName: null, customerPhone: null, projectName: null, address: null, city: null, state: null, appliances: [{ name: job.message, qty: 1, watts: 300 }] },
+      missing: [], wattageDefaults: [{ applianceIndex: 0, applianceName: 'Freezer', watts: 300, sourceProjectName: 'Prior survey', sourceProjectCreatedAt: null }]
+    }),
     sendReply: async job => { replies.push(job); throw new Error('network outcome uncertain'); }
   });
 
   assert.equal(await worker.processOne(), true);
   assert.equal(store.installers[0].whatsappInbox[0].surveyDraft.autoPrepared, true);
+  assert.equal(store.installers[0].whatsappInbox[0].surveyDraft.wattageDefaults[0].sourceProjectName, 'Prior survey');
   assert.equal(store.installers[0].whatsappInbox[0].autoSurveyDraft.status, 'complete');
   assert.equal(store.installers[0].whatsappInbox[0].autoSurveyDraft.replyStatus, 'unknown');
   assert.equal(replies.length, 1);
+  assert.equal(replies[0].wattageDefaults[0].watts, 300, 'review provenance is available to the automatic reply');
   assert.equal(await worker.processOne(), false);
   assert.equal(replies.length, 1, 'ambiguous delivery is not retried, preventing a duplicate reply');
   await worker.stop();

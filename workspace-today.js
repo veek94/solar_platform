@@ -55,8 +55,43 @@
     }).join('');
     return `${pageHead('WORKSPACE', 'Today', 'Customer follow-ups, invoices due, and the next project actions.', '<button class="button-primary" data-action="new-project">＋ New project</button>')}
       <section class="today-summary"><div><span>Open actions</span><strong>${tasks.length}</strong></div><div><span>Needs attention today</span><strong>${urgentCount}</strong></div><small>Generated ${esc(dateLabel(today))} · reminders open as drafts for you to review</small></section>
+      <section class="panel today-agent-drafts-panel"><div class="panel-head"><div><div class="panel-title">Sunwise drafts</div><div class="panel-subtitle">Review, edit, and explicitly save prepared quotation changes. Nothing is applied automatically.</div></div></div><div id="today-agent-drafts"><div class="empty-state">Loading saved drafts…</div></div></section>
       <section class="panel today-whatsapp-panel"><div class="panel-head"><div><div class="panel-title">WhatsApp messages</div><div class="panel-subtitle">Messages from your verified business number appear here for review. They never create or edit a quote automatically.</div></div></div><div id="today-whatsapp-inbox" class="today-whatsapp-inbox"><div class="empty-state">Loading your WhatsApp inbox…</div></div></section>
       <section class="panel today-queue-panel"><div class="panel-head"><div><div class="panel-title">Your action list</div><div class="panel-subtitle">Priority is based on customer replies and invoice due dates.</div></div></div><div class="today-queue">${actions || '<div class="empty-state">You are all caught up. New customer replies, quote follow-ups, and invoices due within three days will appear here.</div>'}</div></section>`;
+  }
+
+  function renderAgentDrafts(drafts) {
+    const slot = document.querySelector('#today-agent-drafts');
+    if (!slot) return;
+    const agentDrafts = Array.isArray(drafts) ? drafts : [];
+    if (!agentDrafts.length) {
+      slot.innerHTML = '<div class="empty-state">No open Sunwise quotation drafts. Prepared changes will stay here until you review and save or discard them.</div>';
+      return;
+    }
+    slot.innerHTML = `<div class="today-agent-drafts">${agentDrafts.map(draft => {
+      const action = draft.canConfirmSavedQuote
+        ? `<button type="button" class="button-primary" data-action="confirm-agent-draft" data-id="${esc(draft.id)}" data-project-id="${esc(draft.projectId)}" data-base-revision="${esc(draft.baseRevision)}">Confirm saved quote</button>`
+        : draft.canReview
+          ? `<button type="button" class="button-secondary" data-action="review-agent-draft" data-id="${esc(draft.id)}">Review quote</button>`
+          : '<small>This project changed after the draft was prepared. Prepare a fresh suggestion from the latest quote.</small>';
+      const discard = draft.canConfirmSavedQuote ? '' : `<button type="button" class="button-quiet" data-action="discard-agent-draft" data-id="${esc(draft.id)}">Discard</button>`;
+      return `<article class="today-agent-draft"><div><strong>${esc(draft.projectName)}</strong><small>Quotation draft · ${money(draft.proposedTotal)} · prepared ${esc(dateLabel(String(draft.createdAt || '').slice(0, 10)))}</small></div><div class="today-agent-draft-actions">${action}${discard}</div></article>`;
+    }).join('')}</div>`;
+  }
+
+  async function refreshAgentDrafts() {
+    const slot = document.querySelector('#today-agent-drafts');
+    if (!slot || currentView !== 'today' || portalMode || !activeInstaller) return;
+    if (!apiMode) { renderAgentDrafts([]); return; }
+    try {
+      const response = await fetch('/api/agent/drafts', { credentials: 'same-origin', cache: 'no-store' });
+      if (response.status === 403) { renderAgentDrafts([]); return; }
+      const result = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(result.error || 'Saved drafts are unavailable.');
+      renderAgentDrafts(result.drafts);
+    } catch {
+      if (slot.isConnected) slot.innerHTML = '<div class="empty-state">Saved drafts could not be loaded. Reopen Today to try again.</div>';
+    }
   }
 
   function renderWhatsAppInbox(data) {
@@ -75,7 +110,10 @@
     whatsappInboxMessageOrder = messages.map(item => item.id);
     const availableIds = new Set(whatsappInboxMessageOrder);
     for (const id of selectedWhatsAppMessageIds) if (!availableIds.has(id)) selectedWhatsAppMessageIds.delete(id);
-    window.__sunwiseWhatsAppSurveyDrafts = Object.fromEntries(messages.filter(item => item.surveyDraft?.draft).map(item => [item.id, item.surveyDraft.draft]));
+    window.__sunwiseWhatsAppSurveyDrafts = Object.fromEntries(messages.filter(item => item.surveyDraft?.draft).map(item => [item.id, {
+      draft: item.surveyDraft.draft,
+      wattageDefaults: Array.isArray(item.surveyDraft.wattageDefaults) ? item.surveyDraft.wattageDefaults : []
+    }]));
     window.__sunwiseWhatsAppCommandActions = Object.fromEntries(messages.filter(item => item.commandDraft).map(item => [item.id, item.commandDraft]));
     whatsappInboxCount = messages.filter(item => item.status !== 'reviewed').length;
     if (!messages.length) {
@@ -110,7 +148,10 @@
         : '<small>Backup window not stated. The survey form default will be used until you set or confirm the start and end times.</small>';
       const sizing = item.surveyDraft?.sizing;
       const sizingMarkup = sizing ? `<p><strong>Preliminary size</strong> · ${esc(sizing.energy)} kWh/day · battery ${esc(sizing.battery)} kWh · inverter ${esc(sizing.inverter)} kVA · solar array ${esc(sizing.pv)} kW. Confirm the design and component compatibility before quoting.</p>` : '';
-      const surveyMarkup = survey ? `<div class="today-wa-survey-draft"><strong>AI survey draft · review required</strong><p>${esc(survey.customerName || 'Customer name not stated')}${survey.city || survey.state ? ` · ${esc([survey.city, survey.state].filter(Boolean).join(', '))}` : ''}</p>${backupWindowMarkup}${survey.appliances?.length ? `<ul>${survey.appliances.map(appliance => `<li>${appliance.qty == null ? 'Quantity not stated' : `× ${esc(appliance.qty)}`} ${esc(appliance.name)} · ${appliance.watts == null ? 'Wattage unknown' : `${esc(appliance.watts)} W`} · ${appliance.hoursPerDay == null ? 'Daily hours unknown' : `${esc(appliance.hoursPerDay)} h/day`} · ${appliance.backupHours == null ? 'Backup hours unknown' : `${esc(appliance.backupHours)} h backup`}</li>`).join('')}</ul>` : '<p>No appliance quantities were confidently identified. Add the survey details manually.</p>'}${sizingMarkup}${item.surveyDraft.missing?.length ? `<small>Still needed: ${esc(item.surveyDraft.missing.join(', '))}.</small>` : '<small>Confirm every detail before creating a project.</small>'}<small>Prepared from ${Number(item.surveyDraft.sourceMessageCount) || 1} selected message${(Number(item.surveyDraft.sourceMessageCount) || 1) === 1 ? '' : 's'}.</small><div class="today-wa-draft-actions"><button type="button" class="button-secondary" data-action="use-whatsapp-survey-draft" data-id="${esc(item.id)}">Review in new survey</button></div></div>` : '';
+      const wattageDefaults = Array.isArray(item.surveyDraft?.wattageDefaults) ? item.surveyDraft.wattageDefaults : [];
+      const wattageDefaultsMarkup = wattageDefaults.length
+        ? `<small>Suggested from your previous survey history: ${wattageDefaults.map(value => `${esc(value.applianceName)} ${esc(value.watts)} W (${esc(value.sourceProjectName)})`).join('; ')}. Verify before using.</small>` : '';
+      const surveyMarkup = survey ? `<div class="today-wa-survey-draft"><strong>AI survey draft · review required</strong><p>${esc(survey.customerName || 'Customer name not stated')}${survey.city || survey.state ? ` · ${esc([survey.city, survey.state].filter(Boolean).join(', '))}` : ''}</p>${backupWindowMarkup}${survey.appliances?.length ? `<ul>${survey.appliances.map(appliance => `<li>${appliance.qty == null ? 'Quantity not stated' : `× ${esc(appliance.qty)}`} ${esc(appliance.name)} · ${appliance.watts == null ? 'Wattage unknown' : `${esc(appliance.watts)} W`} · ${appliance.hoursPerDay == null ? 'Daily hours unknown' : `${esc(appliance.hoursPerDay)} h/day`} · ${appliance.backupHours == null ? 'Backup hours unknown' : `${esc(appliance.backupHours)} h backup`}</li>`).join('')}</ul>` : '<p>No appliance quantities were confidently identified. Add the survey details manually.</p>'}${wattageDefaultsMarkup}${sizingMarkup}${item.surveyDraft.missing?.length ? `<small>Still needed: ${esc(item.surveyDraft.missing.join(', '))}.</small>` : '<small>Confirm every detail before creating a project.</small>'}<small>Prepared from ${Number(item.surveyDraft.sourceMessageCount) || 1} selected message${(Number(item.surveyDraft.sourceMessageCount) || 1) === 1 ? '' : 's'}.</small><div class="today-wa-draft-actions"><button type="button" class="button-secondary" data-action="use-whatsapp-survey-draft" data-id="${esc(item.id)}">Review in new survey</button></div></div>` : '';
       const commandReplyLabel = ({ not_sent: 'The review link was not sent. Open and review the response here.', sending: 'Sending the review link to WhatsApp…', accepted: 'WhatsApp accepted the review link', sent: 'WhatsApp sent the review link', delivered: 'WhatsApp delivered the review link', read: 'The review link was read on WhatsApp', failed: 'WhatsApp could not confirm the review link was sent' })[command?.replyStatus];
       const commandMarkup = command ? `<div class="today-wa-survey-draft today-wa-command-draft"><strong>Sunwise response · review required</strong><p>${esc(command.answer)}</p>${commandReplyLabel ? `<small role="status">${esc(commandReplyLabel)}</small>` : ''}${command.action ? `<div class="today-wa-draft-actions"><button type="button" class="button-secondary" data-action="run-whatsapp-command-action" data-id="${esc(item.id)}">${esc(command.action.label || 'Review suggested step')}</button></div>` : command.redeemed ? '<small>This suggestion was opened. Continue in the quote or account review workflow.</small>' : '<small>No action was prepared. Clarify the request in a new WhatsApp message.</small>'}<small>This response is available for 15 minutes. Nothing is saved until you review and confirm in Sunwise.</small></div>` : '';
       const selectMarkup = consent ? `<label class="today-wa-select"><input type="checkbox" data-wa-select-id="${esc(item.id)}" ${selectedWhatsAppMessageIds.has(item.id) ? 'checked' : ''}><span>Include in survey draft</span></label>` : '';
@@ -156,6 +197,7 @@
       const crumb = document.querySelector('#crumb-current');
       if (crumb) crumb.textContent = 'Today';
       refreshWhatsAppInbox();
+      refreshAgentDrafts();
       openLinkedWhatsAppDraft();
     }
     const count = window.SunwiseTodayQueue.buildTodayQueue({ projects: db.projects, invoices: activeInvoices() }).length + whatsappInboxCount;
@@ -165,6 +207,49 @@
   });
 
   document.addEventListener('click', async event => {
+    const reviewAgentDraft = event.target.closest('[data-action="review-agent-draft"]');
+    const discardAgentDraft = event.target.closest('[data-action="discard-agent-draft"]');
+    const confirmAgentDraft = event.target.closest('[data-action="confirm-agent-draft"]');
+    if (reviewAgentDraft) {
+      reviewAgentDraft.disabled = true;
+      try {
+        const response = await fetch(`/api/agent/drafts/${encodeURIComponent(reviewAgentDraft.dataset.id)}`, { credentials: 'same-origin', cache: 'no-store' });
+        const result = await response.json().catch(() => ({}));
+        if (!response.ok) throw new Error(result.error || 'This quotation draft is unavailable.');
+        const payload = result.payload;
+        if (result.kind !== 'quote' || !payload?.projectId || !Array.isArray(payload.items) || !Number.isInteger(payload.baseRevision)) throw new Error('The quotation draft is incomplete.');
+        editQuoteModal(payload.projectId, payload.items, payload.baseRevision, result.id);
+      } catch (error) { toast(error.message || 'Could not open this quotation draft.', true); }
+      finally { if (reviewAgentDraft.isConnected) reviewAgentDraft.disabled = false; }
+      return;
+    }
+    if (discardAgentDraft) {
+      discardAgentDraft.disabled = true;
+      try {
+        const response = await fetch(`/api/agent/drafts/${encodeURIComponent(discardAgentDraft.dataset.id)}/discard`, { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+        const result = await response.json().catch(() => ({}));
+        if (!response.ok) throw new Error(result.error || 'Could not discard this draft.');
+        toast('Sunwise quotation draft discarded.');
+        await refreshAgentDrafts();
+      } catch (error) { toast(error.message || 'Could not discard this draft.', true); }
+      finally { if (discardAgentDraft.isConnected) discardAgentDraft.disabled = false; }
+      return;
+    }
+    if (confirmAgentDraft) {
+      confirmAgentDraft.disabled = true;
+      try {
+        const response = await fetch(`/api/agent/drafts/${encodeURIComponent(confirmAgentDraft.dataset.id)}/confirm`, {
+          method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ projectId: confirmAgentDraft.dataset.projectId, baseRevision: Number(confirmAgentDraft.dataset.baseRevision) })
+        });
+        const result = await response.json().catch(() => ({}));
+        if (!response.ok) throw new Error(result.error || 'Could not confirm the saved quote.');
+        toast('Saved quote confirmed and draft closed.');
+        await refreshAgentDrafts();
+      } catch (error) { toast(error.message || 'Could not confirm the saved quote.', true); }
+      finally { if (confirmAgentDraft.isConnected) confirmAgentDraft.disabled = false; }
+      return;
+    }
     const enable = event.target.closest('[data-action="enable-whatsapp-ai"]');
     const revoke = event.target.closest('[data-action="revoke-whatsapp-ai"]');
     const toggleAutoDraft = event.target.closest('[data-action="toggle-whatsapp-auto-draft"]');
@@ -256,8 +341,10 @@
       return;
     }
     if (useDraft) {
-      const draft = window.__sunwiseWhatsAppSurveyDrafts?.[useDraft.dataset.id];
+      const draftRecord = window.__sunwiseWhatsAppSurveyDrafts?.[useDraft.dataset.id];
+      const draft = draftRecord?.draft;
       if (!draft) return toast('Survey draft is unavailable. Refresh Today and try again.', true);
+      const wattageDefaults = Array.isArray(draftRecord.wattageDefaults) ? draftRecord.wattageDefaults : [];
       if (typeof newProjectModal !== 'function') return toast('The survey form could not be opened.', true);
       newProjectModal();
       requestAnimationFrame(() => {
@@ -291,7 +378,10 @@
         form.dataset.whatsappDraft = 'true';
         const notice = document.createElement('div');
         notice.className = 'notice whatsapp-survey-review-notice';
-        notice.innerHTML = `<strong>AI draft — verify before creating.</strong> Customer details and appliance names came from the WhatsApp message. Enter any missing quantities, nameplate watts, daily-use hours and appliance backup hours. ${hasBackupWindow ? 'Confirm the extracted backup start and end times in the survey.' : 'No backup window was stated; set or confirm the start and end times before relying on the estimate.'} The AI has not sized the system or selected prices.`;
+        const priorWattageText = wattageDefaults.length
+          ? ` Historical wattage suggestions: ${wattageDefaults.map(item => `${esc(item.applianceName)}: ${esc(item.watts)} W from ${esc(item.sourceProjectName)}`).join('; ')}. Verify each value against this installation.`
+          : '';
+        notice.innerHTML = `<strong>AI draft — verify before creating.</strong> Customer details and appliance names came from the WhatsApp message. Enter any missing quantities, nameplate watts, daily-use hours and appliance backup hours.${priorWattageText} ${hasBackupWindow ? 'Confirm the extracted backup start and end times in the survey.' : 'No backup window was stated; set or confirm the start and end times before relying on the estimate.'} The AI has not sized the system or selected prices.`;
         form.prepend(notice);
         const hasCompleteApplianceData = draft.appliances.length > 0 && draft.appliances.every(item => item.qty !== null && item.watts !== null && item.hoursPerDay !== null && item.backupHours !== null);
         if (hasCompleteApplianceData && typeof updateSizing === 'function') updateSizing();
@@ -317,6 +407,7 @@
       toast(error.message || 'Could not update message status.', true);
     } finally { finish(); if (button.isConnected) button.disabled = false; }
   });
+  window.addEventListener('sunwise-agent-drafts-updated', refreshAgentDrafts);
 
   document.addEventListener('click', async event => {
     const button = event.target.closest('[data-action="retry-whatsapp-acknowledgement"]');

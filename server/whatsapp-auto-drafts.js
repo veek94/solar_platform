@@ -208,7 +208,9 @@ function createWhatsAppAutoDraftWorker({
     const replyClaim = await updateClaim(job, (_installer, item, state) => {
       item.surveyDraft = {
         version: 1, createdAt: new Date(clock()).toISOString(), draft: extracted.draft,
-        missing: extracted.missing, sizing: extracted.sizing || null, sourceMessageIds: job.sourceMessageIds || [item.id],
+        missing: extracted.missing, sizing: extracted.sizing || null,
+        wattageDefaults: Array.isArray(extracted.wattageDefaults) ? extracted.wattageDefaults : [],
+        sourceMessageIds: job.sourceMessageIds || [item.id],
         sourceMessageCount: (job.sourceMessageIds || [item.id]).length, autoPrepared: true
       };
       state.status = 'replying';
@@ -220,7 +222,8 @@ function createWhatsAppAutoDraftWorker({
     if (!replyClaim) return true;
 
     try {
-      const sent = await sendReply({ ...replyClaim, draft: extracted.draft, sizing: extracted.sizing || null });
+      const sent = await sendReply({ ...replyClaim, draft: extracted.draft, sizing: extracted.sizing || null,
+        wattageDefaults: Array.isArray(extracted.wattageDefaults) ? extracted.wattageDefaults : [] });
       await updateClaim({ ...job, leaseId: replyClaim.leaseId }, (_installer, _item, state) => {
         state.status = 'complete';
         if (!['sent', 'delivered', 'read', 'failed'].includes(state.replyStatus)) state.replyStatus = 'accepted';

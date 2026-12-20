@@ -553,6 +553,7 @@
         const form = document.querySelector('#new-project-form');
         if (!form) { toast('The project survey form could not be opened.', true); return; }
         const draft = result.draft;
+        const wattageDefaults = Array.isArray(result.wattageDefaults) ? result.wattageDefaults : [];
         const setValue = (name, value) => { if (value != null && form.elements[name]) form.elements[name].value = value; };
         setValue('name', draft.projectName);
         setValue('city', draft.city);
@@ -578,7 +579,10 @@
         form.dataset.copilotSurveyDraft = 'true';
         const notice = document.createElement('div');
         notice.className = 'notice copilot-survey-review-notice';
-        notice.textContent = `AI extracted only stated survey facts. Customer name, phone, address, and missing appliance values are left for you to complete. ${hasBackupWindow ? 'Confirm the extracted backup start and end times in the survey.' : 'No backup window was stated; set or confirm the start and end times before relying on the estimate.'} Review every field and sizing assumption; nothing is saved until you submit this project form.`;
+        const priorWattageText = wattageDefaults.length
+          ? ` Historical wattage suggestions: ${wattageDefaults.map(item => `${item.applianceName}: ${item.watts} W from ${item.sourceProjectName}`).join('; ')}. Verify each value against this installation.`
+          : '';
+        notice.textContent = `AI extracted only stated survey facts. Customer name, phone, address, and missing appliance values are left for you to complete.${priorWattageText} ${hasBackupWindow ? 'Confirm the extracted backup start and end times in the survey.' : 'No backup window was stated; set or confirm the start and end times before relying on the estimate.'} Review every field and sizing assumption; nothing is saved until you submit this project form.`;
         form.prepend(notice);
         const complete = draft.appliances.length > 0 && draft.appliances.every(item => item.qty !== null && item.watts !== null && item.hoursPerDay !== null && item.backupHours !== null);
         if (complete && typeof updateSizing === 'function') updateSizing();
@@ -797,7 +801,7 @@
     if (!event.target.closest('[data-action="use-copilot-quote-proposal"]')) return;
     const proposal = pendingCopilotQuoteProposal;
     if (!proposal) { toast('This proposal is no longer available. Ask Sunwise to prepare it again.', true); return; }
-    editQuoteModal(proposal.projectId, proposal.items, proposal.baseRevision);
+    editQuoteModal(proposal.projectId, proposal.items, proposal.baseRevision, proposal.draftId || '');
   });
   document.addEventListener('click', async event => {
     if (!event.target.closest('[data-action="use-copilot-profile-proposal"]')) return;

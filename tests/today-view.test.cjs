@@ -105,6 +105,9 @@ test('Today render adds accepted-quote and invoice actions with reviewable Whats
   assert.match(appContent.innerHTML, /Create invoice for accepted quote/);
   assert.match(appContent.innerHTML, /data-action="create-invoice-from-accepted" data-id="accepted-1"/);
   assert.match(appContent.innerHTML, /Draft WhatsApp reminder/);
+  assert.match(appContent.innerHTML, /Sunwise drafts/);
+  assert.match(appContent.innerHTML, /id="today-agent-drafts"/);
+  assert.match(appContent.innerHTML, /Review, edit, and explicitly save prepared quotation changes/);
   assert.match(appContent.innerHTML, /WhatsApp messages/);
   assert.match(appContent.innerHTML, /id="today-whatsapp-inbox"/);
   assert.match(appContent.innerHTML, /They never create or edit a quote automatically/);

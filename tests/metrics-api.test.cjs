@@ -29,7 +29,7 @@ async function waitForServer(url, child) {
   throw new Error(`Server did not start: ${child.__output}`);
 }
 
-test('aggregate metrics dashboard requires the configured installer account and returns only seven summaries', async () => {
+test('aggregate metrics dashboard requires the configured installer account and returns only aggregate summaries', async () => {
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sunwise-metrics-api-'));
   const port = await freePort(), url = `http://127.0.0.1:${port}`;
   const encryptionKey = crypto.randomBytes(32), adminId = '00000000-0000-4000-8000-000000000001', userId = '00000000-0000-4000-8000-000000000002';
@@ -70,7 +70,8 @@ test('aggregate metrics dashboard requires the configured installer account and 
     response = await fetch(`${url}/api/admin/metrics?from=${from}&to=${to}`, { headers: { Cookie: `sunwise_session=${adminToken}` } });
     assert.equal(response.status, 200);
     const result = await response.json();
-    assert.equal(result.metrics.length, 7);
+    assert.equal(result.metrics.length, 8);
+    assert.ok(result.metrics.some(metric => metric.key === 'ai_cost_per_active_installer_month' && metric.value === 0));
     assert.ok(result.metrics.some(metric => metric.key === 'quote_to_accepted' && metric.value === 1));
     assert.ok(!JSON.stringify(result).includes('private@example.test'));
     assert.ok(!JSON.stringify(result).includes('project-secret-id'));

@@ -48,7 +48,7 @@ function parseMetricsWindow(from, to, now = new Date()) {
   return { from, to, start, endExclusive: end, days: (end - start) / DAY_MS };
 }
 
-function calculateProductMetrics({ installers = [], events = [], from, to, now = new Date() }) {
+function calculateProductMetrics({ installers = [], events = [], aiUsageLog = [], from, to, now = new Date() }) {
   const window = parseMetricsWindow(from, to, now);
   const timestamp = event => Date.parse(event?.createdAt);
   const inWindow = event => timestamp(event) >= window.start && timestamp(event) < window.endExclusive;
@@ -70,7 +70,20 @@ function calculateProductMetrics({ installers = [], events = [], from, to, now =
   const sentInWindow = sent.filter(inWindow);
   const sentQuoteKeys = new Set(sentInWindow.map(quoteKey));
   const activeKeysInWindow = new Set(sentInWindow.map(event => event.installerKey));
+  const activeInstallerMonths = new Set(safeEvents
+    .filter(event => inWindow(event) && event.installerKey && PRODUCT_EVENT_NAMES.includes(event.name))
+    .map(event => `${new Date(timestamp(event)).toISOString().slice(0, 7)}:${event.installerKey}`));
   const acceptedQuotes = [...sentQuoteKeys].filter(key => accepted.has(key)).length;
+
+  const aiUsage = Array.isArray(aiUsageLog) ? aiUsageLog.filter(item => item && typeof item.installerId === 'string'
+    && item.installerId.length > 0 && Number.isSafeInteger(item.costKobo) && item.costKobo >= 0
+    && Number.isFinite(Date.parse(item.createdAt)) && inWindow(item)) : [];
+  for (const item of aiUsage) {
+    activeInstallerMonths.add(`${new Date(Date.parse(item.createdAt)).toISOString().slice(0, 7)}:${privacyKey('installerId', item.installerId)}`);
+  }
+  const aiCostKobo = aiUsage.reduce((sum, item) => sum + item.costKobo, 0);
+  const aiCostPerActiveInstallerMonthKobo = activeInstallerMonths.size
+    ? aiCostKobo / activeInstallerMonths.size : null;
 
   const payments = safeEvents.filter(event => event.name === 'payment_recorded' && inWindow(event) && Number.isSafeInteger(event.amountKobo) && event.amountKobo >= 0);
   const totalReceipts = payments.reduce((sum, event) => sum + event.amountKobo, 0);
@@ -118,7 +131,8 @@ function calculateProductMetrics({ installers = [], events = [], from, to, now =
       { key: 'share_via_sunwise', label: 'Receipt value through Sunwise', value: ratio(SunwiseReceipts, totalReceipts), kind: 'ratio', numeratorKobo: SunwiseReceipts, denominatorKobo: totalReceipts, target: 0.3, targetLabel: 'Phase 2 hypothesis: ≥30%' },
       { key: 'median_days_to_paid', label: 'Median days to fully paid', value: medianDays, kind: 'days', numerator: paymentDurations.length, denominator: paymentDurations.length, target: null, targetLabel: 'Baseline' },
       { key: 'paid_conversion', label: 'Paid conversion of active installers', value: ratio(paidRecent, activeRecent.size), kind: 'ratio', numerator: paidRecent, denominator: activeRecent.size, target: 0.3, targetLabel: 'Hypothesis: ≥30%' },
-      { key: 'retention_90d', label: '90-day quote retention', value: ratio(retained, retainedCohort.length), kind: 'ratio', numerator: retained, denominator: retainedCohort.length, target: 0.7, targetLabel: 'Hypothesis: ≥70%' }
+      { key: 'retention_90d', label: '90-day quote retention', value: ratio(retained, retainedCohort.length), kind: 'ratio', numerator: retained, denominator: retainedCohort.length, target: 0.7, targetLabel: 'Hypothesis: ≥70%' },
+      { key: 'ai_cost_per_active_installer_month', label: 'AI cost per active installer-month', value: aiCostPerActiveInstallerMonthKobo, kind: 'currency_kobo', totalKobo: aiCostKobo, activeInstallerMonths: activeInstallerMonths.size, target: null, targetLabel: 'Measured provider usage over the selected dates' }
     ]
   };
 }

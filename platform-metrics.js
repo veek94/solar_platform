@@ -16,12 +16,13 @@
     if (metric.value === null || metric.value === undefined || !Number.isFinite(Number(metric.value))) return 'Not available yet';
     if (metric.kind === 'ratio') return `${(Number(metric.value) * 100).toFixed(1)}%`;
     if (metric.kind === 'days') return `${Number(metric.value).toFixed(1)} days`;
+    if (metric.kind === 'currency_kobo') return new Intl.NumberFormat('en-NG', { style: 'currency', currency: 'NGN', maximumFractionDigits: 0 }).format(Number(metric.value) / 100);
     return Number(metric.value).toLocaleString('en-NG', { maximumFractionDigits: 1 });
   }
 
   function render(metrics) {
     grid.replaceChildren();
-    if (!Array.isArray(metrics) || metrics.length !== 7) {
+    if (!Array.isArray(metrics) || metrics.length !== 8) {
       const empty = document.createElement('p');
       empty.className = 'empty-state';
       empty.textContent = 'The metrics response is incomplete. Refresh or contact the platform operator.';
@@ -47,6 +48,12 @@
         count.className = 'metric-count';
         const money = valueKobo => new Intl.NumberFormat('en-NG', { style: 'currency', currency: 'NGN', maximumFractionDigits: 0 }).format(valueKobo / 100);
         count.textContent = `${money(metric.numeratorKobo)} of ${money(metric.denominatorKobo)}`;
+        card.append(count);
+      } else if (metric.kind === 'currency_kobo' && Number.isSafeInteger(metric.totalKobo) && Number.isSafeInteger(metric.activeInstallerMonths)) {
+        const count = document.createElement('p');
+        count.className = 'metric-count';
+        const money = valueKobo => new Intl.NumberFormat('en-NG', { style: 'currency', currency: 'NGN', maximumFractionDigits: 0 }).format(valueKobo / 100);
+        count.textContent = `${money(metric.totalKobo)} across ${metric.activeInstallerMonths.toLocaleString('en-NG')} active installer-months`;
         card.append(count);
       }
       const target = document.createElement('span');

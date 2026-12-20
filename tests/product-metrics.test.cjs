@@ -13,7 +13,7 @@ function event(name, createdAt, installerId, projectId, extra = {}) {
   return createProductEvent(name, createdAt, { installerId, projectId, ...extra });
 }
 
-test('product metrics calculate all seven definitions from privacy-safe events', () => {
+test('product metrics calculate the definitions from privacy-safe events', () => {
   const events = [
     event('quote_sent', '2026-06-03T00:00:00.000Z', 'installer-a', 'project-a1'),
     event('quote_accepted', '2026-06-04T00:00:00.000Z', 'installer-a', 'project-a1'),
@@ -34,8 +34,28 @@ test('product metrics calculate all seven definitions from privacy-safe events',
   assert.equal(result.median_days_to_paid, 5);
   assert.equal(result.paid_conversion, 0.5);
   assert.equal(result.retention_90d, 1 / 3);
-  assert.equal(metrics.length, 7);
+  assert.equal(metrics.length, 8);
+  assert.equal(result.ai_cost_per_active_installer_month, 0);
   assert.ok(events.every(item => !JSON.stringify(item).includes('installer-a')));
+});
+
+test('AI cost is aggregated per active installer-month without exposing installer identifiers', () => {
+  const events = [
+    event('login', '2026-11-02T00:00:00.000Z', 'installer-a', 'project-a'),
+    event('quote_sent', '2026-11-15T00:00:00.000Z', 'installer-b', 'project-b')
+  ];
+  const aiUsageLog = [
+    { installerId: 'installer-a', costKobo: 20_000, createdAt: '2026-11-04T00:00:00.000Z' },
+    { installerId: 'installer-b', costKobo: 10_000, createdAt: '2026-11-10T00:00:00.000Z' },
+    { installerId: 'outside-window', costKobo: 999_999, createdAt: '2026-12-10T00:00:00.000Z' },
+    { installerId: 'bad-cost', costKobo: -1, createdAt: '2026-11-04T00:00:00.000Z' }
+  ];
+  const { metrics } = calculateProductMetrics({ installers, events, aiUsageLog, from: '2026-11-01', to: '2026-12-01', now });
+  const metric = metrics.find(item => item.key === 'ai_cost_per_active_installer_month');
+  assert.equal(metric.totalKobo, 30_000);
+  assert.equal(metric.activeInstallerMonths, 2);
+  assert.equal(metric.value, 15_000);
+  assert.equal(JSON.stringify(metric).includes('installer-a'), false);
 });
 
 test('metrics use null for empty denominators and reject invalid or excessively long windows', () => {

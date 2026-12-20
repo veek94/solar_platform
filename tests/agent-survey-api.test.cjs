@@ -35,7 +35,10 @@ test('manual Ask Sunwise survey drafts require consent, stay tenant-scoped, and 
   const surveyDraft = {
     projectName: 'Ajah home', city: 'Ajah', state: 'Lagos', type: 'Residential',
     backupWindow: { start: 18, end: 6 },
-    appliances: [{ name: 'Freezer', qty: 2, watts: 180, hoursPerDay: 8, backupHours: 5 }]
+    appliances: [
+      { name: 'Freezer', qty: 2, watts: 180, hoursPerDay: 8, backupHours: 5 },
+      { name: 'TV', qty: 1, watts: null, hoursPerDay: 5, backupHours: 3 }
+    ]
   };
   let generatedRequest;
   let aiGenerationCount = 0;
@@ -63,7 +66,9 @@ test('manual Ask Sunwise survey drafts require consent, stay tenant-scoped, and 
   const secondId = '535fc888-8e2f-46e0-97f8-d5bcb45ca782';
   fs.writeFileSync(path.join(dataDir, 'store.json'), encodeStore({
     installers: [
-      { id: firstId, name: 'Installer One', email: 'one@example.test', workspace: { projects: [], catalog: [], invoices: [] } },
+      { id: firstId, name: 'Installer One', email: 'one@example.test', workspace: { projects: [
+        { id: 'prior-survey-1', name: 'Ajah prior survey', createdAt: '2026-12-19T10:00:00.000Z', appliances: [{ name: 'TV', watts: 90 }] }
+      ], catalog: [], invoices: [] } },
       { id: secondId, name: 'Installer Two', email: 'two@example.test', workspace: { projects: [], catalog: [], invoices: [] } }
     ],
     sessions: [
@@ -114,6 +119,12 @@ test('manual Ask Sunwise survey drafts require consent, stay tenant-scoped, and 
     assert.deepEqual(result.draft.backupWindow, { start: 18, end: 6 });
     assert.ok(result.missing.includes('customer name'), 'customer identity remains for manual entry');
     assert.ok(result.missing.includes('installation address'));
+    assert.equal(result.draft.appliances[0].watts, 180, 'a wattage stated in the current notes is not replaced by history');
+    assert.equal(result.draft.appliances[1].watts, 90, 'missing wattage is suggested from the installer’s latest saved survey');
+    assert.deepEqual(result.wattageDefaults, [{
+      applianceIndex: 1, applianceName: 'TV', watts: 90,
+      sourceProjectName: 'Ajah prior survey', sourceProjectCreatedAt: '2026-12-19T10:00:00.000Z'
+    }]);
     response = await fetch(`${url}/api/copilot/survey-drafts`, {
       method: 'POST', headers: headersFor(firstToken), body: JSON.stringify({ notes })
     });
@@ -137,7 +148,7 @@ test('manual Ask Sunwise survey drafts require consent, stay tenant-scoped, and 
     assert.equal(response.status, 404, 'another installer cannot read the draft');
 
     const saved = decodeStore(fs.readFileSync(path.join(dataDir, 'store.json'), 'utf8'), encryptionKey);
-    assert.equal(saved.installers[0].workspace.projects.length, 0, 'preparing a draft never creates a project');
+    assert.equal(saved.installers[0].workspace.projects.length, 1, 'preparing a draft never creates another project');
     assert.equal(saved.installers[0].workspace.invoices.length, 0);
     const persisted = saved.installers[0].copilot.surveyDrafts[0];
     assert.equal(JSON.stringify(persisted).includes(notes), false, 'raw pasted notes are not retained');

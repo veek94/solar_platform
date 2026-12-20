@@ -37,17 +37,17 @@ test('Today dashboard modules are shipped, publicly served, and ordered after pr
   const serviceWorker = fs.readFileSync(path.join(root, 'service-worker.js'), 'utf8');
   assert.match(html, /data-view="today"[\s\S]*?id="today-count"/);
   assert.match(html, /\/shared\/today-queue\.js\?v=1/);
-  assert.match(html, /\/workspace-today\.js\?v=8/);
+  assert.match(html, /\/workspace-today\.js\?v=9/);
   assert.ok(html.indexOf('workspace-features.js') < html.indexOf('workspace-today.js'), 'WhatsApp project actions extend the fully rendered project link card');
   assert.match(server, /'shared\/today-queue\.js'/);
   assert.match(server, /'workspace-today\.js'/);
-  assert.match(serviceWorker, /styles\.css\?v=124/);
-  assert.match(html, /styles\.css\?v=124/);
-  assert.match(serviceWorker, /app\.js\?v=135/);
-  assert.match(html, /app\.js\?v=135/);
+  assert.match(serviceWorker, /styles\.css\?v=125/);
+  assert.match(html, /styles\.css\?v=125/);
+  assert.match(serviceWorker, /app\.js\?v=137/);
+  assert.match(html, /app\.js\?v=137/);
   assert.match(serviceWorker, /startup\.js\?v=2/);
   assert.match(html, /startup\.js\?v=2/);
-  assert.match(serviceWorker, /sunwise-shell-v154/);
+  assert.match(serviceWorker, /sunwise-shell-v156/);
   assert.match(serviceWorker, /shared\/sizing\.js\?v=3/);
   assert.match(html, /shared\/sizing\.js\?v=3/);
   assert.match(serviceWorker, /survey-engineering\.js\?v=6/);
@@ -57,11 +57,11 @@ test('Today dashboard modules are shipped, publicly served, and ordered after pr
   assert.match(server, /'payment-match\.css'/);
   assert.match(serviceWorker, /payment-match\.js\?v=2/);
   assert.match(serviceWorker, /payment-match\.css\?v=1/);
-  assert.match(serviceWorker, /account-settings\.js\?v=14/);
-  assert.match(html, /account-settings\.js\?v=14/);
-  assert.match(serviceWorker, /workspace-today\.js\?v=8/);
-  assert.match(serviceWorker, /workspace-features\.js\?v=15/);
-  assert.match(html, /workspace-features\.js\?v=15/);
+  assert.match(serviceWorker, /account-settings\.js\?v=15/);
+  assert.match(html, /account-settings\.js\?v=15/);
+  assert.match(serviceWorker, /workspace-today\.js\?v=9/);
+  assert.match(serviceWorker, /workspace-features\.js\?v=16/);
+  assert.match(html, /workspace-features\.js\?v=16/);
 });
 
 test('nested dialogs expose a back action that restores the prior dialog', () => {
@@ -1257,7 +1257,7 @@ test('AI features fail closed when no provider key is configured and load only i
   response = await api(server, '/api/catalog/import-preview', { method: 'POST', cookie, body: { consent: true, name: 'supplier.xlsx', contentType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', data: 'UEsDBA==' } });
   assert.equal(response.response.status, 503);
   const html = await (await fetch(`${server.base}/workspace`)).text();
-  assert.match(html, /workspace-features\.js\?v=15/);
+  assert.match(html, /workspace-features\.js\?v=16/);
   for (const route of ['/workspace-features.js', '/api/copilot/status']) {
     const result = route.startsWith('/api/') ? await api(server, route, { cookie }) : { response: await fetch(`${server.base}${route}`) };
     assert.equal(result.response.status, 200, `${route} must be available`);
@@ -1757,7 +1757,7 @@ test('workspace save feedback waits for a confirmed result', async () => {
   const html = fs.readFileSync(path.join(root, 'index.html'), 'utf8');
   const worker = fs.readFileSync(path.join(root, 'service-worker.js'), 'utf8');
   const css = fs.readFileSync(path.join(root, 'action-feedback.css'), 'utf8');
-  assert.ok(html.indexOf('/action-feedback.js?v=1') > 0 && html.indexOf('/action-feedback.js?v=1') < html.indexOf('/app.js?v=135'));
+  assert.ok(html.indexOf('/action-feedback.js?v=1') > 0 && html.indexOf('/action-feedback.js?v=1') < html.indexOf('/app.js?v=137'));
   assert.match(worker, /action-feedback\.css\?v=1.*action-feedback\.js\?v=1/);
   assert.match(css, /prefers-reduced-motion: no-preference/);
   const start = app.indexOf('function setWorkspaceSyncStatus(');
