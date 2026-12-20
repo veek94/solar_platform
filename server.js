@@ -1623,7 +1623,7 @@ function customerProduct(project, item, catalog) {
   const product = catalog.find(x => x.id === item.catalogId) || catalog.find(x => `${x.brand} ${x.name}` === item.label || item.label.startsWith(`${x.brand} ${x.name}`));
   return { label: item.label, qty: item.qty, price: item.price, category: item.category || product?.category || 'Custom', warrantyYears: item.warrantyYears ?? product?.warrantyYears ?? null };
 }
-function customerView(installer, project) {
+function customerView(installer, project, ratings = []) {
   const catalog = installer.workspace.catalog || [];
   const publicItems = items => (items || []).map(item => customerProduct(project, item, catalog));
   const invoices = (installer.workspace.invoices || []).filter(i => i.projectId === project.id && !i.replacedBy && i.status !== 'Revised').map(i => ({
@@ -1634,7 +1634,8 @@ function customerView(installer, project) {
   }));
   const profile = installer.businessProfile || {}, verification = contactVerificationStatus(installer);
   const businessContact = { businessName:String(profile.businessName||installer.name||'Installer').slice(0,120), email:installer.email, phone:String(profile.phone||'').slice(0,40), address:String(profile.address||'').slice(0,200), verified:!!installer.verifiedAt };
-  return { businessName:businessContact.businessName, businessContact, project:{id:project.id,name:project.name,customer:project.customer,city:project.city,state:project.state,address:project.address,status:project.status,validity:project.validity || '14 days',design:project.design,psh:project.psh,pshSource:project.pshSource || 'Unverified peak sun-hours estimate',appliances:project.appliances || [],surveyMode:project.surveyMode || 'appliances',aggregateLoad:project.aggregateLoad || null,items:publicItems(project.items),budgetOffers:(project.budgetOffers||[]).map(o=>({id:o.id,title:o.title,amount:o.amount,description:o.description})),customerRequest:project.customerRequest?{status:project.customerRequest.status,message:project.customerRequest.message,budget:project.customerRequest.budget,selectedOfferId:project.customerRequest.selectedOfferId,selectedOfferTitle:project.customerRequest.selectedOfferTitle,selectedOfferAmount:project.customerRequest.selectedOfferAmount}:null,messages:(project.customerMessages || []).map(m=>({from:m.from,message:m.message,createdAt:m.createdAt})),installationProgress:publicInstallationProgress(project.installationProgress)},invoices };
+  const ratingSubmitted = Array.isArray(ratings) && ratings.some(rating => rating?.projectId === project.id && rating?.installerId === installer.id);
+  return { businessName:businessContact.businessName, businessContact, project:{id:project.id,name:project.name,customer:project.customer,city:project.city,state:project.state,address:project.address,status:project.status,validity:project.validity || '14 days',design:project.design,psh:project.psh,pshSource:project.pshSource || 'Unverified peak sun-hours estimate',appliances:project.appliances || [],surveyMode:project.surveyMode || 'appliances',aggregateLoad:project.aggregateLoad || null,items:publicItems(project.items),budgetOffers:(project.budgetOffers||[]).map(o=>({id:o.id,title:o.title,amount:o.amount,description:o.description})),customerRequest:project.customerRequest?{status:project.customerRequest.status,message:project.customerRequest.message,budget:project.customerRequest.budget,selectedOfferId:project.customerRequest.selectedOfferId,selectedOfferTitle:project.customerRequest.selectedOfferTitle,selectedOfferAmount:project.customerRequest.selectedOfferAmount}:null,messages:(project.customerMessages || []).map(m=>({from:m.from,message:m.message,createdAt:m.createdAt})),installationProgress:publicInstallationProgress(project.installationProgress),ratingSubmitted},invoices };
 }
 function queuePasswordResetEmail(req, email, token, tokenHash, installerId) {
   const requestProtocol = req.socket.encrypted || req.headers['x-forwarded-proto'] === 'https' ? 'https' : 'http';
@@ -2531,7 +2532,7 @@ async function handleApi(req, res) {
       const linkOrigin=publicOrigin?new URL(publicOrigin).origin:(req.headers.origin?new URL(req.headers.origin).origin:`${req.socket.encrypted || req.headers['x-forwarded-proto'] === 'https' ? 'https' : 'http'}://${req.headers.host}`);
       return json(res, 200, revoke?{access:result.access,version:result.version}:{token:result.token,url:`${linkOrigin}/customer/${result.token}`,access:result.access,version:result.version});
     }
-    const customerRoute = pathname.match(/^\/api\/customer\/([A-Za-z0-9_-]{32,})(?:\/(requests|messages|accept|accept-invoice|request-invoice-change|payment-notices))?$/);
+    const customerRoute = pathname.match(/^\/api\/customer\/([A-Za-z0-9_-]{32,})(?:\/(requests|messages|accept|accept-invoice|request-invoice-change|payment-notices|rating))?$/);
     if (customerRoute && method === 'GET' && !customerRoute[2]) {
       const data = await readStore(), match = locateCustomerProject(data, customerRoute[1]);
       if (!match) return json(res, 404, { error:'This customer link is invalid, expired, or has been revoked.' });
@@ -2555,7 +2556,7 @@ async function handleApi(req, res) {
           }
         });
       }
-      return json(res, 200, customerView(match.installer,match.project));
+      return json(res, 200, customerView(match.installer,match.project,data.ratings));
     }
     if (customerRoute && method === 'POST' && customerRoute[2]) {
       const token=customerRoute[1],action=customerRoute[2];
@@ -2564,6 +2565,14 @@ async function handleApi(req, res) {
       const result=await updateStore(data=>{
         const match=locateCustomerProject(data,token);if(!match)return{notFound:true};
         const {installer,project}=match,now=new Date().toISOString();project.customerMessages=project.customerMessages||[];
+        if(action==='rating'){
+          if(Object.keys(body).some(key=>!['stars','consentToPublicSummary'].includes(key))||!Number.isInteger(body.stars)||body.stars<1||body.stars>5||body.consentToPublicSummary!==true)return{invalidRating:true};
+          const completed=[project.status,project.installationProgress?.stage].some(value=>['completed','commissioned'].includes(String(value||'').trim().toLowerCase()));
+          if(!completed)return{ratingNotAvailable:true};
+          data.ratings=Array.isArray(data.ratings)?data.ratings:[];
+          if(data.ratings.some(rating=>rating?.projectId===project.id))return{ratingAlreadySubmitted:true};
+          data.ratings.push({id:crypto.randomUUID(),projectId:project.id,installerId:installer.id,stars:body.stars,createdAt:now});
+        }else
         if(action==='accept'){
           if(!['Quote ready','Awaiting acceptance'].includes(project.status))return{invalidState:true,status:project.status};
           const items=Array.isArray(project.items)?project.items:[],total=items.reduce((sum,item)=>sum+(Number(item?.qty)||0)*(Number(item?.price)||0),0);
@@ -2598,6 +2607,9 @@ async function handleApi(req, res) {
       if(result.invalidState)return json(res,409,{error:`This quote cannot be accepted while the project is ${result.status}.`});
       if(result.emptyQuote)return json(res,409,{error:'This quotation is not ready for acceptance. The installer needs to add priced components first.'});
       if(result.invalidInput)return json(res,400,{error:'Complete the required fields and check the amount.'});
+      if(result.invalidRating)return json(res,400,{error:'Choose a rating from 1 to 5 stars and agree to the anonymous public summary.'});
+      if(result.ratingNotAvailable)return json(res,409,{error:'You can rate this installation after your installer marks it completed.'});
+      if(result.ratingAlreadySubmitted)return json(res,409,{error:'A rating has already been submitted for this completed project.'});
       if(result.duplicate)return json(res,409,{error:'That transfer reference has already been submitted.'});
       return json(res,200,{ok:true,status:result.status});
     }

@@ -34,6 +34,8 @@ test('public installer profile is opt-in, renders a public route, and never expo
   const url = `http://127.0.0.1:${port}`;
   const key = randomBytes(32);
   const token = randomBytes(32).toString('base64url');
+  const customerToken = randomBytes(32).toString('base64url');
+  const pendingCustomerToken = randomBytes(32).toString('base64url');
   const installerId = 'a62eaa45-7961-45d1-9534-046c131a4f7c';
   const now = new Date().toISOString();
   const installer = {
@@ -46,7 +48,10 @@ test('public installer profile is opt-in, renders a public route, and never expo
       email: { address: 'private@example.test', verifiedAt: now },
       phone: { number: '+2348012345678', verifiedAt: now }
     },
-    workspace: { projects: [{ id: 'p1', status: 'Completed' }] }
+    workspace: { projects: [
+      { id: 'p1', status: 'Completed', customerAccess: { tokenHash: createHash('sha256').update(customerToken).digest('hex'), createdAt: now, expiresAt: Date.now() + 60_000, revokedAt: null } },
+      { id: 'p2', status: 'In progress', customerAccess: { tokenHash: createHash('sha256').update(pendingCustomerToken).digest('hex'), createdAt: now, expiresAt: Date.now() + 60_000, revokedAt: null } }
+    ] }
   };
   fs.writeFileSync(path.join(dataDir, 'store.json'), encodeStore({
     installers: [installer], sessions: [{ hash: createHash('sha256').update(token).digest('hex'), installerId, expires: Date.now() + 60_000 }]
@@ -85,6 +90,28 @@ test('public installer profile is opt-in, renders a public route, and never expo
     assert.equal(profile.verified, true);
     assert.equal(profile.completedJobs, 1);
     for (const privateField of ['email', 'phone', 'address', 'registrationNumber', 'workspace', 'id']) assert.equal(Object.hasOwn(profile, privateField), false);
+
+    const incompleteConsent = await fetch(`${url}/api/customer/${customerToken}/rating`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ stars: 5, consentToPublicSummary: false })
+    });
+    assert.equal(incompleteConsent.status, 400);
+    const earlyRating = await fetch(`${url}/api/customer/${pendingCustomerToken}/rating`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ stars: 5, consentToPublicSummary: true })
+    });
+    assert.equal(earlyRating.status, 409, 'a rating cannot be submitted before the installation is complete');
+    const rating = await fetch(`${url}/api/customer/${customerToken}/rating`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ stars: 5, consentToPublicSummary: true })
+    });
+    assert.equal(rating.status, 200);
+    const customerView = await fetch(`${url}/api/customer/${customerToken}`);
+    assert.equal((await customerView.json()).project.ratingSubmitted, true);
+    const duplicateRating = await fetch(`${url}/api/customer/${customerToken}/rating`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ stars: 4, consentToPublicSummary: true })
+    });
+    assert.equal(duplicateRating.status, 409);
+    const ratedProfile = await (await fetch(`${url}/api/public/installers/${enabled.slug}`)).json();
+    assert.equal(ratedProfile.averageRating, null, 'one rating is kept private until the three-rating threshold is met');
+    assert.equal(ratedProfile.ratingCount, null);
 
     const disable = await fetch(`${url}/api/account/public-profile`, {
       method: 'PUT', headers: { Cookie: `sunwise_session=${token}`, 'Content-Type': 'application/json' }, body: JSON.stringify({ enabled: false })
