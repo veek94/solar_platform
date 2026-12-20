@@ -96,6 +96,7 @@ function createWhatsAppAutoDraftWorker({
   let timer = null;
   let working = null;
   let stopped = false;
+  let providerBackoffUntil = 0;
 
   async function claimNext() {
     const now = clock();
@@ -161,6 +162,7 @@ function createWhatsAppAutoDraftWorker({
   }
 
   async function processOne() {
+    if (clock() < providerBackoffUntil) return false;
     const job = await claimNext();
     if (!job) return false;
     let extracted;
@@ -168,13 +170,19 @@ function createWhatsAppAutoDraftWorker({
       extracted = await extractDraft(job);
     } catch (error) {
       const retry = retryable(error) && job.attempt < MAX_ATTEMPTS;
+      const retryAfterSeconds = Number(error?.providerRetryAfter);
+      const rateLimitDelay = Math.min(24 * 60 * 60 * 1000,
+        Math.max(60_000, Number.isFinite(retryAfterSeconds) && retryAfterSeconds > 0 ? retryAfterSeconds * 1000 : 0)
+          * (2 ** Math.max(0, job.attempt - 1)));
+      const retryDelay = error?.providerStatus === 429 ? rateLimitDelay : (15_000 * job.attempt);
+      if (error?.providerStatus === 429) providerBackoffUntil = Math.max(providerBackoffUntil, clock() + retryDelay);
       try {
         await updateClaim(job, (_installer, _item, state) => {
           delete state.leaseId;
           delete state.leaseUntil;
           if (retry) {
             state.status = 'queued';
-            state.nextAt = clock() + (15_000 * job.attempt);
+            state.nextAt = clock() + retryDelay;
           } else {
             state.status = 'failed';
           }

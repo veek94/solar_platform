@@ -1243,11 +1243,18 @@ async function requestCopilot(input, instructions, schema = copilotReplySchema, 
       if (spendReservation && response.status >= 400 && response.status < 500) await settleAiProviderSpend(spendReservation, null, true);
       const providerError = result.error || {};
       const safeCode = value => /^[a-z0-9_-]{1,80}$/i.test(String(value || '')) ? String(value) : '';
+      const retryHeader = response.headers.get('retry-after');
+      const retryNumber = /^\d{1,6}$/.test(String(retryHeader || '').trim()) ? Number(String(retryHeader).trim()) : null;
+      const retryDate = retryNumber === null ? Date.parse(String(retryHeader || '')) : NaN;
+      const providerRetryAfter = retryNumber !== null
+        ? Math.max(1, Math.min(86_400, retryNumber))
+        : Number.isFinite(retryDate) ? Math.max(1, Math.min(86_400, Math.ceil((retryDate - Date.now()) / 1000))) : null;
       throw Object.assign(new Error('AI provider request failed.'), {
         providerStatus: response.status,
         providerCode: safeCode(providerError.code),
         providerType: safeCode(providerError.type),
-        providerParam: safeCode(providerError.param)
+        providerParam: safeCode(providerError.param),
+        providerRetryAfter
       });
     }
     await settleAiProviderSpend(spendReservation, result);
@@ -1683,7 +1690,8 @@ async function handleWhatsAppWebhook(req, res) {
     let payload;
     try { payload = JSON.parse(rawBody.toString('utf8')); }
     catch { return json(res, 400, { error: 'Webhook payload must be valid JSON.' }); }
-    const statuses = parseWhatsAppMessageStatuses(payload).filter(status => status.phoneNumberId === whatsappPhoneNumberId);
+    const allStatuses = parseWhatsAppMessageStatuses(payload);
+    const statuses = allStatuses.filter(status => status.phoneNumberId === whatsappPhoneNumberId);
     for (const status of statuses) {
       const statusAt = new Date(status.timestamp * 1000).toISOString();
       await updateStore(data => {
@@ -1733,7 +1741,23 @@ async function handleWhatsAppWebhook(req, res) {
         }
       });
     }
-    const messages = parseIncomingTextMessages(payload).filter(message => message.phoneNumberId === whatsappPhoneNumberId);
+    const parsedMessages = parseIncomingTextMessages(payload);
+    const messages = parsedMessages.filter(message => message.phoneNumberId === whatsappPhoneNumberId);
+    if (parsedMessages.length && !messages.length) {
+      console.warn(JSON.stringify({
+        event: 'whatsapp_inbound_phone_number_mismatch', requestId: req.requestId,
+        parsedMessageCount: parsedMessages.length
+      }));
+    } else if (!parsedMessages.length) {
+      const changes = (Array.isArray(payload.entry) ? payload.entry : []).flatMap(entry => Array.isArray(entry?.changes) ? entry.changes : []);
+      const messageChanges = changes.filter(change => change?.field === 'messages');
+      const payloadMessageCount = messageChanges.reduce((count, change) => count + (Array.isArray(change?.value?.messages) ? change.value.messages.length : 0), 0);
+      console.info(JSON.stringify({
+        event: allStatuses.length ? 'whatsapp_webhook_status_only' : 'whatsapp_webhook_no_text_messages',
+        requestId: req.requestId, messageChangeCount: messageChanges.length,
+        payloadMessageCount, parsedMessageCount: 0
+      }));
+    }
     let autoDraftQueuedAny = false;
     for (const message of messages) {
       const receivedAt = new Date(message.timestamp * 1000).toISOString();
