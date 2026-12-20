@@ -71,6 +71,41 @@ function parseIncomingTextMessages(payload) {
   return messages;
 }
 
+function summarizeIncomingTextMessageRejections(payload) {
+  const counts = {
+    invalidPhoneNumberId: 0,
+    unsupportedMessageType: 0,
+    invalidMessageId: 0,
+    invalidSender: 0,
+    invalidBody: 0,
+    invalidTimestamp: 0
+  };
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload) || payload.object !== 'whatsapp_business_account' || !Array.isArray(payload.entry)) return counts;
+  for (const entry of payload.entry) {
+    if (!entry || !Array.isArray(entry.changes)) continue;
+    for (const change of entry.changes) {
+      const value = change?.value;
+      if (change?.field !== 'messages' || !value || !Array.isArray(value.messages)) continue;
+      const phoneNumberId = typeof value.metadata?.phone_number_id === 'string' ? value.metadata.phone_number_id : '';
+      if (!/^\d{5,30}$/.test(phoneNumberId)) {
+        counts.invalidPhoneNumberId += value.messages.length;
+        continue;
+      }
+      for (const message of value.messages) {
+        if (!message || message.type !== 'text') { counts.unsupportedMessageType += 1; continue; }
+        if (typeof message.id !== 'string' || !/^[A-Za-z0-9._-]{8,200}$/.test(message.id)) { counts.invalidMessageId += 1; continue; }
+        if (!normalizeWhatsAppPhone(message.from)) { counts.invalidSender += 1; continue; }
+        const body = typeof message.text?.body === 'string' ? message.text.body.trim() : '';
+        if (!body || body.length > 2000 || /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/.test(body)) { counts.invalidBody += 1; continue; }
+        const timestamp = typeof message.timestamp === 'string' && /^\d{1,12}$/.test(message.timestamp)
+          ? Number(message.timestamp) : NaN;
+        if (!Number.isSafeInteger(timestamp) || timestamp <= 0) counts.invalidTimestamp += 1;
+      }
+    }
+  }
+  return counts;
+}
+
 function parseWhatsAppMessageStatuses(payload) {
   if (!payload || typeof payload !== 'object' || Array.isArray(payload) || payload.object !== 'whatsapp_business_account' || !Array.isArray(payload.entry)) return [];
   const statuses = [];
@@ -186,6 +221,7 @@ module.exports = {
   whatsappAiOptOutCommand,
   findVerifiedInstallerByWhatsAppPhone,
   parseIncomingTextMessages,
+  summarizeIncomingTextMessageRejections,
   parseWhatsAppMessageStatuses,
   advanceWhatsAppDeliveryStatus,
   textMessagePayload,

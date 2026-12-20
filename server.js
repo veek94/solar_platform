@@ -22,7 +22,7 @@ const { createProductEvent, calculateProductMetrics, PRODUCT_EVENT_NAMES } = req
 const { applySurveyCreate, applySurveyPhoto } = require('./server/commands/sync-survey');
 const { normalizeCategory: normalizeDatasheetCategory, schemaForCategory: datasheetSchemaForCategory, citationsFromResponse, normalizeProposal: normalizeDatasheetProposal } = require('./server/datasheet-lookup');
 const {
-  webhookChallenge, validWebhookSignature, parseIncomingTextMessages,
+  webhookChallenge, validWebhookSignature, parseIncomingTextMessages, summarizeIncomingTextMessageRejections,
   parseWhatsAppMessageStatuses, advanceWhatsAppDeliveryStatus,
   findVerifiedInstallerByWhatsAppPhone, whatsappAiOptOutCommand, sendTextMessage
 } = require('./server/whatsapp-cloud');
@@ -1755,7 +1755,8 @@ async function handleWhatsAppWebhook(req, res) {
       console.info(JSON.stringify({
         event: allStatuses.length ? 'whatsapp_webhook_status_only' : 'whatsapp_webhook_no_text_messages',
         requestId: req.requestId, messageChangeCount: messageChanges.length,
-        payloadMessageCount, parsedMessageCount: 0
+        payloadMessageCount, parsedMessageCount: 0,
+        parseRejections: summarizeIncomingTextMessageRejections(payload)
       }));
     }
     let autoDraftQueuedAny = false;
