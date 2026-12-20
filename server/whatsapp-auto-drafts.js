@@ -36,6 +36,7 @@ function setAutomaticDraftPreference(installer, enabled, phone, consentVersion, 
     consent.autoDraft = { enabledAt: new Date(now).toISOString(), phone };
   } else {
     delete consent.autoDraft;
+    delete consent.surveyIntake;
     for (const item of installer.whatsappInbox || []) {
       const job = item.autoSurveyDraft;
       if (job && ACTIVE_STATES.has(job.status)) {
@@ -63,6 +64,7 @@ function enqueueAutomaticDraft(installer, item, senderPhone, consentVersion, nor
 
 function cancelAutomaticDrafts(installer) {
   delete installer.whatsappAiConsent?.autoDraft;
+  delete installer.whatsappAiConsent?.surveyIntake;
   for (const item of installer.whatsappInbox || []) {
     const job = item.autoSurveyDraft;
     if (job && ACTIVE_STATES.has(job.status)) {
@@ -141,9 +143,14 @@ function createWhatsAppAutoDraftWorker({
           job.attempts = (Number(job.attempts) || 0) + 1;
           job.leaseId = randomUUID();
           job.leaseUntil = now + LEASE_MS;
+          const sourceMessageIds = Array.isArray(job.sourceMessageIds)
+            ? [...new Set(job.sourceMessageIds.filter(id => typeof id === 'string' && id.length > 0))].slice(0, 10)
+            : [item.id];
+          const sourceItems = sourceMessageIds.map(id => (installer.whatsappInbox || []).find(entry => entry.id === id)).filter(Boolean);
           return {
             installerId: installer.id, messageId: item.id, message: item.message,
-            receivedAt: item.receivedAt, phone, attempt: job.attempts, leaseId: job.leaseId
+            receivedAt: item.receivedAt, phone, attempt: job.attempts, leaseId: job.leaseId,
+            sourceMessageIds, messages: sourceItems.map(entry => ({ id: entry.id, receivedAt: entry.receivedAt, message: entry.message }))
           };
         }
       }
@@ -200,7 +207,8 @@ function createWhatsAppAutoDraftWorker({
     const replyClaim = await updateClaim(job, (_installer, item, state) => {
       item.surveyDraft = {
         version: 1, createdAt: new Date(clock()).toISOString(), draft: extracted.draft,
-        missing: extracted.missing, sourceMessageIds: [item.id], sourceMessageCount: 1, autoPrepared: true
+        missing: extracted.missing, sourceMessageIds: job.sourceMessageIds || [item.id],
+        sourceMessageCount: (job.sourceMessageIds || [item.id]).length, autoPrepared: true
       };
       state.status = 'replying';
       state.replyStatus = 'not_sent';
