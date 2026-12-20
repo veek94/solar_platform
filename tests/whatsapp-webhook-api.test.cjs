@@ -665,7 +665,13 @@ test('WhatsApp webhook verifies Meta callbacks, saves only verified senders once
     const customerDetailsMessageId = 'wamid.auto-survey-customer-004';
     const automaticMessageId = customerDetailsMessageId;
     sendEarlySurveyDeliveryCallback = true;
-    assert.equal((await postWebhook(makePayload(customerDetailsMessageId, verifiedPhone.slice(1), '1234567890', 'Name: Amina Yusuf; Phone: +2348031234567; Address: 10 Test Road'))).status, 200);
+    const incompleteCustomerDetailsMessageId = 'wamid.auto-survey-customer-incomplete-003';
+    assert.equal((await postWebhook(makePayload(incompleteCustomerDetailsMessageId, verifiedPhone.slice(1), '1234567890', 'Amina Yusuf, +2348031234567'))).status, 200);
+    const incompleteCustomerDetails = await readInboxUntil(incompleteCustomerDetailsMessageId, item => item.acknowledgementStatus === 'accepted');
+    assert.equal(incompleteCustomerDetails.message.autoSurveyDraft, null, 'an incomplete customer detail reply must not queue a survey draft');
+    assert.match(outboundTexts.at(-1), /customer.?s name, phone number, and area together in one message/i);
+
+    assert.equal((await postWebhook(makePayload(customerDetailsMessageId, verifiedPhone.slice(1), '1234567890', 'Amina Yusuf, +2348031234567, 10 Test Road'))).status, 200);
     const automaticResult = await readInboxUntil(customerDetailsMessageId, item => ['complete', 'failed'].includes(item.autoSurveyDraft?.status));
     assert.equal(automaticResult.message.autoSurveyDraft.status, 'complete', JSON.stringify(automaticResult.message.autoSurveyDraft));
     assert.equal(automaticResult.message.surveyDraft.sourceMessageCount, 3);
