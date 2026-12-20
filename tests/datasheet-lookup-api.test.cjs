@@ -123,14 +123,19 @@ test('datasheet lookup is authenticated, consent-gated, cited, and read-only', a
     assert.doesNotMatch(submittedPrompt, /999999|123456/);
     assert.doesNotMatch(submittedPrompt, /price|cost/i);
 
+    response = await fetch(`${url}/api/catalog/datasheet-lookup`, { method: 'POST', headers, body: JSON.stringify({ ...item, category: 'Solar Panel', consent: true }) });
+    assert.equal(response.status, 200);
+    assert.equal((await response.json()).category, 'Solar panel');
+    assert.equal(providerGenerationCount, 2, 'saved title-case inventory categories must pass validation and reach the provider');
+
     response = await fetch(`${url}/api/catalog/datasheet-lookup`, { method: 'POST', headers, body: JSON.stringify({ ...item, consent: true }) });
     assert.equal(response.status, 200);
-    assert.equal(providerGenerationCount, 2);
+    assert.equal(providerGenerationCount, 3);
 
     inputTokenCount = 144_001;
     response = await fetch(`${url}/api/catalog/datasheet-lookup`, { method: 'POST', headers, body: JSON.stringify({ ...item, model: 'Different Hybrid 5K', consent: true }) });
     assert.equal(response.status, 503);
-    assert.equal(providerGenerationCount, 2, 'a request that could cross the long-context price tier must fail before generation');
+    assert.equal(providerGenerationCount, 3, 'a request that could cross the long-context price tier must fail before generation');
     const storeResponse = await fetch(`${url}/api/workspace`, { headers: { Cookie: headers.Cookie, Origin: url } });
     if (storeResponse.ok) {
       const workspace = await storeResponse.json();

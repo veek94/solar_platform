@@ -4,7 +4,14 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const test = require('node:test');
-const { schemaForCategory, citationsFromResponse, normalizeProposal } = require('../server/datasheet-lookup');
+const { normalizeCategory, schemaForCategory, citationsFromResponse, normalizeProposal } = require('../server/datasheet-lookup');
+
+test('datasheet lookup normalizes recognized category casing from saved inventory', () => {
+  assert.equal(normalizeCategory('Solar Panel'), 'Solar panel');
+  assert.equal(normalizeCategory(' solar-panel '), 'Solar panel');
+  assert.equal(normalizeCategory('Battery Charger'), '');
+  assert.ok(schemaForCategory('Solar Panel'));
+});
 
 test('datasheet schema is strict and limited to the selected inventory category', () => {
   const schema = schemaForCategory('Solar panel');

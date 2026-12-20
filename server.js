@@ -20,7 +20,7 @@ const {
 const { foundingSlotsRemaining, publicBusinessOrNull, validateProofEntries, validatePublicBusiness, validatePublicEvent, verifiedProofEntries } = require('./server/landing-config');
 const { createProductEvent, calculateProductMetrics, PRODUCT_EVENT_NAMES } = require('./server/product-metrics');
 const { applySurveyCreate, applySurveyPhoto } = require('./server/commands/sync-survey');
-const { schemaForCategory: datasheetSchemaForCategory, citationsFromResponse, normalizeProposal: normalizeDatasheetProposal } = require('./server/datasheet-lookup');
+const { normalizeCategory: normalizeDatasheetCategory, schemaForCategory: datasheetSchemaForCategory, citationsFromResponse, normalizeProposal: normalizeDatasheetProposal } = require('./server/datasheet-lookup');
 const {
   webhookChallenge, validWebhookSignature, parseIncomingTextMessages,
   parseWhatsAppMessageStatuses, advanceWhatsAppDeliveryStatus,
@@ -3029,7 +3029,7 @@ async function handleApi(req, res) {
       if (!openAiApiKey) return json(res, 503, { error: 'Online datasheet lookup is not configured. Set OPENAI_API_KEY in the hosting environment.' });
       const body = await requestJson(req, 12_000);
       if (body.consent !== true) return json(res, 400, { error: 'Confirm the datasheet lookup notice before searching.' });
-      const category = String(body.category || '').trim();
+      const category = normalizeDatasheetCategory(body.category);
       const schema = datasheetSchemaForCategory(category);
       if (!schema) return json(res, 400, { error: 'Choose an inverter, battery, solar panel, cable, or breaker to search.' });
       const brand = String(body.brand || '').trim().slice(0, 100);

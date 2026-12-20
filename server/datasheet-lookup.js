@@ -3,9 +3,15 @@
 const catalogSpecs = require('../catalog-specs');
 
 const chemistryValues = ['lifepo4', 'agm', 'gel', 'tubular'];
+const datasheetCategories = ['Solar panel', 'Inverter', 'Battery', 'Controller', 'Cable', 'SPD', 'Breaker'];
+
+function normalizeCategory(category) {
+  const key = String(category || '').trim().toLowerCase().replace(/[^a-z0-9]/g, '');
+  return datasheetCategories.find(value => value.toLowerCase().replace(/[^a-z0-9]/g, '') === key) || '';
+}
 
 function schemaForCategory(category) {
-  const fields = catalogSpecs.fieldsFor(category);
+  const fields = catalogSpecs.fieldsFor(normalizeCategory(category));
   if (!fields.length) return null;
   const properties = {};
   for (const field of fields) {
@@ -54,6 +60,7 @@ function citationsFromResponse(response) {
 }
 
 function normalizeProposal(category, generated, citations) {
+  category = normalizeCategory(category);
   const fields = catalogSpecs.fieldsFor(category);
   if (!fields.length) return null;
   const exactMatch = generated?.modelMatch === true;
@@ -72,4 +79,4 @@ function normalizeProposal(category, generated, citations) {
   };
 }
 
-module.exports = { schemaForCategory, citationsFromResponse, normalizeProposal };
+module.exports = { normalizeCategory, schemaForCategory, citationsFromResponse, normalizeProposal };
