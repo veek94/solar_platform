@@ -7,6 +7,7 @@ const { validateStore, databaseConfig } = require('../postgres-store');
 const { Pool } = require('pg');
 const { analyzeLegacyBackfill } = require('../server/db/legacy-backfill-preflight');
 const { readLegacyMediaFiles, referencesForInstaller, validatePhotoPayload } = require('../server/db/legacy-media');
+const { analyzeLegacyReferrals } = require('../server/db/legacy-referrals');
 
 function readSource(filename, encodedKey) {
   const source = path.resolve(filename);
@@ -88,9 +89,11 @@ async function main(argv = process.argv.slice(2), env = process.env) {
   }
   const mediaOptions = { availableMediaIds: new Set(media.map(item => item.photoId)), dataEncryptionKey: env.DATA_ENCRYPTION_KEY || '' };
   const report = analyzeLegacyBackfill(store, mediaOptions);
-  process.stdout.write(`${JSON.stringify(report, null, 2)}\n`);
-  if (!report.readyForMapping) process.exitCode = 2;
-  return report;
+  const referralReport = analyzeLegacyReferrals(store);
+  const combined = { installers: report, referrals: referralReport };
+  process.stdout.write(`${JSON.stringify(combined, null, 2)}\n`);
+  if (!report.readyForMapping || !referralReport.readyForMapping) process.exitCode = 2;
+  return combined;
 }
 
 if (require.main === module) {

@@ -10,6 +10,7 @@ const { verifyLegacyBackfill } = require('../server/db/legacy-backfill');
 const { analyzeLegacyBackfill } = require('../server/db/legacy-backfill-preflight');
 const { referencesForInstaller, readLegacyMediaFiles } = require('../server/db/legacy-media');
 const { readSource } = require('./preflight-relational-backfill');
+const { verifyLegacyReferrals } = require('../server/db/legacy-referrals');
 
 function schemaIdentifier(schema) {
   if (typeof schema !== 'string' || !/^[A-Za-z_][A-Za-z0-9_]{0,62}$/.test(schema)) {
@@ -146,10 +147,16 @@ async function main(argv = process.argv.slice(2), env = process.env) {
         reports.push({ verified: false, error: error.message });
       }
     }
-    const verified = reports.every(report => report.verified === true);
-    process.stdout.write(`${JSON.stringify({ readOnly: true, verified, migrationVersions: migrations, installers: reports }, null, 2)}\n`);
+    let referrals;
+    try {
+      referrals = await verifyLegacyReferrals({ pool, installers: store.installers, referrals: store.referrals || [], schema });
+    } catch (error) {
+      referrals = { verified: false, error: error.message };
+    }
+    const verified = reports.every(report => report.verified === true) && referrals.verified === true;
+    process.stdout.write(`${JSON.stringify({ readOnly: true, verified, migrationVersions: migrations, installers: reports, referrals }, null, 2)}\n`);
     if (!verified) process.exitCode = 1;
-    return { verified, reports };
+    return { verified, reports, referrals };
   } finally {
     await pool.end();
   }

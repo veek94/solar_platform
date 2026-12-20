@@ -8,6 +8,7 @@ const { backfillLegacyInstaller } = require('../server/db/legacy-backfill');
 const { analyzeLegacyBackfill } = require('../server/db/legacy-backfill-preflight');
 const { readSource } = require('./preflight-relational-backfill');
 const { readLegacyMediaFiles } = require('../server/db/legacy-media');
+const { analyzeLegacyReferrals, backfillLegacyReferrals } = require('../server/db/legacy-referrals');
 
 async function main(argv = process.argv.slice(2), env = process.env) {
   if (argv.length !== 1) throw new Error('Usage: npm run backfill:relational -- <store.json>');
@@ -24,8 +25,11 @@ async function main(argv = process.argv.slice(2), env = process.env) {
     ? { mediaInPostgres: true, trustMediaInPostgres: true, dataEncryptionKey: env.DATA_ENCRYPTION_KEY || '' }
     : { availableMediaIds: new Set(sourceMedia.map(item => item.photoId)), dataEncryptionKey: env.DATA_ENCRYPTION_KEY || '' };
   const preflight = analyzeLegacyBackfill(store, mediaOptions);
-  process.stdout.write(`${JSON.stringify(preflight, null, 2)}\n`);
-  if (!preflight.readyForMapping) throw new Error('Backfill stopped: resolve all preflight findings before writing to PostgreSQL.');
+  const referralPreflight = analyzeLegacyReferrals(store);
+  process.stdout.write(`${JSON.stringify({ installers: preflight, referrals: referralPreflight }, null, 2)}\n`);
+  if (!preflight.readyForMapping || !referralPreflight.readyForMapping) {
+    throw new Error('Backfill stopped: resolve all installer and referral preflight findings before writing to PostgreSQL.');
+  }
 
   const fieldKeys = loadFieldKeys(env.FIELD_KEYS || '');
   const activeKid = Number(env.FIELD_KEY_ACTIVE);
@@ -53,8 +57,9 @@ async function main(argv = process.argv.slice(2), env = process.env) {
         dataEncryptionKey: env.DATA_ENCRYPTION_KEY || ''
       }));
     }
-    process.stdout.write(`${JSON.stringify({ completed: true, installers: results }, null, 2)}\n`);
-    return results;
+    const referralResult = await backfillLegacyReferrals({ pool, installers: store.installers, referrals: store.referrals || [], schema });
+    process.stdout.write(`${JSON.stringify({ completed: true, installers: results, referrals: referralResult }, null, 2)}\n`);
+    return { installers: results, referrals: referralResult };
   } finally {
     await pool.end();
   }
