@@ -2014,6 +2014,28 @@ async function handleApi(req, res) {
   if (pathname === '/api/webhooks/whatsapp') return handleWhatsAppWebhook(req, res);
   if (!originAllowed(req)) return json(res, 403, { error: 'Origin rejected.' });
   try {
+    if (method === 'POST' && pathname === '/api/admin/account-reset') {
+      if (process.env.SUNWISE_ACCOUNT_RESET_ENABLED !== 'true') return json(res, 404, { error: 'Not found.' });
+      const actor = await installerFor(req);
+      if (!actor || String(actor.email || '').trim().toLowerCase() !== 'alamuvctr@gmail.com') return json(res, 403, { error: 'Reviewer account required.' });
+      const body = await requestJson(req, 1000);
+      if (!body || body.confirm !== 'DELETE_NON_REVIEWER_ACCOUNTS' || Object.keys(body).some(key => key !== 'confirm')) return json(res, 400, { error: 'Explicit reset confirmation is required.' });
+      const result = await updateStore(data => {
+        if (data.nonReviewerAccountResetAt) throw new Error('The account reset has already run.');
+        const reviewers = data.installers.filter(item => String(item.email || '').trim().toLowerCase() === 'alamuvctr@gmail.com');
+        if (reviewers.length !== 1 || reviewers[0].id !== actor.id) throw new Error('The specified reviewer account is not unique.');
+        const keepId = reviewers[0].id;
+        const removedIds = data.installers.filter(item => item.id !== keepId).map(item => item.id);
+        data.installers = reviewers;
+        data.sessions = data.sessions.filter(session => session.installerId === keepId);
+        data.events = [];
+        data.rateLimits = [];
+        data.nonReviewerAccountResetAt = new Date().toISOString();
+        return { keepId, removedIds };
+      });
+      const mediaRemoved = postgresStore ? await postgresStore.deleteProjectMediaForInstallers(result.removedIds) : 0;
+      return json(res, 200, { ok: true, accountsRemoved: result.removedIds.length, sessionsRevoked: true, analyticsCleared: true, mediaRemoved });
+    }
     if (method === 'GET' && pathname === '/api/public/pricing') {
       return json(res, 200, { pricing: await loadPricingConfig() });
     }

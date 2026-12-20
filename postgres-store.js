@@ -198,6 +198,14 @@ class PostgresStore {
     );
   }
 
+  async deleteProjectMediaForInstallers(installerIds) {
+    await this.ensureTable();
+    const ids = [...new Set((Array.isArray(installerIds) ? installerIds : []).filter(id => /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(String(id))))];
+    if (!ids.length) return 0;
+    const result = await this.pool.query(`DELETE FROM ${this.mediaTable} WHERE installer_id = ANY($1::uuid[])`, [ids]);
+    return result.rowCount || 0;
+  }
+
   async countProjectMediaForInstaller(installerId) {
     await this.ensureTable();
     const result = await this.pool.query(
