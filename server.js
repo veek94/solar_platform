@@ -2283,6 +2283,47 @@ async function handleApi(req, res) {
       if (token) await updateStore(data => { const hash = sha256(token);data.sessions = data.sessions.filter(x => x.hash !== hash); });
       return json(res, 200, { ok: true }, { 'Set-Cookie': `sunwise_session=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0${production || req.socket.encrypted || req.headers['x-forwarded-proto'] === 'https' ? '; Secure' : ''}` });
     }
+    if (method === 'POST' && pathname === '/api/account/delete') {
+      const installer = await installerFor(req);
+      if (!installer) return json(res, 401, { error: 'Sign in again to delete this account.' });
+      if (isKycReviewer(installer)) return json(res, 403, { error: 'The designated reviewer account cannot be deleted from installer settings.' });
+      const body = await requestJson(req, 4000);
+      if (!body || Object.keys(body).some(key => !['currentPassword', 'confirmation'].includes(key))
+        || Object.keys(body).length !== 2 || body.confirmation !== 'DELETE MY ACCOUNT'
+        || typeof body.currentPassword !== 'string' || !body.currentPassword || body.currentPassword.length > 256) {
+        return json(res, 400, { error: 'Enter your current password and type DELETE MY ACCOUNT exactly.' });
+      }
+      if (!await verifyPasswordCredential(body.currentPassword, installer)) return json(res, 401, { error: 'Your current password is incorrect.' });
+      const token = cookieValue(req, 'sunwise_session');
+      if (!token) return json(res, 401, { error: 'Sign in again to delete this account.' });
+      const sessionHash = sha256(token);
+      const analyticsKey = crypto.createHash('sha256').update('sunwise-analytics-v1:installerId:' + installer.id).digest('hex');
+      const result = await updateStore(data => {
+        const target = data.installers.find(item => item.id === installer.id);
+        if (!target || target.passwordHash !== installer.passwordHash || target.salt !== installer.salt
+          || JSON.stringify(target.passwordKdf || null) !== JSON.stringify(installer.passwordKdf || null)) return { conflict: true };
+        if (isKycReviewer(target)) return { reviewerProtected: true };
+        if (!data.sessions.some(session => session.hash === sessionHash && session.installerId === target.id && session.expires > Date.now())) return { unauthorized: true };
+        data.installers = data.installers.filter(item => item.id !== target.id);
+        data.sessions = data.sessions.filter(session => session.installerId !== target.id);
+        data.events = Array.isArray(data.events) ? data.events.filter(event => event?.installerKey !== analyticsKey) : [];
+        data.referrals = Array.isArray(data.referrals) ? data.referrals.filter(referral => referral?.referrerId !== target.id && referral?.referredId !== target.id) : [];
+        return { ok: true };
+      });
+      if (result.conflict) return json(res, 409, { error: 'Account credentials changed. Sign in again and retry.' });
+      if (result.reviewerProtected) return json(res, 403, { error: 'The designated reviewer account cannot be deleted from installer settings.' });
+      if (result.unauthorized) return json(res, 401, { error: 'Sign in again to delete this account.' });
+      let mediaCleanupPending = false;
+      if (postgresStore) {
+        try { await postgresStore.deleteProjectMediaForInstallers([installer.id]); }
+        catch (error) {
+          mediaCleanupPending = true;
+          console.error(JSON.stringify({ event: 'account_media_cleanup_failed', requestId: req.requestId, error: error.name || 'Error' }));
+        }
+      }
+      const secure = production || req.socket.encrypted || req.headers['x-forwarded-proto'] === 'https' ? '; Secure' : '';
+      return json(res, 200, { ok: true, mediaCleanupPending }, { 'Set-Cookie': 'sunwise_session=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0' + secure });
+    }
     if (method === 'POST' && pathname === '/api/account/password') {
       const installer = await installerFor(req);
       if (!installer) return json(res, 401, { error: 'Sign in again to change your password.' });
@@ -2419,7 +2460,7 @@ async function handleApi(req, res) {
     }
     const installer = await installerFor(req);
     const identityRoute = pathname === '/api/me'
-      || /^\/api\/account\/(?:verification(?:\/(?:email|phone)\/(?:request|confirm))?|profile|data-use-consent|kyc(?:\/request)?)$/.test(pathname)
+      || /^\/api\/account\/(?:verification(?:\/(?:email|phone)\/(?:request|confirm))?|profile|data-use-consent|delete|kyc(?:\/request)?)$/.test(pathname)
       || /^\/api\/admin\/kyc(?:\/(?:document|review))?$/.test(pathname);
     if (installer && !identityRoute && workspaceIdentityAccess(installer).identityVerificationRequired) return rejectUnverifiedWorkspace(res);
     if (method === 'POST' && pathname === '/api/payments/transfer-match/proposal') {
