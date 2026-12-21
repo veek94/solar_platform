@@ -53,6 +53,35 @@ test('restore-store refuses a non-empty destination and preserves existing data'
   });
 });
 
+test('restore-store refuses a symlink destination instead of writing through it', t => {
+  withRestoreFixture(({ root, key, backup }) => {
+    const realDirectory = path.join(root, 'real-empty-data');
+    const symlinkDirectory = path.join(root, 'linked-data');
+    fs.mkdirSync(realDirectory);
+    try { fs.symlinkSync(realDirectory, symlinkDirectory, process.platform === 'win32' ? 'junction' : 'dir'); }
+    catch (error) {
+      if (['EPERM', 'EACCES', 'ENOTSUP'].includes(error.code)) return t.skip(`symlink creation is unavailable: ${error.code}`);
+      throw error;
+    }
+
+    const result = runRestore(backup, symlinkDirectory, key);
+    assert.notEqual(result.status, 0);
+    assert.match(result.stderr, /cannot be a symbolic link or junction/i);
+    assert.deepEqual(fs.readdirSync(realDirectory), []);
+  });
+});
+
+test('restore-store refuses a non-directory destination without changing it', () => {
+  withRestoreFixture(({ root, key, backup }) => {
+    const destination = path.join(root, 'not-a-directory');
+    fs.writeFileSync(destination, 'preserve this file');
+    const result = runRestore(backup, destination, key);
+    assert.notEqual(result.status, 0);
+    assert.match(result.stderr, /destination must be a directory/i);
+    assert.equal(fs.readFileSync(destination, 'utf8'), 'preserve this file');
+  });
+});
+
 test('restore-store rejects a wrong key before creating the destination', () => {
   withRestoreFixture(({ root, backup }) => {
     const destination = path.join(root, 'wrong-key-data');

@@ -1,6 +1,5 @@
 const fs = require('node:fs');
 const path = require('node:path');
-const crypto = require('node:crypto');
 const { decodeStore, loadEncryptionKey } = require('./store-crypto');
 
 function main() {
@@ -19,23 +18,35 @@ function main() {
   if (!store || !Array.isArray(store.installers) || !Array.isArray(store.sessions)) {
     throw new Error('Backup does not contain a valid Sunwise workspace store.');
   }
-  if (fs.existsSync(destinationDir) && fs.readdirSync(destinationDir).length > 0) {
+  let destinationStat;
+  try { destinationStat = fs.lstatSync(destinationDir); }
+  catch (error) { if (error.code !== 'ENOENT') throw error; }
+  if (destinationStat?.isSymbolicLink()) {
+    throw new Error('Restore destination cannot be a symbolic link or junction.');
+  }
+  if (destinationStat && !destinationStat.isDirectory()) {
+    throw new Error('Restore destination must be a directory.');
+  }
+  if (destinationStat && fs.readdirSync(destinationDir).length > 0) {
     throw new Error('Restore destination must be empty so existing data cannot be overwritten.');
   }
 
   fs.mkdirSync(destinationDir, { recursive: true });
-  const temporary = path.join(destinationDir, `store.json.${crypto.randomUUID()}.tmp`);
   let descriptor;
+  let destinationCreated = false;
   try {
-    descriptor = fs.openSync(temporary, 'wx', 0o600);
+    // Exclusive creation prevents an empty-directory check race from replacing
+    // a file another process added before the restore is written.
+    descriptor = fs.openSync(destination, 'wx', 0o600);
+    destinationCreated = true;
     fs.writeFileSync(descriptor, Buffer.from(contents, 'utf8'));
     fs.fsyncSync(descriptor);
     fs.closeSync(descriptor);
     descriptor = undefined;
-    fs.renameSync(temporary, destination);
-  } finally {
+  } catch (error) {
     if (descriptor !== undefined) fs.closeSync(descriptor);
-    if (fs.existsSync(temporary)) fs.rmSync(temporary, { force: true });
+    if (destinationCreated) fs.rmSync(destination, { force: true });
+    throw error;
   }
   console.log(`Verified encrypted backup restored to ${destination}. The source backup was left unchanged.`);
 }
