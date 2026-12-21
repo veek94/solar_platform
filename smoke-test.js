@@ -46,9 +46,11 @@ test('Today dashboard modules are shipped, publicly served, and ordered after pr
   assert.match(html, /app\.js\?v=139/);
   assert.match(serviceWorker, /startup\.js\?v=2/);
   assert.match(html, /startup\.js\?v=2/);
-  assert.match(serviceWorker, /sunwise-shell-v160/);
-  assert.match(serviceWorker, /shared\/sizing\.js\?v=3/);
-  assert.match(html, /shared\/sizing\.js\?v=3/);
+  assert.match(serviceWorker, /sunwise-shell-v161/);
+  assert.match(serviceWorker, /shared\/sizing\.js\?v=4/);
+  assert.match(html, /shared\/sizing\.js\?v=4/);
+  assert.match(serviceWorker, /quote-review\.js\?v=6/);
+  assert.match(html, /quote-review\.js\?v=6/);
   assert.match(serviceWorker, /survey-engineering\.js\?v=6/);
   assert.match(html, /survey-engineering\.js\?v=6/);
   assert.ok(html.indexOf('workspace-features.js') < html.indexOf('payment-match.js') && html.indexOf('payment-match.js') < html.indexOf('workspace-today.js'), 'payment matching extends the invoice screen after base features load');

@@ -297,12 +297,15 @@
 
       if (panelSource && systemPlan?.array?.arrayWp >= Number(design.pv) * 1000) {
         const specs = panelSource.specs, capacity = Number(panelSource.product.capacity);
+        const mpptSummary = (systemPlan.array.mpptAllocation || [])
+          .map(input => `MPPT ${input.mppt}: ${input.parallelStrings} parallel string(s), ${input.arrayIscA.toFixed(2)} A`)
+          .join('; ');
         if (capacity > 0 && Math.abs(capacity - specs.wp) > 1) warnings.push(`${panelSource.product.name}: inventory capacity (${capacity} W) differs from the recorded datasheet rating (${specs.wp} W); confirm the catalog price unit.`);
         warnings.push(...(systemPlan.warnings || []).filter(message=>!message.startsWith('Cable run length')));
         selected['Solar panel'] = {
           item: panelSource.product,
           quantity: systemPlan.array.panels,
-          sizingBasis: `Shared catalog sizing engine: preliminary layout of ${systemPlan.array.parallel} parallel string(s) × ${systemPlan.array.series} panel(s) in series (${systemPlan.array.arrayWp} Wp) to meet the ${Number(design.pv).toFixed(2)} kWp estimate. Confirm cold-weather Voc, MPPT allocation and current limits.`
+          sizingBasis: `Shared catalog sizing engine: preliminary layout of ${systemPlan.array.parallel} parallel string(s) × ${systemPlan.array.series} panel(s) in series (${systemPlan.array.arrayWp} Wp) to meet the ${Number(design.pv).toFixed(2)} kWp estimate.${mpptSummary ? ` Proposed MPPT inputs: ${mpptSummary}.` : ''} Confirm cold-weather Voc, actual string-to-MPPT layout and current limits on site.`
         };
       } else {
         warnings.push(panelCandidates.length

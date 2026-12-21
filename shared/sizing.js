@@ -193,15 +193,25 @@ function designArray(targetWp, panels, inverter, a = {}) {
   const tHot = a.tempCellHotC ?? DEFAULTS.tempCellHotC;
   const rejected = [];
   let best = null;
+  const mpptCount = Number(inverter.nMppt);
+  const maxIscPerMppt = Number(inverter.maxIscPerMppt);
+  if (!Number.isInteger(mpptCount) || mpptCount < 1 || !Number.isFinite(maxIscPerMppt) || maxIscPerMppt <= 0) {
+    return { array: null, rejected: panels.map(panel => ({ panel: panel.id, reason: 'inverter MPPT count or per-MPPT current limit is missing' })) };
+  }
   for (const p of panels) {
+    const panelIscA = Number(p.isc);
+    if (!Number.isFinite(panelIscA) || panelIscA <= 0) {
+      rejected.push({ panel: p.id, reason: 'panel short-circuit current is missing' });
+      continue;
+    }
     const vocCold = tempAdjust(p.voc, p.tcVoc, tCold);
     const vmpHot = tempAdjust(p.vmp, p.tcVmp ?? p.tcVoc, tHot);
     const vmpCold = tempAdjust(p.vmp, p.tcVmp ?? p.tcVoc, tCold);
     const nMin = Math.ceil(inverter.mpptMin / vmpHot);
     const nMax = Math.floor(inverter.vdcMax / vocCold);
     if (nMin > nMax) { rejected.push({ panel: p.id, reason: `no series count: need >= ${nMin}, max ${nMax}` }); continue; }
-    const stringsPerMppt = Math.floor(inverter.maxIscPerMppt / p.isc);
-    const mMax = stringsPerMppt * inverter.nMppt;
+    const stringsPerMppt = Math.floor(maxIscPerMppt / panelIscA);
+    const mMax = stringsPerMppt * mpptCount;
     if (mMax < 1) { rejected.push({ panel: p.id, reason: 'Isc exceeds inverter MPPT current limit' }); continue; }
     for (let n = nMin; n <= nMax; n++) {
       const mT = Math.round(targetWp / (n * p.wp));
@@ -212,7 +222,21 @@ function designArray(targetWp, panels, inverter, a = {}) {
         const score = dev < 0 ? -2 * dev : dev; // undersizing counts double
         const warnings = [];
         if (n * vmpCold > inverter.mpptMax) warnings.push('Vmp at cold temperature exceeds MPPT window: output may clip');
-        if (!best || score < best.score) best = { panel: p.id, series: n, parallel: m, panels: n * m, arrayWp, score, vocColdString: n * vocCold, warnings };
+        const baseStringsPerMppt = Math.floor(m / mpptCount);
+        const extraStrings = m % mpptCount;
+        const mpptAllocation = Array.from({ length: mpptCount }, (_, index) => {
+          const parallelStrings = baseStringsPerMppt + (index < extraStrings ? 1 : 0);
+          return parallelStrings ? {
+            mppt: index + 1,
+            parallelStrings,
+            arrayIscA: parallelStrings * panelIscA
+          } : null;
+        }).filter(Boolean);
+        if (mpptAllocation.some(input => input.arrayIscA > maxIscPerMppt)) continue;
+        if (!best || score < best.score) best = {
+          panel: p.id, series: n, parallel: m, panels: n * m, arrayWp, score,
+          vocColdString: n * vocCold, mpptAllocation, warnings
+        };
       }
     }
   }
@@ -444,6 +468,7 @@ function sizeSystem(input, catalog, assumptions = {}) {
         seriesPanels: arr.array.series,
         parallelStrings: arr.array.parallel,
         arrayIscA,
+        mpptAllocation: arr.array.mpptAllocation,
         requiredA: pvBreaker.requiredA,
         standardA: pvBreaker.standardA,
         minimumVoltageV: arr.array.vocColdString,

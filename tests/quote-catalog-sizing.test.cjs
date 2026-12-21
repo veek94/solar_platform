@@ -35,8 +35,10 @@ test('catalog plan matches inverter nameplate and panel string limits, and sizes
   assert.equal(plan.selected['Solar panel'].item.id, 'panel-550');
   assert.equal(plan.selected['Solar panel'].quantity, 4);
   assert.ok(plan.selected['Solar panel'].sizingBasis.includes('parallel string'));
+  assert.ok(plan.selected['Solar panel'].sizingBasis.includes('MPPT 1: 1 parallel string(s), 14.00 A'));
   assert.equal(plan.pvProtection.panelIscA, 14);
   assert.equal(plan.pvProtection.parallelStrings, 1);
+  assert.deepEqual(plan.pvProtection.mpptAllocation, [{ mppt: 1, parallelStrings: 1, arrayIscA: 14 }]);
   assert.equal(plan.pvProtection.arrayIscA, 14);
   assert.equal(plan.pvProtection.standardA, 20);
   assert.ok(plan.pvProtection.minimumVoltageV > 200);

@@ -98,6 +98,20 @@ test('G4 array: string limits are respected', () => {
   assert.match(none.rejected[0].reason, /no series count/);
 });
 
+test('PV array sizing shows a balanced per-MPPT string allocation from nameplate current limits', () => {
+  const designed = S.designArray(9900, [PANEL], { ...INV, maxPvInputW: 11000 }).array;
+  assert.equal(designed.parallel, 3);
+  assert.deepEqual(designed.mpptAllocation, [
+    { mppt: 1, parallelStrings: 2, arrayIscA: 28 },
+    { mppt: 2, parallelStrings: 1, arrayIscA: 14 }
+  ]);
+  assert.equal(designed.mpptAllocation.reduce((total, item) => total + item.parallelStrings, 0), designed.parallel);
+  assert.ok(designed.mpptAllocation.every(item => item.arrayIscA <= INV.maxIscPerMppt));
+  const incomplete = S.designArray(9900, [PANEL], { ...INV, nMppt: undefined });
+  assert.equal(incomplete.array, null);
+  assert.match(incomplete.rejected[0].reason, /MPPT count or per-MPPT current limit is missing/);
+});
+
 test('G5 breaker and cable (cableTable values are TEST FIXTURES, not real ratings)', () => {
   assert.equal(S.breakerFor(100).standardA, 125);
   const table = [{ csa: 6, ampacity: 60 }, { csa: 10, ampacity: 90 }, { csa: 16, ampacity: 130 }, { csa: 25, ampacity: 170 }];
