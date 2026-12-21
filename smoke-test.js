@@ -42,11 +42,12 @@ test('Today dashboard modules are shipped, publicly served, and ordered after pr
   assert.match(server, /'workspace-today\.js'/);
   assert.match(serviceWorker, /styles\.css\?v=125/);
   assert.match(html, /styles\.css\?v=125/);
-  assert.match(serviceWorker, /app\.js\?v=139/);
-  assert.match(html, /app\.js\?v=139/);
+  const appAsset = html.match(/<script src="(\/app\.js\?v=\d+)"><\/script>/)?.[1];
+  assert.ok(appAsset, 'index.html declares a versioned app.js asset');
+  assert.ok(serviceWorker.includes(`'./${appAsset.slice(1)}'`), 'the service worker caches the same app.js version as index.html');
   assert.match(serviceWorker, /startup\.js\?v=2/);
   assert.match(html, /startup\.js\?v=2/);
-  assert.match(serviceWorker, /sunwise-shell-v161/);
+  assert.match(serviceWorker, /const CACHE_NAME = 'sunwise-shell-v\d+'/);
   assert.match(serviceWorker, /shared\/sizing\.js\?v=4/);
   assert.match(html, /shared\/sizing\.js\?v=4/);
   assert.match(serviceWorker, /quote-review\.js\?v=6/);
@@ -1785,7 +1786,8 @@ test('workspace save feedback waits for a confirmed result', async () => {
   const html = fs.readFileSync(path.join(root, 'index.html'), 'utf8');
   const worker = fs.readFileSync(path.join(root, 'service-worker.js'), 'utf8');
   const css = fs.readFileSync(path.join(root, 'action-feedback.css'), 'utf8');
-  assert.ok(html.indexOf('/action-feedback.js?v=1') > 0 && html.indexOf('/action-feedback.js?v=1') < html.indexOf('/app.js?v=139'));
+  const appScript = html.match(/<script src="\/app\.js\?v=\d+"><\/script>/)?.[0];
+  assert.ok(appScript && html.indexOf('/action-feedback.js?v=1') > 0 && html.indexOf('/action-feedback.js?v=1') < html.indexOf(appScript));
   assert.match(worker, /action-feedback\.css\?v=1.*action-feedback\.js\?v=1/);
   assert.match(css, /prefers-reduced-motion: no-preference/);
   const start = app.indexOf('function setWorkspaceSyncStatus(');
