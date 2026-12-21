@@ -91,5 +91,6 @@ test('datasheet save UI is included in the current app asset and service-worker 
   const appVersion = html.match(/<script src="\/app\.js\?v=(\d+)"><\/script>/)?.[1];
   assert.ok(appVersion, 'index.html declares a versioned app.js asset');
   assert.match(worker, new RegExp(`'\\./app\\.js\\?v=${appVersion}'`));
-  assert.match(worker, /sunwise-shell-v162/);
+  assert.match(worker, /const CACHE_NAME = 'sunwise-shell-v\d+'/);
+  assert.match(worker, /'\.\/shared\/sample-project\.js\?v=1'/);
 });

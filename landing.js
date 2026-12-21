@@ -23,25 +23,9 @@
   if (previewLabel) previewLabel.textContent = 'Sample project workspace';
   if (previewState) previewState.innerHTML = '<i></i> Sample';
 
-  if (sizing?.sizeSystem) {
-    const panel = { id: 'sample-panel', wp: 550, voc: 49.5, vmp: 41.5, isc: 14, tcVoc: -0.0025, tcVmp: -0.0029 };
-    const inverter = { id: 'sample-inverter', ratedVa: 2000, surgeVa: 4000, systemV: 24, costKobo: 1,
-      vdcMax: 500, mpptMin: 120, mpptMax: 450, nMppt: 2, maxIscPerMppt: 30, maxPvInputW: 6000 };
-    const catalog = {
-      inverters: [inverter, { ...inverter, id: 'sample-inverter-5kva', ratedVa: 5000, surgeVa: 10000, systemV: 48 }],
-      batteries: [
-        { id: 'sample-battery-24v', chemistry: 'lifepo4', moduleV: 24, moduleAh: 100, maxDischargeA: 100, costKobo: 100 },
-        { id: 'sample-battery-48v', chemistry: 'lifepo4', moduleV: 48, moduleAh: 100, maxDischargeA: 100, costKobo: 180 }
-      ],
-      panels: [panel], cableTable: [{ csa: 16, ampacity: 130 }, { csa: 35, ampacity: 200 }, { csa: 70, ampacity: 300 }]
-    };
-    const appliances = [
-      { name: 'Freezer', qty: 1, watts: 150, isMotor: true, surgeMult: 5, hoursPerDay: 24, hoursInWindow: 6 },
-      { name: 'Fan', qty: 2, watts: 60, isMotor: true, surgeMult: 2, hoursPerDay: 8, hoursInWindow: 6 },
-      { name: 'Television', qty: 1, watts: 100, isMotor: false, hoursPerDay: 6, hoursInWindow: 4 },
-      { name: 'LED bulb', qty: 4, watts: 10, isMotor: false, hoursPerDay: 6, hoursInWindow: 4 }
-    ];
-    const result = sizing.sizeSystem({ mode: 'detailed', appliances, window: { start: 18, end: 24 }, chemistry: 'lifepo4', psh: 4.5, offGrid: false, cableLengthM: 3 }, catalog);
+  const sampleProject = window.SunwiseSampleProject;
+  if (sizing?.sizeSystem && sampleProject?.createSampleProject) {
+    const { result, catalog } = sampleProject.createSampleProject(sizing);
     const format = (value, digits = 1) => Number(value).toLocaleString('en-NG', { maximumFractionDigits: digits, minimumFractionDigits: 0 });
     const sampleValues = {
       'sample-energy': `${format(result.loads.dailyWh / 1000)} kWh`,
@@ -59,8 +43,27 @@
     }
     const version = document.getElementById('sample-sizing-version');
     if (version) version.textContent = `Sizing ${result.sizingVersion} · illustrative catalog`;
+    const download = document.getElementById('sample-quote-download');
+    const status = document.getElementById('sample-quote-status');
+    if (download && result.ok) {
+      download.disabled = false;
+      download.addEventListener('click', () => {
+        const pdf = sampleProject.createSampleQuotePdf(result, catalog);
+        const url = URL.createObjectURL(new Blob([pdf], { type: 'application/pdf' }));
+        const link = document.createElement('a');
+        link.href = url;
+        link.download = 'sunwise-sample-quotation.pdf';
+        link.click();
+        window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+        if (status) status.textContent = 'Downloaded. This illustrative preview has no prices and is not an installer-issued quote.';
+      });
+    } else if (status) {
+      status.textContent = 'The sample estimate is unavailable, so a quote preview cannot be created.';
+    }
   } else if (projectPreview) {
     projectPreview.setAttribute('aria-label', 'Sample project workspace illustration. Sizing preview unavailable.');
+    const status = document.getElementById('sample-quote-status');
+    if (status) status.textContent = 'The sample sizing engine is unavailable, so a quote preview cannot be created.';
   }
 
   function moneyKobo(kobo) {
