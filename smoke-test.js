@@ -40,8 +40,8 @@ test('Today dashboard modules are shipped, publicly served, and ordered after pr
   assert.ok(html.indexOf('workspace-features.js') < html.indexOf('workspace-today.js'), 'WhatsApp project actions extend the fully rendered project link card');
   assert.match(server, /'shared\/today-queue\.js'/);
   assert.match(server, /'workspace-today\.js'/);
-  assert.match(serviceWorker, /styles\.css\?v=125/);
-  assert.match(html, /styles\.css\?v=125/);
+  assert.match(serviceWorker, /styles\.css\?v=126/);
+  assert.match(html, /styles\.css\?v=126/);
   const appAsset = html.match(/<script src="(\/app\.js\?v=\d+)"><\/script>/)?.[1];
   assert.ok(appAsset, 'index.html declares a versioned app.js asset');
   assert.ok(serviceWorker.includes(`'./${appAsset.slice(1)}'`), 'the service worker caches the same app.js version as index.html');
@@ -64,6 +64,35 @@ test('Today dashboard modules are shipped, publicly served, and ordered after pr
   assert.match(serviceWorker, /workspace-today\.js\?v=10/);
   assert.match(serviceWorker, /workspace-features\.js\?v=17/);
   assert.match(html, /workspace-features\.js\?v=17/);
+});
+
+test('workspace billing card shows plan limits and only links to configured support', () => {
+  const source = fs.readFileSync(path.join(root, 'app.js'), 'utf8');
+  const definition = /^function workspacePlanCard\(\)\{[\s\S]*?^\}/m.exec(source)?.[0];
+  assert.ok(definition, 'workspace plan card renderer is present');
+  const render = state => vm.runInNewContext(`${definition}; workspacePlanCard();`, {
+    activeInstaller: state,
+    esc: value => String(value).replace(/[&<>"']/g, character => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[character]),
+    money: value => `₦${Math.round(Number(value)).toLocaleString('en-NG')}`
+  });
+  const free = render({ plan: 'free', projectQuota: { active: 3, limit: 3 }, billing: { monthlyPriceKobo: 0 } });
+  assert.match(free, /Free plan/);
+  assert.match(free, /3 of 3 active projects/);
+  assert.doesNotMatch(free, /href="https:\/\/wa\.me\//);
+  assert.match(free, /No payment has been taken/);
+  const expired = render({ plan: 'free', projectQuota: { active: 2, limit: 3 }, billing: { paidThrough: '2026-12-20' } });
+  assert.doesNotMatch(expired, /Paid through 2026-12-20/);
+  const pro = render({ plan: 'pro', projectQuota: { active: 4, limit: null }, billing: {
+    monthlyPriceKobo: 1500000, paidThrough: '2027-01-01', supportWhatsAppE164: '+2348000000000'
+  } });
+  assert.match(pro, /Pro plan/);
+  assert.match(pro, /4 active projects · no active-project cap/);
+  assert.match(pro, /₦15,000 per month/);
+  assert.match(pro, /Paid through 2027-01-01/);
+  assert.match(pro, /href="https:\/\/wa\.me\/2348000000000\?/);
+  assert.match(pro, /Requesting instructions does not charge your account/);
+  const email = render({ plan: 'free', projectQuota: { active: 1, limit: 3 }, billing: { supportEmail: 'help@example.test' } });
+  assert.match(email, /mailto:help%40example\.test/);
 });
 
 test('nested dialogs expose a back action that restores the prior dialog', () => {

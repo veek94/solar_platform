@@ -55,6 +55,11 @@ test('plan admin uses a separate credential, audits changes, and shares configur
       DATA_DIR: dataDir,
       DATA_ENCRYPTION_KEY: encryptionKey.toString('base64'),
       SUNWISE_ADMIN_TOKEN: adminToken,
+      SUNWISE_PUBLIC_BUSINESS_JSON: JSON.stringify({
+        registeredName: 'Sunwise Test Ltd', registrationNumber: 'RC-TEST-1', businessAddress: '1 Test Road',
+        contactEmail: 'support@example.test', whatsappE164: '+2348000000000',
+        privacyUrl: 'https://example.test/privacy', termsUrl: 'https://example.test/terms'
+      }),
       PUBLIC_ORIGIN: ''
     },
     stdio: ['ignore', 'pipe', 'pipe']
@@ -105,6 +110,8 @@ test('plan admin uses a separate credential, audits changes, and shares configur
     assert.equal(workspace.plan, 'pro');
     assert.equal(workspace.projectQuota.limit, null); // Pro has no finite cap.
     assert.equal(workspace.billing.monthlyPriceKobo, DEFAULT_PRICING.pro_monthly_kobo);
+    assert.equal(workspace.billing.supportWhatsAppE164, '+2348000000000');
+    assert.equal(workspace.billing.supportEmail, 'support@example.test');
 
     response = await fetch(`${url}/api/admin/installers/${installerId}/plan`, {
       method: 'PUT', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${adminToken}` },

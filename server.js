@@ -4474,7 +4474,7 @@ async function handleApi(req, res) {
       return json(res, 200, outcome);
     }
     if (method === 'GET' && pathname === '/api/workspace') {
-      const pricing = await loadPricingConfig();
+      const [pricing, publicBusiness] = await Promise.all([loadPricingConfig(), loadPublicBusiness()]);
       const plan = effectivePlan(installer.plan || 'free', installer.paidThrough);
       const quota = checkWorkspaceProjectLimit(plan, [], installer.workspace.projects, pricing);
       return json(res, 200, {
@@ -4482,7 +4482,12 @@ async function handleApi(req, res) {
         version: installer.version,
         plan,
         accountPlan: installer.plan || 'free',
-        billing: { monthlyPriceKobo: plan === 'free' ? 0 : monthlyPlanPrice(installer, pricing), paidThrough: installer.paidThrough || null },
+        billing: {
+          monthlyPriceKobo: plan === 'free' ? 0 : monthlyPlanPrice(installer, pricing),
+          paidThrough: installer.paidThrough || null,
+          supportWhatsAppE164: publicBusiness?.whatsappE164 || null,
+          supportEmail: publicBusiness?.contactEmail || null
+        },
         projectQuota: {
           active: installer.workspace.projects.filter(isActiveWorkspaceProject).length,
           limit: quota.maxActiveProjects,
