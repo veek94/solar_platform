@@ -69,12 +69,18 @@ test('out-of-range datasheet values are discarded while valid partial values rem
   assert.equal(proposal.specs.tcVmp, -0.002);
 });
 
-test('inventory UI requires explicit lookup consent and a separate apply action', () => {
+test('inventory UI requires lookup consent and gives a reviewed result a normal inventory save action', () => {
   const app = fs.readFileSync(path.join(__dirname, '..', 'app.js'), 'utf8');
   assert.match(app, /data-datasheet-consent/);
   assert.match(app, /data-action="lookup-datasheet" disabled/);
   assert.match(app, /data-action="open-datasheet-lookup"/);
   assert.match(app, /apply\.dataset\.action='apply-datasheet-values'/);
+  assert.match(app, /save\.dataset\.action='save-datasheet-values'/);
+  assert.match(app, /reviewed\.dataset\.datasheetSourceReviewed='true'/);
+  assert.match(app, /save\.disabled=true/);
+  assert.match(app, /save\.disabled=!reviewed\.checked/);
+  assert.match(app, /form\.requestSubmit\(\)/);
+  assert.match(app, /function copySelectedDatasheetValues\(/);
   assert.match(app, /fetch\('\/api\/catalog\/datasheet-lookup'/);
-  assert.match(app, /Applying copies values into this form only; it does not save them/);
+  assert.match(app, /normal inventory save and keeps all unselected values unchanged/);
 });
