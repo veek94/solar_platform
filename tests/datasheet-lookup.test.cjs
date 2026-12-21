@@ -84,3 +84,12 @@ test('inventory UI requires lookup consent and gives a reviewed result a normal 
   assert.match(app, /fetch\('\/api\/catalog\/datasheet-lookup'/);
   assert.match(app, /normal inventory save and keeps all unselected values unchanged/);
 });
+
+test('datasheet save UI is included in the current app asset and service-worker caches', () => {
+  const html = fs.readFileSync(path.join(__dirname, '..', 'index.html'), 'utf8');
+  const worker = fs.readFileSync(path.join(__dirname, '..', 'service-worker.js'), 'utf8');
+  const appVersion = html.match(/<script src="\/app\.js\?v=(\d+)"><\/script>/)?.[1];
+  assert.ok(appVersion, 'index.html declares a versioned app.js asset');
+  assert.match(worker, new RegExp(`'\\./app\\.js\\?v=${appVersion}'`));
+  assert.match(worker, /sunwise-shell-v162/);
+});
