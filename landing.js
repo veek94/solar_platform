@@ -75,6 +75,12 @@
   const publicSizingState = document.getElementById('public-sizing-state');
   const publicSizingStatus = document.getElementById('public-sizing-status');
   const publicSizingResult = document.getElementById('public-sizing-result');
+  const publicLeadRequest = document.getElementById('public-lead-request');
+  const publicLeadForm = document.getElementById('public-lead-form');
+  const publicLeadStatus = document.getElementById('public-lead-status');
+  const calculatorPrivacy = document.getElementById('calculator-privacy');
+  let leadRoutingEnabled = false;
+  let latestSizingInput = null;
   if (publicSizingForm && publicSizingState && publicSizingStatus && publicSizingResult) {
     fetch('/peak-sun-hours.json', { headers: { Accept: 'application/json' }, cache: 'force-cache' }).then(response => {
       if (!response.ok) throw new Error('Solar-resource data unavailable');
@@ -100,14 +106,15 @@
       publicSizingResult.hidden = true;
       try {
         const form = new FormData(publicSizingForm);
+        const input = {
+          dailyEnergyKwh: Number(form.get('dailyEnergyKwh')),
+          peakLoadKw: Number(form.get('peakLoadKw')),
+          backupHours: Number(form.get('backupHours')),
+          state: String(form.get('state') || '')
+        };
         const response = await fetch('/api/public/size', {
           method: 'POST', headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            dailyEnergyKwh: Number(form.get('dailyEnergyKwh')),
-            peakLoadKw: Number(form.get('peakLoadKw')),
-            backupHours: Number(form.get('backupHours')),
-            state: String(form.get('state') || '')
-          })
+          body: JSON.stringify(input)
         });
         const result = await response.json();
         if (!response.ok) throw new Error(result.error || 'Could not calculate the estimate.');
@@ -117,8 +124,12 @@
         document.getElementById('public-sizing-context').textContent = `${formatSizingValue(result.dailyEnergyKwh)} kWh/day · ${result.backupHours} backup hours · ${result.stateCode}`;
         document.getElementById('public-sizing-sun-hours').textContent = `${formatSizingValue(result.peakSunHours)} peak sun-hours/day · ${result.peakSunHoursSource}`;
         document.getElementById('public-sizing-disclaimer').textContent = result.disclaimer;
+        latestSizingInput = input;
+        if (publicLeadRequest) publicLeadRequest.hidden = !leadRoutingEnabled;
         publicSizingResult.hidden = false;
-        publicSizingStatus.textContent = 'Estimate ready. No contact details or lead were collected.';
+        publicSizingStatus.textContent = leadRoutingEnabled
+          ? 'Estimate ready. Your contact details will stay private unless you separately submit a request below.'
+          : 'Estimate ready. No contact details or lead were collected.';
       } catch (error) {
         publicSizingStatus.textContent = error.message;
       } finally {
@@ -126,6 +137,36 @@
       }
     });
   }
+
+  publicLeadForm?.addEventListener('submit', async event => {
+    event.preventDefault();
+    if (!latestSizingInput || !leadRoutingEnabled) return;
+    const button = document.getElementById('public-lead-submit');
+    if (button) button.disabled = true;
+    if (publicLeadStatus) publicLeadStatus.textContent = 'Sending your request…';
+    try {
+      const form = new FormData(publicLeadForm);
+      const response = await fetch('/api/public/lead', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          ...latestSizingInput,
+          stateCode: latestSizingInput.state,
+          name: String(form.get('name') || ''),
+          phone: String(form.get('phone') || ''),
+          email: String(form.get('email') || ''),
+          city: String(form.get('city') || ''),
+          consentToShare: form.get('consentToShare') === 'on'
+        })
+      });
+      const result = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(result.error || 'Could not send your installer request.');
+      if (publicLeadStatus) publicLeadStatus.textContent = result.message || 'Your request has been received.';
+      publicLeadForm.querySelectorAll('input, button').forEach(input => { input.disabled = true; });
+    } catch (error) {
+      if (publicLeadStatus) publicLeadStatus.textContent = error.message || 'Could not send your installer request.';
+      if (button) button.disabled = false;
+    }
+  });
 
   function addProof(entries) {
     const host = document.getElementById('proof-content');
@@ -161,7 +202,10 @@
   fetch('/api/public/landing', { headers: { Accept: 'application/json' } }).then(response => {
     if (!response.ok) throw new Error('Landing config unavailable');
     return response.json();
-  }).then(({ pricing, proof, business, foundingSlotsRemaining }) => {
+  }).then(({ pricing, proof, business, foundingSlotsRemaining, leadRoutingEnabled: enabled }) => {
+    leadRoutingEnabled = enabled === true;
+    if (calculatorPrivacy && leadRoutingEnabled) calculatorPrivacy.textContent = 'Your estimate inputs stay in this browser. Contact details are collected only if you separately submit a request to matched installers.';
+    if (publicLeadRequest) publicLeadRequest.hidden = !leadRoutingEnabled || !latestSizingInput;
     const freeLimit = document.getElementById('free-project-limit');
     if (freeLimit) freeLimit.textContent = String(pricing.free_max_active_projects);
     const monthly = document.getElementById('pro-monthly-price');

@@ -11,7 +11,7 @@ const { calculateDesign: calculateSharedDesign, calculateAggregateLoadDesign: ca
 const { inferredSurgeMultiplier } = require('./shared/sizing');
 const { validateCatalogItem, canEditIncompletePanel, sizingCategory: sizingCatalogCategory } = require('./shared/catalog-validation');
 const { fieldsFor: catalogSpecFieldsFor } = require('./catalog-specs');
-const { matchTransfer } = require('./shared/utils');
+const { matchTransfer, normalizeNgPhone } = require('./shared/utils');
 const { planCatalogEquipment, cleanProtection } = require('./quote-review');
 const { isActiveWorkspaceProject, checkWorkspaceProjectLimit } = require('./server/workspace-plan');
 const {
@@ -58,6 +58,15 @@ const { confirmQuoteAgentDraft, createAgentDraft, discardAgentDraft, getAgentDra
 const { whatsappCommandSchema, normalizeWhatsAppCommandReply } = require('./server/whatsapp-command');
 const { prepareWhatsAppInvoiceProposal, redeemWhatsAppInvoiceProposal } = require('./server/whatsapp-invoice-proposal');
 const { publicSizingEstimate } = require('./server/public-sizing');
+const {
+  DEFAULT_LEAD_ROUTING_CONFIG,
+  validConfig: validateLeadRoutingConfig,
+  startLeadOfferRound,
+  expireLeadOfferRound,
+  respondToLeadOffer,
+  markAcceptedLeadQuote,
+  publicLeadOffer
+} = require('./server/lead-routing');
 const { parseSupplierPriceCsv, previewSupplierPriceRows, normalizeProductKey } = require('./server/price-import');
 const { benchmarkComparisons } = require('./server/price-benchmarks');
 const { copilotClaimsCompletedMutation } = require('./server/copilot-safety');
@@ -219,6 +228,14 @@ const loginAccountLockBaseSeconds = 60;
 const loginAccountLockMaxSeconds = 900;
 const loginIpWindowMs = 15 * 60 * 1000;
 const inPersonMode = process.env.KYC_IN_PERSON_REVIEW === 'true';
+const featureLeadRouting = String(process.env.FEATURE_LEAD_ROUTING || '').toLowerCase() === 'true';
+const leadRoutingConfig = validateLeadRoutingConfig({
+  minimumActiveInstallers: Number(process.env.LEAD_ROUTING_MIN_ACTIVE_PER_CITY) || DEFAULT_LEAD_ROUTING_CONFIG.minimumActiveInstallers,
+  activeQuoteDays: Number(process.env.LEAD_ROUTING_ACTIVE_QUOTE_DAYS) || DEFAULT_LEAD_ROUTING_CONFIG.activeQuoteDays,
+  candidatesPerRound: Number(process.env.LEAD_ROUTING_CANDIDATES_PER_ROUND) || DEFAULT_LEAD_ROUTING_CONFIG.candidatesPerRound,
+  offerHours: Number(process.env.LEAD_ROUTING_OFFER_HOURS) || DEFAULT_LEAD_ROUTING_CONFIG.offerHours,
+  maximumRounds: Number(process.env.LEAD_ROUTING_MAX_ROUNDS) || DEFAULT_LEAD_ROUTING_CONFIG.maximumRounds
+});
 const inPersonReview = inPersonMode && !!kycReviewerInstallerId
   && (!production || process.env.KYC_PRODUCTION_ENABLED === 'true');
 // Selecting in-person review disables file intake, even with existing upload flags.
@@ -2191,7 +2208,8 @@ async function handleApi(req, res) {
         pricing,
         proof: verifiedProofEntries(proofConfig),
         business: businessConfig,
-        foundingSlotsRemaining: foundingSlotsRemaining(pricing.founding_slots_total, store.installers)
+        foundingSlotsRemaining: foundingSlotsRemaining(pricing.founding_slots_total, store.installers),
+        leadRoutingEnabled: featureLeadRouting
       });
     }
     const publicInstallerPhotoRoute = method === 'GET' && /^\/api\/public\/installers\/([a-z0-9]+(?:-[a-z0-9]+)*)\/photos\/([0-9a-f-]{36})$/i.exec(pathname);
@@ -2232,6 +2250,61 @@ async function handleApi(req, res) {
       const body = await requestJson(req, 2000);
       try { return json(res, 200, publicSizingEstimate(body, peakSunHoursConfig)); }
       catch (error) { return json(res, 400, { error: error.message || 'The sizing inputs are invalid.' }); }
+    }
+    if (method === 'POST' && pathname === '/api/public/lead') {
+      if (!featureLeadRouting) return json(res, 404, { error: 'Installer matching is not available yet.' });
+      const rate = await takePersistentRateLimit(`public:lead:${requestIp(req)}`, 5, 60 * 60 * 1000);
+      if (!rate.allowed) return json(res, 429, { error: 'Too many installer requests. Try again later.' }, { 'Retry-After': String(rate.retryAfter) });
+      const body = await requestJson(req, 5000);
+      const allowed = ['name', 'phone', 'email', 'city', 'stateCode', 'dailyEnergyKwh', 'peakLoadKw', 'backupHours', 'consentToShare'];
+      if (!body || Object.keys(body).some(key => !allowed.includes(key))) return json(res, 400, { error: 'The installer request contains unsupported fields.' });
+      const name = typeof body.name === 'string' ? body.name.trim() : '';
+      const phone = normalizeNgPhone(body.phone);
+      const email = typeof body.email === 'string' ? body.email.trim().toLowerCase() : '';
+      const city = typeof body.city === 'string' ? body.city.trim().replace(/\s+/g, ' ') : '';
+      const stateCode = typeof body.stateCode === 'string' ? body.stateCode.normalize('NFKD').replace(/[^a-z0-9]/gi, '').toUpperCase() : '';
+      if (body.consentToShare !== true) return json(res, 400, { error: 'Consent is required before sharing your request with installers.' });
+      if (name.length < 2 || name.length > 100 || /[\u0000-\u001f\u007f]/.test(name)
+        || !phone || city.length < 2 || city.length > 120 || /[\u0000-\u001f\u007f]/.test(city)
+        || !Object.hasOwn(peakSunHoursConfig.states || {}, stateCode)
+        || (email && (email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)))) {
+        return json(res, 400, { error: 'Enter a name, valid Nigerian phone number, city, state, and a valid email if provided.' });
+      }
+      let estimate;
+      try {
+        estimate = publicSizingEstimate({
+          dailyEnergyKwh: body.dailyEnergyKwh, peakLoadKw: body.peakLoadKw,
+          backupHours: body.backupHours, state: stateCode
+        }, peakSunHoursConfig);
+      } catch (error) { return json(res, 400, { error: error.message || 'The sizing inputs are invalid.' }); }
+      const now = Date.now();
+      const lead = {
+        id: crypto.randomUUID(), name, phone, email: email || null, city, stateCode,
+        summary: {
+          dailyEnergyKwh: estimate.dailyEnergyKwh, peakLoadKw: body.peakLoadKw,
+          backupHours: estimate.backupHours, ranges: estimate.ranges
+        },
+        consentToShare: true, consentVersion: 'lead-routing-v1',
+        consentedAt: new Date(now).toISOString(), createdAt: new Date(now).toISOString(),
+        status: 'new', round: 0
+      };
+      const outcome = await updateStore(data => {
+        data.leads = Array.isArray(data.leads) ? data.leads : [];
+        data.leadOffers = Array.isArray(data.leadOffers) ? data.leadOffers : [];
+        data.leads.push(lead);
+        const result = startLeadOfferRound(data, lead, now, leadRoutingConfig);
+        // The specification exposes the calculator result only until the city
+        // reaches its matching threshold. Do not retain contact details for a
+        // request that cannot be offered to an installer.
+        if (result.status === 'waitlist') data.leads = data.leads.filter(item => item.id !== lead.id);
+        return { status: result.status };
+      });
+      return json(res, 201, {
+        status: outcome.status,
+        message: outcome.status === 'waitlist'
+          ? 'Your estimate is ready. There are not enough verified installers in your area yet; your contact details have not been shared.'
+          : 'Your estimate is ready. Matching installers can review your request in Today; your contact details are shared only with the first installer who accepts.'
+      });
     }
     if (method === 'POST' && pathname === '/api/public/event') {
       const rate = await takePersistentRateLimit(`public:event:${requestIp(req)}`, 60, 60 * 60 * 1000);
@@ -2601,6 +2674,7 @@ async function handleApi(req, res) {
           const items=Array.isArray(project.items)?project.items:[],total=items.reduce((sum,item)=>sum+(Number(item?.qty)||0)*(Number(item?.price)||0),0);
           if(!items.some(item=>Number(item?.qty)>0&&Number(item?.price)>0)||total<=0)return{emptyQuote:true};
           project.status='Customer accepted';project.customerAcceptedAt=now;project.customerMessages.push({from:'Customer',message:'Accepted the quotation.',createdAt:now});
+          if (typeof project.leadId === 'string') markAcceptedLeadQuote(data, project.leadId, project.id, Number(project.quoteRevision) || 1, now);
           appendPlatformEvent(data, 'quote_accepted', now, { installerId: installer.id, projectId: project.id, quoteRevision: Number(project.quoteRevision) || 1, unique: true });
         }else if(action==='requests'){
           const message=String(body.message||'').trim().slice(0,2000);const budget=Number(body.budget)||0;const offer=body.offerId?(project.budgetOffers||[]).find(o=>o.id===String(body.offerId)):null;if(body.offerId&&!offer)return{invalidInput:true};if(!message&&!budget&&!offer)return{invalidInput:true};
@@ -4315,6 +4389,89 @@ async function handleApi(req, res) {
       const latest = await readStore();
       const account = latest.installers.find(entry => entry.id === installer.id);
       return json(res, 200, { results, version: account?.version ?? null });
+    }
+    if (pathname === '/api/installer/lead-offers' && ['GET'].includes(method)) {
+      if (!featureLeadRouting) return json(res, 404, { error: 'Installer matching is not available yet.' });
+      if (!installer) return json(res, 401, { error: 'Sign in required.' });
+      const now = Date.now();
+      const offers = await updateStore(data => {
+        data.leads = Array.isArray(data.leads) ? data.leads : [];
+        data.leadOffers = Array.isArray(data.leadOffers) ? data.leadOffers : [];
+        for (const lead of data.leads) expireLeadOfferRound(data, lead, now, leadRoutingConfig);
+        const leads = new Map(data.leads.map(lead => [lead.id, lead]));
+        return data.leadOffers
+          .filter(offer => offer.installerId === installer.id && !offer.outcome)
+          .map(offer => publicLeadOffer(offer, leads.get(offer.leadId)))
+          .filter(Boolean);
+      });
+      return json(res, 200, { offers }, { 'Cache-Control': 'private, no-store' });
+    }
+    const leadOfferRoute = pathname.match(/^\/api\/installer\/lead-offers\/([0-9a-f-]{36})\/(accept|decline)$/i);
+    if (leadOfferRoute && method === 'POST') {
+      if (!featureLeadRouting) return json(res, 404, { error: 'Installer matching is not available yet.' });
+      if (!installer) return json(res, 401, { error: 'Sign in required.' });
+      const [, offerId, decision] = leadOfferRoute;
+      const pricing = decision === 'accept' ? await loadPricingConfig() : null;
+      const now = Date.now();
+      const outcome = await updateStore(data => {
+        const target = data.installers.find(account => account.id === installer.id);
+        if (!target) return { notFound: true };
+        if (decision === 'accept') {
+          const assignedOffer = data.leadOffers?.find(offer => offer.id === offerId && offer.installerId === target.id && !offer.outcome);
+          const assignedLead = assignedOffer && data.leads?.find(lead => lead.id === assignedOffer.leadId && lead.status === 'offered');
+          if (assignedOffer && assignedLead) {
+            const currentProjects = Array.isArray(target.workspace?.projects) ? target.workspace.projects : [];
+            const quota = checkWorkspaceProjectLimit(effectivePlan(target.plan || 'free', target.paidThrough), currentProjects,
+              [...currentProjects, { id: `lead-preview-${offerId}`, status: 'Survey required' }], pricing);
+            if (!quota.allowed) return { quotaExceeded: true, quotaCode: quota.code };
+          }
+        }
+        const result = respondToLeadOffer(data, target.id, offerId, decision, now, leadRoutingConfig);
+        if (result.error) return result;
+        if (decision !== 'accept') return { status: result.status, nextRound: result.nextRound?.status || null };
+        const lead = result.lead;
+        const existing = target.workspace.projects.find(project => project.leadId === lead.id);
+        if (existing) return { status: 'accepted', projectId: existing.id, version: target.version, duplicate: true };
+        const projectId = `prj-${crypto.randomUUID()}`;
+        const project = {
+          id: projectId,
+          leadId: lead.id,
+          name: `${lead.city} Solar Installation`,
+          customer: lead.name,
+          phone: lead.phone,
+          email: lead.email || '',
+          address: '',
+          city: lead.city,
+          state: lead.stateCode,
+          type: 'Solar installation',
+          status: 'Survey required',
+          updated: 'Today',
+          created: new Date(now).toISOString().slice(0, 10),
+          surveyMode: 'aggregate',
+          aggregateLoad: {
+            dailyEnergyKwh: lead.summary.dailyEnergyKwh,
+            peakLoadKw: lead.summary.peakLoadKw,
+            backupHours: lead.summary.backupHours
+          },
+          psh: Number(peakSunHoursConfig.states?.[lead.stateCode]?.design) || 4,
+          designParams: { ...DEFAULT_SIZING_PARAMS },
+          design: {},
+          items: [],
+          appliances: [],
+          validity: '14 days'
+        };
+        target.workspace.projects.unshift(project);
+        target.version++;
+        lead.projectId = projectId;
+        appendPlatformEvent(data, 'project_created', new Date(now).toISOString(), { installerId: target.id, projectId, unique: true });
+        return { status: 'accepted', projectId, version: target.version };
+      });
+      if (outcome.notFound || outcome.error === 'not_found') return json(res, 404, { error: 'This installer request is no longer available.' });
+      if (outcome.quotaExceeded) return json(res, 402, { code: outcome.quotaCode, error: 'Your plan has no available project space for this installer request. Complete or close a project, then try again.' });
+      if (outcome.error === 'already_accepted') return json(res, 409, { error: 'Another installer has already accepted this request.' });
+      if (outcome.error === 'offer_expired') return json(res, 409, { error: 'This offer has expired. Refresh Today to see any new offers.' });
+      if (outcome.error === 'invalid_decision') return json(res, 400, { error: 'Choose accept or decline.' });
+      return json(res, 200, outcome);
     }
     if (method === 'GET' && pathname === '/api/workspace') {
       const pricing = await loadPricingConfig();

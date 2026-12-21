@@ -1,6 +1,8 @@
 (() => {
   'use strict';
   let whatsappInboxCount = 0;
+  let leadOfferCount = 0;
+  let leadRoutingUnavailable = false;
   let whatsappInboxMessageOrder = [];
   const selectedWhatsAppMessageIds = new Set();
   let linkedWhatsAppDraftId = '';
@@ -32,6 +34,15 @@
     const date = new Date(`${value}T00:00:00.000Z`);
     return Number.isFinite(date.getTime()) ? new Intl.DateTimeFormat('en-NG', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'Africa/Lagos' }).format(date) : value;
   };
+  const dateTimeLabel = value => {
+    const date = new Date(value);
+    return Number.isFinite(date.getTime()) ? new Intl.DateTimeFormat('en-NG', { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit', timeZone: 'Africa/Lagos' }).format(date) : 'time unavailable';
+  };
+  function updateTodayBadge() {
+    const count = window.SunwiseTodayQueue.buildTodayQueue({ projects: db.projects, invoices: activeInvoices() }).length + whatsappInboxCount + leadOfferCount;
+    const badge = document.querySelector('#today-count');
+    if (badge) badge.textContent = count ? String(count) : '';
+  }
   function todayView() {
     const today = window.SunwiseTodayQueue.lagosDate();
     const tasks = window.SunwiseTodayQueue.buildTodayQueue({ projects: db.projects, invoices: activeInvoices(), today });
@@ -55,6 +66,7 @@
     }).join('');
     return `${pageHead('WORKSPACE', 'Today', 'Customer follow-ups, invoices due, and the next project actions.', '<button class="button-primary" data-action="new-project">＋ New project</button>')}
       <section class="today-summary"><div><span>Open actions</span><strong>${tasks.length}</strong></div><div><span>Needs attention today</span><strong>${urgentCount}</strong></div><small>Generated ${esc(dateLabel(today))} · reminders open as drafts for you to review</small></section>
+      <section class="panel today-lead-offers-panel" id="today-lead-offers-panel" hidden><div class="panel-head"><div><div class="panel-title">Installer requests</div><div class="panel-subtitle">Customer contact details are shared only with the first installer who accepts a request.</div></div></div><div id="today-lead-offers"><div class="empty-state">Checking for matched installer requests…</div></div></section>
       <section class="panel today-agent-drafts-panel"><div class="panel-head"><div><div class="panel-title">Sunwise drafts</div><div class="panel-subtitle">Review, edit, and explicitly save prepared quotation changes. Nothing is applied automatically.</div></div></div><div id="today-agent-drafts"><div class="empty-state">Loading saved drafts…</div></div></section>
       <section class="panel today-whatsapp-panel"><div class="panel-head"><div><div class="panel-title">WhatsApp messages</div><div class="panel-subtitle">Messages from your verified business number appear here for review. They never create or edit a quote automatically.</div></div></div><div id="today-whatsapp-inbox" class="today-whatsapp-inbox"><div class="empty-state">Loading your WhatsApp inbox…</div></div></section>
       <section class="panel today-queue-panel"><div class="panel-head"><div><div class="panel-title">Your action list</div><div class="panel-subtitle">Priority is based on customer replies and invoice due dates.</div></div></div><div class="today-queue">${actions || '<div class="empty-state">You are all caught up. New customer replies, quote follow-ups, and invoices due within three days will appear here.</div>'}</div></section>`;
@@ -94,11 +106,38 @@
     }
   }
 
+  function renderLeadOffers(offers, enabled = true) {
+    const panel = document.querySelector('#today-lead-offers-panel');
+    const slot = document.querySelector('#today-lead-offers');
+    if (!panel || !slot) return;
+    panel.hidden = !enabled;
+    const rows = Array.isArray(offers) ? offers : [];
+    leadOfferCount = rows.length;
+    updateTodayBadge();
+    slot.innerHTML = rows.length ? `<div class="today-agent-drafts">${rows.map(offer => `<article class="today-agent-draft"><div><strong>${esc(offer.city)} · ${esc(offer.stateCode)}</strong><small>${esc(offer.summary?.dailyEnergyKwh)} kWh/day · ${esc(offer.summary?.backupHours)} backup hours · Round ${esc(offer.round)}</small><small>Offer expires ${esc(dateTimeLabel(offer.offerExpiresAt))} WAT</small></div><div class="today-agent-draft-actions"><button type="button" class="button-primary" data-action="respond-lead-offer" data-id="${esc(offer.id)}" data-decision="accept">Accept request</button><button type="button" class="button-quiet" data-action="respond-lead-offer" data-id="${esc(offer.id)}" data-decision="decline">Decline</button></div></article>`).join('')}</div>`
+      : '<div class="empty-state">No installer requests need a response right now.</div>';
+  }
+
+  async function refreshLeadOffers() {
+    const slot = document.querySelector('#today-lead-offers');
+    if (!slot || currentView !== 'today' || portalMode || !activeInstaller || !apiMode || leadRoutingUnavailable) return;
+    try {
+      const response = await fetch('/api/installer/lead-offers', { credentials: 'same-origin', cache: 'no-store' });
+      const result = await response.json().catch(() => ({}));
+      if (response.status === 404 && result.error) { leadRoutingUnavailable = true; renderLeadOffers([], false); return; }
+      if (!response.ok) throw new Error(result.error || 'Installer requests are unavailable.');
+      renderLeadOffers(result.offers, result.enabled !== false);
+    } catch {
+      if (slot.isConnected) slot.innerHTML = '<div class="empty-state">Installer requests could not be loaded. Reopen Today to try again.</div>';
+    }
+  }
+
   function renderWhatsAppInbox(data) {
     const slot = document.querySelector('#today-whatsapp-inbox');
     if (!slot) return;
     if (!data.receiveConfigured) {
       whatsappInboxCount = 0;
+      updateTodayBadge();
       slot.innerHTML = '<div class="empty-state">WhatsApp intake is not connected yet. Configure the Meta Cloud API webhook and verify the app before messages can arrive.</div>';
       return;
     }
@@ -116,6 +155,7 @@
     }]));
     window.__sunwiseWhatsAppCommandActions = Object.fromEntries(messages.filter(item => item.commandDraft).map(item => [item.id, item.commandDraft]));
     whatsappInboxCount = messages.filter(item => item.status !== 'reviewed').length;
+    updateTodayBadge();
     if (!messages.length) {
       slot.innerHTML = `${consentMarkup}<div class="empty-state">No WhatsApp messages yet.${data.replyConfigured ? '' : ' Message replies also need the Cloud API access token configured.'}</div>`;
       return;
@@ -181,9 +221,7 @@
       if (!response.ok) throw new Error('Inbox unavailable');
       renderWhatsAppInbox(await response.json());
       openLinkedWhatsAppDraft();
-      const count = window.SunwiseTodayQueue.buildTodayQueue({ projects: db.projects, invoices: activeInvoices() }).length + whatsappInboxCount;
-      const badge = document.querySelector('#today-count');
-      if (badge) badge.textContent = count ? String(count) : '';
+      updateTodayBadge();
     } catch {
       slot.innerHTML = '<div class="empty-state">WhatsApp messages could not be loaded. Reopen Today to try again.</div>';
     }
@@ -198,15 +236,40 @@
       if (crumb) crumb.textContent = 'Today';
       refreshWhatsAppInbox();
       refreshAgentDrafts();
+      refreshLeadOffers();
       openLinkedWhatsAppDraft();
     }
-    const count = window.SunwiseTodayQueue.buildTodayQueue({ projects: db.projects, invoices: activeInvoices() }).length + whatsappInboxCount;
-    const badge = document.querySelector('#today-count');
-    if (badge) badge.textContent = count ? String(count) : '';
+    updateTodayBadge();
     return result;
   });
 
   document.addEventListener('click', async event => {
+    const leadOfferAction = event.target.closest('[data-action="respond-lead-offer"]');
+    if (leadOfferAction) {
+      leadOfferAction.disabled = true;
+      try {
+        const decision = leadOfferAction.dataset.decision;
+        const response = await fetch(`/api/installer/lead-offers/${encodeURIComponent(leadOfferAction.dataset.id)}/${decision}`, {
+          method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: '{}'
+        });
+        const result = await response.json().catch(() => ({}));
+        if (!response.ok) throw new Error(result.error || 'Could not respond to this installer request.');
+        if (decision === 'accept') {
+          const workspaceResponse = await fetch('/api/workspace', { credentials: 'same-origin', cache: 'no-store' });
+          const workspace = await workspaceResponse.json().catch(() => ({}));
+          if (!workspaceResponse.ok) throw new Error(workspace.error || 'The accepted request was saved, but the project list could not refresh.');
+          db = normalizeWorkspaceState(workspace.workspace);
+          apiVersion = workspace.version;
+          toast('Request accepted. A survey project is ready in Projects.');
+          render();
+        } else {
+          toast('Request declined.');
+          await refreshLeadOffers();
+        }
+      } catch (error) { toast(error.message || 'Could not respond to this installer request.', true); }
+      finally { if (leadOfferAction.isConnected) leadOfferAction.disabled = false; }
+      return;
+    }
     const reviewAgentDraft = event.target.closest('[data-action="review-agent-draft"]');
     const discardAgentDraft = event.target.closest('[data-action="discard-agent-draft"]');
     const confirmAgentDraft = event.target.closest('[data-action="confirm-agent-draft"]');
@@ -460,7 +523,7 @@
   });
 
   setInterval(() => {
-    if (document.visibilityState === 'visible') refreshWhatsAppInbox();
+    if (document.visibilityState === 'visible') { refreshWhatsAppInbox(); refreshLeadOffers(); }
   }, 30_000);
 
   window.SunwiseAppHandlers.extend('renderProjectModal', next => function (project, ...args) {
