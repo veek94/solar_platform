@@ -1,5 +1,8 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const vm = require('node:vm');
 const sizing = require('../shared/sizing');
 const sampleProject = require('../shared/sample-project');
 
@@ -25,4 +28,30 @@ test('sample quotation uses the same sizing result and equipment quantities as t
   const objectOffsets = [...pdf.matchAll(/^(\d{10}) 00000 n $/gm)].map(match => Number(match[1]));
   assert.equal(objectOffsets.length, 5);
   objectOffsets.forEach((offset, index) => assert.ok(pdf.startsWith(`${index + 1} 0 obj\n`, offset)));
+});
+
+test('landing sample quote status changes from preparing to ready when shared sizing succeeds', () => {
+  const ids = ['year', 'sample-energy', 'sample-inverter', 'sample-battery', 'sample-pv', 'sample-peak', 'sample-backup',
+    'hero-sample-energy', 'hero-sample-inverter', 'sample-sizing-version', 'sample-quote-download', 'sample-quote-status'];
+  const elements = new Map(ids.map(id => [id, { textContent: '', disabled: id === 'sample-quote-download', addEventListener() {} }]));
+  elements.get('sample-quote-status').textContent = 'Preparing the shared sizing estimate…';
+  const document = {
+    getElementById: id => elements.get(id) || null,
+    querySelector: () => null,
+    querySelectorAll: () => []
+  };
+  const window = { SunwiseEngineeringSizing: sizing, SunwiseSampleProject: sampleProject };
+  const context = {
+    document,
+    window,
+    matchMedia: () => ({ matches: false }),
+    fetch: async url => url === '/api/public/landing'
+      ? { ok: true, json: async () => ({ pricing: {}, proof: [], foundingSlotsRemaining: 0, business: null }) }
+      : { ok: true, json: async () => ({}) }
+  };
+  const source = fs.readFileSync(path.join(__dirname, '..', 'landing.js'), 'utf8');
+  vm.runInNewContext(source, context);
+
+  assert.equal(elements.get('sample-quote-download').disabled, false);
+  assert.match(elements.get('sample-quote-status').textContent, /^Ready to download\./);
 });

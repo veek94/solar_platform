@@ -47,6 +47,7 @@
     const status = document.getElementById('sample-quote-status');
     if (download && result.ok) {
       download.disabled = false;
+      if (status) status.textContent = 'Ready to download. This illustrative preview has no prices and is not an installer-issued quote.';
       download.addEventListener('click', () => {
         const pdf = sampleProject.createSampleQuotePdf(result, catalog);
         const url = URL.createObjectURL(new Blob([pdf], { type: 'application/pdf' }));
