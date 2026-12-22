@@ -82,6 +82,20 @@
   let leadRoutingEnabled = false;
   let latestSizingInput = null;
   if (publicSizingForm && publicSizingState && publicSizingStatus && publicSizingResult) {
+    const modePanels = [...publicSizingForm.querySelectorAll('[data-sizing-mode]')];
+    const updateSizingMode = () => {
+      const mode = new FormData(publicSizingForm).get('mode') || 'loads';
+      for (const panel of modePanels) {
+        const active = panel.dataset.sizingMode === mode;
+        panel.disabled = !active;
+        panel.hidden = !active;
+      }
+      publicSizingResult.hidden = true;
+      if (publicLeadRequest) publicLeadRequest.hidden = true;
+      publicSizingStatus.textContent = '';
+    };
+    publicSizingForm.querySelectorAll('input[name="mode"]').forEach(input => input.addEventListener('change', updateSizingMode));
+    updateSizingMode();
     fetch('/peak-sun-hours.json', { headers: { Accept: 'application/json' }, cache: 'force-cache' }).then(response => {
       if (!response.ok) throw new Error('Solar-resource data unavailable');
       return response.json();
@@ -106,28 +120,49 @@
       publicSizingResult.hidden = true;
       try {
         const form = new FormData(publicSizingForm);
-        const input = {
-          dailyEnergyKwh: Number(form.get('dailyEnergyKwh')),
-          peakLoadKw: Number(form.get('peakLoadKw')),
-          backupHours: Number(form.get('backupHours')),
-          state: String(form.get('state') || '')
-        };
+        const mode = String(form.get('mode') || 'loads');
+        const input = mode === 'battery'
+          ? {
+            mode: 'battery',
+            batteryKwh: Number(form.get('batteryKwh')),
+            inverterKva: Number(form.get('inverterKva')),
+            rechargeDays: Number(form.get('rechargeDays')),
+            peakSunHoursOverride: form.get('peakSunHoursOverride') ? Number(form.get('peakSunHoursOverride')) : null,
+            state: String(form.get('state') || '')
+          }
+          : {
+            mode: 'loads',
+            dailyEnergyKwh: Number(form.get('dailyEnergyKwh')),
+            peakLoadKw: Number(form.get('peakLoadKw')),
+            backupHours: Number(form.get('backupHours')),
+            state: String(form.get('state') || '')
+          };
         const response = await fetch('/api/public/size', {
           method: 'POST', headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(input)
         });
         const result = await response.json();
         if (!response.ok) throw new Error(result.error || 'Could not calculate the estimate.');
-        document.getElementById('public-sizing-inverter').textContent = showSizingRange(result.ranges.inverterKva);
-        document.getElementById('public-sizing-battery').textContent = showSizingRange(result.ranges.batteryKwh);
+        const batteryMode = result.mode === 'battery-recharge';
+        document.getElementById('public-sizing-inverter-label').textContent = batteryMode ? 'Inverter entered' : 'Inverter';
+        document.getElementById('public-sizing-battery-label').textContent = batteryMode ? 'Battery entered' : 'Battery';
+        document.getElementById('public-sizing-inverter').textContent = batteryMode ? formatSizingValue(result.inverterKva) : showSizingRange(result.ranges.inverterKva);
+        document.getElementById('public-sizing-battery').textContent = batteryMode ? formatSizingValue(result.batteryKwh) : showSizingRange(result.ranges.batteryKwh);
         document.getElementById('public-sizing-array').textContent = showSizingRange(result.ranges.arrayKwp);
-        document.getElementById('public-sizing-context').textContent = `${formatSizingValue(result.dailyEnergyKwh)} kWh/day · ${result.backupHours} backup hours · ${result.stateCode}`;
+        document.getElementById('public-sizing-context').textContent = batteryMode
+          ? `${formatSizingValue(result.batteryKwh)} kWh battery · ${formatSizingValue(result.inverterKva)} kVA inverter · recharge in ${result.rechargeDays} sunny day(s) · ${result.stateCode}`
+          : `${formatSizingValue(result.dailyEnergyKwh)} kWh/day · ${result.backupHours} backup hours · ${result.stateCode}`;
         document.getElementById('public-sizing-sun-hours').textContent = `${formatSizingValue(result.peakSunHours)} peak sun-hours/day · ${result.peakSunHoursSource}`;
         document.getElementById('public-sizing-disclaimer').textContent = result.disclaimer;
-        latestSizingInput = input;
-        if (publicLeadRequest) publicLeadRequest.hidden = !leadRoutingEnabled;
+        latestSizingInput = batteryMode ? null : {
+          dailyEnergyKwh: input.dailyEnergyKwh,
+          peakLoadKw: input.peakLoadKw,
+          backupHours: input.backupHours,
+          state: input.state
+        };
+        if (publicLeadRequest) publicLeadRequest.hidden = !leadRoutingEnabled || batteryMode;
         publicSizingResult.hidden = false;
-        publicSizingStatus.textContent = leadRoutingEnabled
+        publicSizingStatus.textContent = leadRoutingEnabled && !batteryMode
           ? 'Estimate ready. Your contact details will stay private unless you separately submit a request below.'
           : 'Estimate ready. No contact details or lead were collected.';
       } catch (error) {
