@@ -6,6 +6,12 @@ The server now supports a PostgreSQL backend for production and an encrypted JSO
 
 The application is not ready for a public launch until a managed PostgreSQL service, HTTPS domain, automated database backups, and a restore drill are configured. Account recovery, operational monitoring, incident response, and a qualified security review are also still needed. Validate the system-sizing assumptions and invoice wording with qualified installers and local accounting requirements.
 
+## Monthly AI budgets
+
+Production requires a provider key, daily USD budget and exact model rates, plus a monthly policy. If both database settings `ai_prices` and `ai_caps` are absent, set `SUNWISE_AI_MONTHLY_JSON` on the service and any separate AI workers. Use the format in `.env.example`. Set `koboPerUsd` to the accounting rate in kobo per dollar and each `capsKobo` value to the monthly allowance per installer in kobo (100 kobo = ₦1). A zero cap blocks spending on that plan. The app converts the daily model rates and rounds each rate up to a whole kobo. Review the conversion rate when prices or exchange rates change.
+
+Database policies take precedence. If only one database setting exists, finish provisioning both with the authenticated platform configuration API. A missing model, invalid policy or database error blocks production AI calls. Check `monthlySpendConfigured` and `configured` on the signed-in `/api/copilot/status` response without logging the response body. A supplier price CSV can still be reviewed without AI when setup is incomplete.
+
 ## Source control and hosting choice
 
 ### Render service settings

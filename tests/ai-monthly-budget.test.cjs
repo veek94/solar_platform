@@ -3,12 +3,36 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const {
-  validateAiPrices, validateAiCaps, costKoboForUsage,
+  validateAiPrices, validateAiCaps, resolveMonthlyPolicy, costKoboForUsage,
   reserveCostKoboForRequest, reserveMonthlyAiSpend, settleMonthlyAiSpend, monthKey
 } = require('../server/ai-monthly-budget');
 
 const prices = { 'model-a': { inputKoboPerMillion: 1_000_000, outputKoboPerMillion: 2_000_000, webSearchKoboPerCall: 500 } };
 const caps = { free: 1000, pro: 10_000, founding: 10_000 };
+
+test('host monthly policy uses the exact daily model, rounds up and preserves admin overrides', () => {
+  const env = {
+    OPENAI_DAILY_BUDGET_USD: '1',
+    OPENAI_COST_RATES_JSON: JSON.stringify({ 'model-a': {
+      inputUsdPerMillion: '0.100001', outputUsdPerMillion: '0.50', webSearchUsdPerCall: '0.01'
+    } }),
+    SUNWISE_AI_MONTHLY_JSON: JSON.stringify({ koboPerUsd: 150000, capsKobo: caps })
+  };
+  const policy = resolveMonthlyPolicy('model-a', null, null, env);
+  assert.deepEqual(policy.price, { inputKoboPerMillion: 15001, outputKoboPerMillion: 75000, webSearchKoboPerCall: 1500 });
+  assert.deepEqual(policy.caps, caps);
+  assert.throws(() => resolveMonthlyPolicy('unknown', null, null, env));
+  assert.throws(() => resolveMonthlyPolicy('model-a', null, caps, env));
+  assert.throws(() => resolveMonthlyPolicy('model-a', prices, null, env));
+  assert.throws(() => resolveMonthlyPolicy('model-a', {}, caps, env));
+  const zeroCaps = { ...caps, free: 0 };
+  const stored = resolveMonthlyPolicy('model-a', prices, zeroCaps, env);
+  assert.deepEqual(stored.price, prices['model-a']);
+  assert.equal(stored.caps.free, 0);
+  for (const invalid of ['', 'malformed', '{}', '{"koboPerUsd":0}', '{"koboPerUsd":150000,"capsKobo":{"free":1000}}']) {
+    assert.throws(() => resolveMonthlyPolicy('model-a', null, null, { ...env, SUNWISE_AI_MONTHLY_JSON: invalid }));
+  }
+});
 
 test('AI monthly price and plan cap configuration is exact and validated', () => {
   assert.deepEqual(validateAiPrices(prices), prices);

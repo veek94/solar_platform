@@ -43,7 +43,7 @@ const {
   reserveAiSpend, settleAiSpend
 } = require('./server/ai-spend-budget');
 const {
-  validateAiPrices, validateAiCaps, costKoboForUsage, reserveCostKoboForRequest,
+  validateAiPrices, validateAiCaps, resolveMonthlyPolicy, costKoboForUsage, reserveCostKoboForRequest,
   reserveMonthlyAiSpend, settleMonthlyAiSpend
 } = require('./server/ai-monthly-budget');
 const {
@@ -362,9 +362,7 @@ async function loadPricingConfig() {
 async function loadAiMonthlyBudgetConfig(model) {
   try {
     const [rawPrices, rawCaps] = await Promise.all([loadConfigValue('ai_prices'), loadConfigValue('ai_caps')]);
-    const prices = validateAiPrices(rawPrices), caps = validateAiCaps(rawCaps);
-    if (!prices[model]) return { configured: false, error: 'No AI price is configured for the selected model.' };
-    return { configured: true, model, price: prices[model], caps };
+    return resolveMonthlyPolicy(model, rawPrices, rawCaps);
   } catch {
     return { configured: false, error: 'AI monthly plan caps and model prices are not configured.' };
   }

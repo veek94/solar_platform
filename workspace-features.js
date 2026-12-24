@@ -192,25 +192,30 @@
   async function openCatalogImportModal() {
     if (!apiMode) { toast('Catalog imports require a synced installer workspace.', true); return; }
     try {
-      const status = await fetch('/api/copilot/status', { credentials: 'same-origin', cache: 'no-store' }).then(response => response.json());
+      const response = await fetch('/api/copilot/status', { credentials: 'same-origin', cache: 'no-store' });
+      if (!response.ok) throw new Error('Status request failed.');
+      const status = await response.json();
       if (!status.configured) {
-        const reason = !status.providerConfigured
-          ? 'AI import is unavailable because the server has no AI provider configured. The workspace owner needs to configure the provider before imports can run.'
-          : !status.spendProtectionConfigured
-            ? 'AI import is unavailable because AI spending limits are not configured. The workspace owner needs to set the daily budget and model cost rates.'
-            : 'AI import is unavailable because the workspace AI setup is incomplete. The workspace owner needs to check the provider and spending settings.';
-        toast(reason, true); return;
+        const reason = status.providerConfigured === false ? 'the AI provider'
+          : status.spendProtectionConfigured === false ? 'the daily AI budget and model rates'
+            : status.monthlySpendConfigured === false ? 'the monthly AI plan limits and model prices'
+              : 'the AI import settings';
+        openSupplierPriceImportModal(`For PDFs, images, Excel and Word files, the platform owner needs to check ${reason}. You can still import supplier prices from a CSV without AI.`);
+        return;
       }
-    } catch { toast('Could not check AI availability. Please try again when the workspace is online.', true); return; }
+    } catch {
+      openSupplierPriceImportModal('Could not check AI availability. You can still use the CSV preview when connected.');
+      return;
+    }
     showModal('Import supplier files', 'Select price lists and technical datasheets together. Sunwise will match product models across the files and prepare changes for your review.', `<form id="catalog-import-form"><label class="form-field"><span>Price lists and datasheets</span><input type="file" name="importFiles" multiple accept=".pdf,.jpg,.jpeg,.png,.webp,.xlsx,.docx,.csv,application/pdf,image/jpeg,image/png,image/webp"><small>Choose up to 8 PDF, JPG, JPEG, PNG, WebP, Excel (.xlsx), Word (.docx), or CSV files at once.</small></label><small class="auth-hint">Combined size up to 24 MB. Sunwise reads every selected file as a catalog source and matches only explicit model codes or SKUs.</small><label class="ai-data-consent"><input type="checkbox" name="consent" required><span>I approve sending these supplier files and their extracted text to the configured AI provider to prepare an import preview. To avoid duplicate extraction charges, identical requests may be cached for up to 24 hours in this encrypted workspace. Results are not applied to inventory unless I choose Apply. Catalog details such as purchase prices are confidential; review the privacy terms before continuing.</span></label><p class="notice">Review product names, sizes, extracted values, prices, and source documents before applying updates. Possible matches are marked for your confirmation.</p></form>`, '<button class="button-quiet" data-action="close-modal">Cancel</button><button class="button-primary" type="submit" form="catalog-import-form">Prepare import preview</button>', true);
   }
   async function fileBase64(file) {
     return new Promise((resolve, reject) => { const reader = new FileReader(); reader.onload = () => resolve(String(reader.result).split(',')[1] || ''); reader.onerror = () => reject(new Error('Could not read the selected file.')); reader.readAsDataURL(file); });
   }
-  function openSupplierPriceImportModal() {
+  function openSupplierPriceImportModal(notice = '') {
     if (!apiMode) { toast('Supplier price imports require a synced installer workspace.', true); return; }
     const template = 'sku,name,brand,kind,price_ngn,valid_from%0AS-001,Hybrid X 5K,Acme,inverter,250000,2026-12-01';
-    showModal('Import supplier prices', 'Upload a supplier CSV. Sunwise compares it with your inventory first; nothing changes until you confirm selected rows.', `<form id="supplier-price-import-preview-form"><label class="form-field"><span>Supplier CSV file</span><input name="csvFile" type="file" accept=".csv,text/csv" required><small>UTF-8 CSV · maximum 1 MB and 2,000 rows. Required columns: sku, name, brand, kind, price_ngn, valid_from.</small></label><p class="auth-hint">Use the official <a href="data:text/csv;charset=utf-8,${template}" download="sunwise-supplier-price-template.csv">CSV template</a>. Imported amounts update private purchase cost only; selling prices are unchanged.</p><p class="notice">New records remain supplier drafts marked “On order” until you complete and verify their datasheet. They cannot be added to a quote while incomplete.</p></form>`, '<button class="button-quiet" data-action="close-modal">Cancel</button><button class="button-primary" type="submit" form="supplier-price-import-preview-form">Preview price changes</button>', true);
+    showModal('Import supplier prices', notice || 'Review supplier prices before applying any changes.', `<form id="supplier-price-import-preview-form"><label class="form-field"><span>Supplier CSV file</span><input name="csvFile" type="file" accept=".csv,text/csv" required><small>UTF-8 CSV · maximum 1 MB and 2,000 rows. Required columns: sku, name, brand, kind, price_ngn, valid_from.</small></label><p class="auth-hint">Use the official <a href="data:text/csv;charset=utf-8,${template}" download="sunwise-supplier-price-template.csv">CSV template</a>. Imported amounts update private purchase cost only; selling prices are unchanged.</p><p class="notice">New records remain supplier drafts marked “On order” until you complete and verify their datasheet. They cannot be added to a quote while incomplete.</p></form>`, '<button class="button-quiet" data-action="close-modal">Cancel</button><button class="button-primary" type="submit" form="supplier-price-import-preview-form">Preview price changes</button>', true);
   }
   function supplierPriceRowsMarkup(result) {
     const formatNgn = value => value == null ? '—' : `₦${Number(value).toLocaleString('en-NG', { maximumFractionDigits: 2 })}`;

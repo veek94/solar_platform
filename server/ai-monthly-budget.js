@@ -1,5 +1,7 @@
 'use strict';
 
+const { readAiSpendPolicy } = require('./ai-spend-budget');
+
 const MONTH_MS = 32 * 24 * 60 * 60 * 1000;
 const TOKEN_SCALE = 1_000_000n;
 const MAX_SEARCH_CONTEXT_TOKENS = 128_000;
@@ -45,6 +47,31 @@ function validateAiCaps(value) {
     throw new Error('AI monthly caps must set exactly free, pro, and founding plan limits.');
   }
   return Object.fromEntries(PLAN_NAMES.map(plan => [plan, validKoboRate(value[plan], `${plan} monthly cap`)]));
+}
+
+// Use the hosting policy only on an unprovisioned store. A partial or
+// invalid administrator policy must never silently raise a spending cap.
+function resolveMonthlyPolicy(model, rawPrices, rawCaps, env = process.env) {
+  if (rawPrices == null && rawCaps == null && env.SUNWISE_AI_MONTHLY_JSON) {
+    const policy = JSON.parse(env.SUNWISE_AI_MONTHLY_JSON);
+    const rate = policy?.koboPerUsd;
+    if (!Number.isSafeInteger(rate) || rate <= 0 || Object.keys(policy).some(key => !['koboPerUsd', 'capsKobo'].includes(key))) {
+      throw new Error('Invalid monthly AI conversion settings.');
+    }
+    const daily = readAiSpendPolicy(env, model);
+    if (!daily.configured) throw new Error('Missing daily model rates.');
+    // Daily prices are represented in millionths of a dollar. Round up.
+    const kobo = micros => Number((BigInt(micros) * BigInt(rate) + 999999n) / 1000000n);
+    rawPrices = { [model]: {
+      inputKoboPerMillion: kobo(daily.rates.inputUsdPerMillion),
+      outputKoboPerMillion: kobo(daily.rates.outputUsdPerMillion),
+      webSearchKoboPerCall: kobo(daily.rates.webSearchUsdPerCall)
+    } };
+    rawCaps = policy.capsKobo;
+  }
+  const prices = validateAiPrices(rawPrices), caps = validateAiCaps(rawCaps);
+  if (!Object.hasOwn(prices, model)) throw new Error('Missing monthly AI price for model.');
+  return { configured: true, model, price: prices[model], caps };
 }
 
 function costKoboForUsage({ inputTokens, outputTokens, webSearchCalls = 0 }, price) {
@@ -147,6 +174,7 @@ function settleMonthlyAiSpend(data, reservationId, actualKobo, { release = false
 }
 
 module.exports = {
+  resolveMonthlyPolicy,
   validateAiPrices,
   validateAiCaps,
   costKoboForUsage,

@@ -87,6 +87,8 @@ test('catalog import reports a retryable timeout without saving and succeeds whe
       STORAGE_BACKEND: 'file', DATA_DIR: dataDir, DATABASE_URL: '', TEST_POSTGRES_URL: '',
       DATA_ENCRYPTION_KEY: encryptionKey.toString('base64'), PUBLIC_ORIGIN: '',
       CATALOG_IMPORT_TIMEOUT_MS: String(timeoutMs),
+      SUNWISE_AI_MONTHLY_JSON: JSON.stringify({ koboPerUsd: 150000, capsKobo: { free: 100000, pro: 200000, founding: 200000 } }),
+      OPENAI_MODEL: 'gpt-6-luna',
       OPENAI_DAILY_BUDGET_USD: '100', OPENAI_INSTALLER_DAILY_BUDGET_USD: '100',
       OPENAI_COST_RATES_JSON: JSON.stringify({ 'gpt-6-luna': { inputUsdPerMillion: '2', outputUsdPerMillion: '10' } }),
       OPENAI_API_KEY: 'test-openai-key', OPENAI_TEST_ENDPOINT: `http://127.0.0.1:${aiPort}/v1/responses`
@@ -107,6 +109,9 @@ test('catalog import reports a retryable timeout without saving and succeeds whe
 
   try {
     await waitForServer(url, child);
+    const status = await (await fetch(`${url}/api/copilot/status`, { headers })).json();
+    assert.equal(status.monthlySpendConfigured, true);
+    assert.equal(status.configured, true);
     let response = await fetch(`${url}/api/catalog/import-preview`, { method: 'POST', headers, body });
     assert.equal(response.status, 504);
     assert.match((await response.json()).error, /No inventory was changed.*split a large catalog/s);
