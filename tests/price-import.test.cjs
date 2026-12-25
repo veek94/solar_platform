@@ -47,6 +47,22 @@ test('row-level errors reject invalid amounts, dates, categories, duplicates, an
   assert.equal(rows[6].reason, 'This product appears more than once in the file.');
 });
 
+test('slash dates are accepted only when the day and month are clear', () => {
+  const rows = parseSupplierPriceCsv([
+    header,
+    'A,Model A,Brand,Inverter,100,25/12/2026',
+    'B,Model B,Brand,Inverter,100,12/25/2026',
+    'C,Model C,Brand,Inverter,100,12/12/2026',
+    'D,Model D,Brand,Inverter,100,2/5/2026',
+    'E,Model E,Brand,Inverter,100,29/2/2026',
+    'F,Model F,Brand,Inverter,100,13/1/2027'
+  ].join('\n'), { today: '2026-12-25' });
+  assert.deepEqual(rows.slice(0, 3).map(row => row.validFrom), ['2026-12-25', '2026-12-25', '2026-12-12']);
+  assert.match(rows[3].reason, /day and month/);
+  assert.match(rows[4].reason, /real date/);
+  assert.match(rows[5].reason, /future/);
+});
+
 test('dry run reports added, changed, unchanged, and rejected rows without changing the catalog', () => {
   const parsed = parseSupplierPriceCsv([
     header,

@@ -64,6 +64,19 @@ function validDateOnly(value) {
   return Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === value;
 }
 
+function normalizePriceDate(value) {
+  if (validDateOnly(value)) return value;
+  const parts = /^(\d{1,2})\/(\d{1,2})\/(\d{4})$/.exec(value);
+  if (!parts) return '';
+  const [, firstPart, secondPart, year] = parts;
+  const first = Number(firstPart);
+  const second = Number(secondPart);
+  if (first <= 12 && second <= 12 && first !== second) return '';
+  const [day, month] = second > 12 ? [second, first] : [first, second];
+  const date = `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+  return validDateOnly(date) ? date : '';
+}
+
 function categoryForKind(value) {
   const normalized = String(value || '').normalize('NFKC').trim().toLocaleLowerCase('en').replace(/\s+/g, ' ');
   return CATEGORY_ALIASES.get(normalized) || '';
@@ -96,14 +109,14 @@ function parseSupplierPriceCsv(csv, { today = new Date().toISOString().slice(0, 
     }
     const category = categoryForKind(rawKind);
     const rawPrice = values[column.price_ngn].trim();
-    const validFrom = values[column.valid_from].trim();
+    const validFrom = normalizePriceDate(values[column.valid_from].trim());
     if (!sku || !name || !brand || !rawKind) return reject('SKU, name, brand, and kind are required.');
     if (!category) return reject('Item kind is not supported. Use a recognized inventory category.');
     if (!/^(?:\d+|\d{1,3}(?:,\d{3})+)(?:\.\d{1,2})?$/.test(rawPrice)) return reject('Price must be a non-negative NGN amount with at most two decimal places.');
     const priceNgn = Number(rawPrice.replace(/,/g, ''));
     const costKobo = Math.round(priceNgn * 100);
     if (!Number.isSafeInteger(costKobo) || costKobo < 0) return reject('Price is outside the supported range.');
-    if (!validDateOnly(validFrom)) return reject('valid_from must be a real date in YYYY-MM-DD format.');
+    if (!validFrom) return reject('Enter a real date for valid_from. Use YYYY-MM-DD if the day and month could be swapped.');
     if (validFrom > today) return reject('This price takes effect in the future; import it when valid_from is reached.');
     const productKey = normalizeProductKey(brand, name);
     if (!productKey || seenKeys.has(productKey)) return reject('This product appears more than once in the file.');
