@@ -151,6 +151,7 @@ function clearServerWorkspaceCaches(){try{const prefix=STORE_KEY+':';for(let i=l
 clearServerWorkspaceCaches();
 let currentView='home';
 let projectQuery='';
+let projectStatus='';
 let detailTab='overview';
 let detailProjectId='';
 function normalizeWorkspaceState(value,fallback={projects:[],catalog:[],invoices:[],customCategories:[]}){const record=x=>x&&typeof x==='object'&&!Array.isArray(x),source=record(value)?value:fallback;return{...structuredClone(fallback),...source,projects:(Array.isArray(source.projects)?source.projects:[]).filter(record).map(p=>({...p,design:record(p.design)?p.design:{},items:Array.isArray(p.items)?p.items.filter(record):[],appliances:Array.isArray(p.appliances)?p.appliances.filter(record):[]})),catalog:(Array.isArray(source.catalog)?source.catalog:[]).filter(record),invoices:(Array.isArray(source.invoices)?source.invoices:[]).filter(record),customCategories:normalizeCustomCategories(source.customCategories)}}
@@ -279,7 +280,7 @@ function setView(view) {
   toggle?.setAttribute('aria-label', 'Open menu');
   render();
 }
-function renderBase(){let syncedCompleted=false;for(const project of db.projects){if(project.installationProgress?.stage==='Completed'&&project.status!=='Completed'){project.status='Completed';syncedCompleted=true}}if(syncedCompleted)saveState();document.querySelector('#project-count').textContent=db.projects.length;if (currentView === 'today') return;const root=document.querySelector('#app-content');root.innerHTML=currentView==='home'?homeView():currentView==='projects'?projectsView():currentView==='catalog'?catalogView():billingView();}
+function renderBase(){let syncedCompleted=false;for(const project of db.projects){if(project.installationProgress?.stage==='Completed'&&project.status!=='Completed'){project.status='Completed';syncedCompleted=true}}if(syncedCompleted)saveState();document.querySelector('#project-count').textContent=db.projects.length;if (currentView === 'today') return;const root=document.querySelector('#app-content');root.innerHTML=currentView==='home'?homeView():currentView==='projects'?projectsView():currentView==='catalog'?catalogView():billingView();if(currentView==='projects')filterProjects();}
 function homeView(){const personal=window.sunwiseDashboardGreeting(activeInstaller?.name),greeting=esc(personal.greeting),date=esc(personal.date);const active=db.projects.filter(p=>p.status==='In progress').length;const quotes=db.projects.filter(p=>['Quote ready','Awaiting acceptance'].includes(p.status)).length;const invoices=activeInvoices();const outstanding=invoices.reduce((sum,invoice)=>sum+Math.max(0,Number(invoice.amount)-Number(invoice.paid||0)),0);const revenue=invoices.reduce((sum,invoice)=>sum+Number(invoice.paid||0),0);const latest=[...db.projects].sort((a,b)=>(b.created||'').localeCompare(a.created||'')).slice(0,4);return `${pageHead(date,greeting,'Track your solar projects, quotes and payments.',`<div class="inline-actions"><button class="button-secondary" data-view="today">View today’s tasks</button><button class="button-primary" data-action="new-project"><span>＋</span> New project</button></div>`)}
   <div class="stats-grid"><div class="stat-card"><div class="stat-top">Active projects <span class="stat-icon">▤</span></div><div class="stat-value">${active.toString().padStart(2,'0')}</div><div class="stat-note"><span class="positive">${quotes} quotes</span> waiting for a decision</div></div><div class="stat-card"><div class="stat-top">Outstanding balance <span class="stat-icon">₦</span></div><div class="stat-value">${money(outstanding)}</div><div class="stat-note">Across ${invoices.filter(invoice=>Number(invoice.paid||0)<Number(invoice.amount)).length} open invoices</div></div><div class="stat-card"><div class="stat-top">Payments recorded <span class="stat-icon">↗</span></div><div class="stat-value">${money(revenue)}</div><div class="stat-note"><span class="positive">${invoices.length} current invoices</span></div></div><div class="stat-card"><div class="stat-top">Projects <span class="stat-icon">▤</span></div><div class="stat-value">${db.projects.length.toString().padStart(2,'0')}</div><div class="stat-note">Across all project stages</div></div></div>
   <div class="dashboard-grid"><section class="panel"><div class="panel-head"><div><div class="panel-title">Recent projects</div><div class="panel-subtitle">Keep an eye on your latest customer work</div></div><button class="link-button" data-view="projects">View all projects →</button></div><div class="project-list"><div class="project-row header-row"><span>Project</span><span>Customer</span><span>Status</span><span>Quote value</span><span></span></div>${latest.length?latest.map(projectRow).join(''):`<div class="empty-state">No projects yet. Start with your first customer survey.</div>`}</div></section>
@@ -323,8 +324,36 @@ function toast(message, error = false, state = error ? 'failure' : 'success') {
 }
 document.addEventListener('click',e=>{const view=e.target.closest('[data-view]');if(view){setView(view.dataset.view);return}const act=e.target.closest('[data-action]');if(!act)return;const a=act.dataset.action;if(a==='new-project')newProjectModal();if(a==='stage-balance-invoice')stagedInvoiceModal(act.dataset.id,true);if(a==='close-modal')closeModal();if(a==='back-modal')backModal();if(a==='backdrop-close'&&e.target===act)closeModal();if(a==='add-appliance'){const list=document.querySelector('.appliance-list');list?.insertAdjacentHTML('beforeend',applianceRow({},list.children.length));updateSizing()}if(a==='remove-appliance'){act.closest('.appliance-item')?.remove();updateSizing()}if(a==='open-project')openProject(act.dataset.id);if(a==='detail-tab'){detailTab=act.dataset.tab;renderProjectModal(findProject(detailProjectId))}if(a==='customer-preview')customerPreview(act.dataset.id);if(a==='accept-quote')acceptQuote(act.dataset.id);if(a==='mark-complete'){const p=findProject(act.dataset.id);if(p){p.status='Completed';p.updated='Today';saveState('Project marked complete.');closeModal();render()}}if(a==='add-equipment')addEquipmentModal();if(a==='record-payment')paymentModal(act.dataset.id);if(a==='confirm-payment'){const form=document.querySelector('#payment-form');if(form&&form.reportValidity())recordPayment(form)}if(a==='learn')toast('Create a project, review the system estimate, then share the quote preview.');});
 document.addEventListener('submit',e=>{if(e.target.id==='new-project-form'){e.preventDefault();createProject(e.target)}if(e.target.id==='payment-form'){e.preventDefault();recordPayment(e.target)}if(e.target.id==='equipment-form'){e.preventDefault();saveEquipment(e.target)}});
-document.addEventListener('input',e=>{if(e.target.closest('#new-project-form'))updateSizing();if(e.target.id==='project-search'){projectQuery=e.target.value;const pos=e.target.selectionStart;render();const input=document.querySelector('#project-search');input.focus();input.setSelectionRange(pos,pos)}if(e.target.id==='catalog-search')filterCatalog()});
-document.addEventListener('change',e=>{if(e.target.id==='project-filter'){const v=e.target.value;document.querySelectorAll('.data-table tbody tr').forEach(r=>r.style.display=!v||r.textContent.includes(v)?'':'none')}if(e.target.id==='catalog-filter')filterCatalog()});
+document.addEventListener('input', event => {
+  if (event.target.closest('#new-project-form')) updateSizing();
+  if (event.target.id === 'project-search') {
+    projectQuery = event.target.value;
+    filterProjects();
+  }
+  if (event.target.id === 'catalog-search') filterCatalog();
+});
+document.addEventListener('change', event => {
+  if (event.target.id === 'project-filter') {
+    projectStatus = event.target.value;
+    filterProjects();
+  }
+  if (event.target.id === 'catalog-filter') filterCatalog();
+});
+
+function filterProjects() {
+  const query = projectQuery.trim().toLowerCase();
+  const rows = document.querySelectorAll('#project-results [data-project-search]');
+  let visible = 0;
+  for (const row of rows) {
+    row.hidden = !row.dataset.projectSearch.includes(query)
+      || Boolean(projectStatus && row.dataset.projectStatus !== projectStatus);
+    if (!row.hidden) visible++;
+  }
+  const count = document.getElementById('project-result-count');
+  if (count) count.textContent = visible === rows.length ? `${visible} projects` : `${visible} of ${rows.length} projects`;
+  const empty = document.getElementById('project-no-results');
+  if (empty) empty.hidden = visible > 0;
+}
 function filterCatalog(){
   const grid=document.getElementById('catalog-grid');
   if(!grid)return;
@@ -562,7 +591,33 @@ document.addEventListener('click',e=>{const b=e.target.closest('[data-action]');
 document.addEventListener('submit',e=>{if(e.target.id==='invoice-revision-form'){e.preventDefault();saveInvoiceRevision(e.target)}});
 
 function projectRow(p){return `<div class="project-row clickable-project-row" data-action="open-project" data-id="${p.id}" data-project-id="${p.id}" tabindex="0" aria-label="Open project ${esc(p.name)}"><div><div class="project-name">${esc(p.name)}</div><div class="project-meta">${esc(p.city)}, ${esc(p.state)} · Updated ${esc(p.updated||'Today')}</div>${offlineSyncStatus(p)}</div><div class="customer-cell">${esc(p.customer)}</div><div>${pill(p.status)}${offlineSyncStatus(p)}</div><div class="money-cell">${money(projectTotal(p))}</div><button class="arrow-button" data-action="open-project" data-id="${p.id}" aria-label="Open project">›</button></div>`}
-function projectsView(){const list=db.projects.filter(p=>`${p.name} ${p.customer} ${p.city}`.toLowerCase().includes(projectQuery.toLowerCase()));return `${pageHead('WORKSPACE','Projects','Manage customer surveys, system designs, and quotations.',`<button class="button-primary" data-action="new-project">＋ New project</button>`)}<div class="section-toolbar"><label class="search-box">⌕ <input id="project-search" placeholder="Search projects or customers" value="${esc(projectQuery)}" /></label><select class="filter-select" id="project-filter"><option value="">All statuses</option>${['Quote ready','Awaiting acceptance','Awaiting installer review','In progress','Completed'].map(s=>`<option>${s}</option>`).join('')}</select><span class="spacer"></span><span class="muted" style="font-size:10px">${list.length} projects</span></div><section class="panel table-panel"><div class="table-scroll"><table class="data-table"><thead><tr><th>Project</th><th>Customer</th><th>Location</th><th>System size</th><th>Status</th><th>Quote value</th><th></th></tr></thead><tbody>${list.map(p=>`<tr class="clickable-project-row" data-action="open-project" data-id="${p.id}" data-project-id="${p.id}" tabindex="0" aria-label="Open project ${esc(p.name)}"><td class="table-strong">${esc(p.name)}${offlineSyncStatus(p)}</td><td>${esc(p.customer)}</td><td>${esc(p.city)}, ${esc(p.state)}</td><td>${p.design?.inverter||'—'} kVA · ${p.design?.battery||'—'} kWh</td><td>${pill(p.status)}${offlineSyncStatus(p)}</td><td class="money-strong">${money(projectTotal(p))}</td><td><button class="arrow-button" data-action="open-project" data-id="${p.id}" aria-label="Open project">›</button></td></tr>`).join('')||`<tr><td colspan="7" class="empty-state">No matching projects.</td></tr>`}</tbody></table></div></section>`}
+function projectsView() {
+  const statuses = [...new Set(db.projects.map(project => project.status).filter(Boolean))].sort();
+  if (projectStatus && !statuses.includes(projectStatus)) statuses.push(projectStatus);
+  const options = statuses.map(status => `<option${status === projectStatus ? ' selected' : ''}>${esc(status)}</option>`).join('');
+  const rows = db.projects.map(project => {
+    const search = [project.name, project.customer, project.city, project.state].filter(Boolean).join(' ').toLowerCase();
+    return `<tr class="clickable-project-row" data-action="open-project" data-id="${esc(project.id)}" data-project-id="${esc(project.id)}" data-project-search="${esc(search)}" data-project-status="${esc(project.status || '')}" tabindex="0" aria-label="Open project ${esc(project.name)}">
+      <td class="table-strong" data-label="Project">${esc(project.name)}${offlineSyncStatus(project)}</td>
+      <td data-label="Customer">${esc(project.customer)}</td>
+      <td data-label="Location">${esc(project.city)}, ${esc(project.state)}</td>
+      <td data-label="System size">${project.design?.inverter || '—'} kVA · ${project.design?.battery || '—'} kWh</td>
+      <td data-label="Status">${pill(project.status)}</td>
+      <td class="money-strong" data-label="Quote value">${money(projectTotal(project))}</td>
+      <td data-label="Open project"><button class="arrow-button" data-action="open-project" data-id="${esc(project.id)}" aria-label="Open ${esc(project.name)}">›</button></td>
+    </tr>`;
+  }).join('');
+  return `${pageHead('', 'Projects', 'Open a survey, quote or installation.', '<button class="button-primary" data-action="new-project">＋ New project</button>')}
+    <div class="section-toolbar">
+      <label class="search-box">⌕ <input id="project-search" aria-label="Search projects" placeholder="Search projects, customers or locations" value="${esc(projectQuery)}"></label>
+      <select class="filter-select" id="project-filter" aria-label="Filter by project status"><option value="">All statuses</option>${options}</select>
+      <span class="spacer"></span><span class="muted" id="project-result-count" aria-live="polite"></span>
+    </div>
+    <section class="panel table-panel"><div class="table-scroll"><table class="data-table projects-table">
+      <thead><tr><th>Project</th><th>Customer</th><th>Location</th><th>System size</th><th>Status</th><th>Quote value</th><th></th></tr></thead>
+      <tbody id="project-results">${rows}<tr id="project-no-results" hidden><td colspan="7" class="empty-state">${rows ? 'No projects match your search and status.' : 'Start with a new site survey.'}</td></tr></tbody>
+    </table></div></section>`;
+}
 function linkedCatalogItem(item){return db.catalog.find(e=>e.id===item.catalogId)||db.catalog.find(e=>`${e.brand} ${e.name}`===item.label||item.label.startsWith(`${e.brand} ${e.name}`))}
 function updateQuoteEditor(){const rows=[...document.querySelectorAll('.quote-edit-row')];let total=0;for(const row of rows){const qty=+row.querySelector('[name=quote-qty]').value||0,price=+row.querySelector('[name=quote-price]').value||0;total+=qty*price;const id=row.querySelector('[name=quote-product]').value,product=db.catalog.find(x=>x.id===id),p=findProject(document.querySelector('[name=projectId]')?.value);let warning='';if(product&&p){if(product.category==='Inverter'&&product.capacity<p.design.inverter)warning=`Below ${p.design.inverter} kVA design recommendation`;if(product.category==='Battery'&&product.capacity*qty<p.design.battery)warning=`Increase quantity to cover ${p.design.battery} kWh`;if(product.category==='Solar panel'&&product.capacity*qty<p.design.pv*1000)warning=`Increase quantity to cover ${p.design.pv} kW`}const slot=row.querySelector('.quote-row-warning');if(slot)slot.textContent=warning}const out=document.querySelector('#quote-edit-total');if(out)out.textContent=money(total)}
 

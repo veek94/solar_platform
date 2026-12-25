@@ -31,3 +31,32 @@ test('Overview shows the active invoice balance and counts carried payments once
   assert.match(html, /2 current invoices/);
   assert.match(html, /data-view="today"/);
 });
+
+test('project search and exact status filters update the same list without rebuilding it', () => {
+  const source = fs.readFileSync(path.join(__dirname, '..', 'app.js'), 'utf8');
+  const filter = /^function filterProjects\(\) \{[\s\S]*?^\}/m.exec(source)?.[0];
+  assert.ok(filter);
+  const rows = [
+    { dataset: { projectSearch: 'north estates lagos', projectStatus: 'Completed' } },
+    { dataset: { projectSearch: 'north solar lagos', projectStatus: 'Customer accepted' } },
+    { dataset: { projectSearch: 'east solar abuja', projectStatus: 'Customer accepted' } }
+  ];
+  const count = {};
+  const empty = {};
+  const context = {
+    projectQuery: ' North ',
+    projectStatus: 'Customer accepted',
+    document: {
+      querySelectorAll: () => rows,
+      getElementById: id => id === 'project-no-results' ? empty : count
+    }
+  };
+  const applyFilters = vm.runInNewContext(filter + '\nfilterProjects;', context);
+  applyFilters();
+  assert.deepEqual(rows.map(row => row.hidden), [true, false, true]);
+  assert.equal(count.textContent, '1 of 3 projects');
+  assert.equal(empty.hidden, true);
+  context.projectQuery = 'Missing project';
+  applyFilters();
+  assert.equal(empty.hidden, false);
+});

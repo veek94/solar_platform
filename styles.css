@@ -512,3 +512,6 @@ a.text-button{text-decoration:none;display:inline-block}
 .page-head .eyebrow:empty {
   display: none;
 }
+.projects-table tr[hidden] {
+  display: none !important;
+}

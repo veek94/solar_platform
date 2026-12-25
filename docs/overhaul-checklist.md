@@ -6,8 +6,11 @@ The main installer workflow runs from site survey to sizing, inventory-based quo
 
 - **Overview and navigation.** Overview now links directly to the Today action list. Revenue and balance cards use current invoices, so a revised invoice and its replacement are counted once. The collected total is labeled “Payments recorded” because it is cumulative. One navigation click renders one view.
 - **Today.** Customer replies, invoice actions and reminders precede the inboxes. Device-only workspaces show local actions without empty server-only panels. WhatsApp review links accept encoded message IDs and bring the correct message into view. Responses for a previous installer or a detached view are ignored.
+- **Projects.** Search and status filters work together, keep focus in the search box and retain the filter when the workspace refreshes. The project table uses stacked cards on mobile.
 - **Public calculator.** Changing any sizing input clears the previous estimate and its lead link. A response to an earlier set of inputs is discarded.
-- **Page weight.** Removed 55 unreferenced legacy implementations from `app.js`. The application bundle moved from 392,720 to 323,527 bytes. The gzip estimate moved from 91,918 to 80,250 bytes using Node gzip with default settings. This measures one script, and live load times remain to be measured.
+- **Page weight.** Removed 55 unreferenced legacy implementations from `app.js`. Comparing the committed baseline with the updated source using LF line endings, the script went from 391,426 to 325,045 bytes. The gzip estimate went from 91,823 to 80,723 bytes using Node gzip with default settings. Live load times remain to be measured.
+
+The local workspace and both public sizing modes returned successful HTTP responses. The first pass full suite reported 450 passes, four skips and one failure in the existing two-process IP throttle test. The throttle test passed on its own rerun. Focused tests for the added project filters, the invoice totals, the calculator and Today passed. Production, on-device browsing and database integration remain separate acceptance checks.
 
 ## P0 for an invite-only beta
 
