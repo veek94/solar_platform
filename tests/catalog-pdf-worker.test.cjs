@@ -64,6 +64,16 @@ test('18.5 MB PDF keeps page order and resumes with smaller requests after a tok
   assert.deepEqual(events.flatMap(e => e.items || []), [0,1,2,3,4,5,6,7,8]);
 });
 
+test('an incomplete PDF batch is retried in smaller page ranges', async () => {
+  const { events, requests, delays } = await run(await fixture(5), [
+    { code: 'catalog_preview_incomplete', error: 'Incomplete preview.' }
+  ]);
+  assert.equal(events.at(-1).done, true, events.at(-1).error);
+  assert.deepEqual(requests, [[0,1,2,3], [0,1], [2,3], [4]]);
+  assert.deepEqual(delays, []);
+  assert.deepEqual(events.flatMap(event => event.items || []), [0,1,2,3,4]);
+});
+
 test('PDF import stops on quota, resumes at the next page, and bounds token retries', async () => {
   const bytes = await fixture(6);
   const stopped = await run(bytes, [null, { code: 'provider_quota', error: 'quota' }]);

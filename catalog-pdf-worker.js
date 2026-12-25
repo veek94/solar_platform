@@ -48,6 +48,10 @@ async function prepare({ file, installerId, start }) {
     try {
       result = await submit(chunk, name, installerId);
     } catch (error) {
+      if (error.code === 'catalog_preview_incomplete' && count > 1) {
+        batchSize = Math.ceil(count / 2);
+        continue;
+      }
       const seconds = error.retryAfterSeconds || 60;
       if (error.code !== 'catalog_token_limit' || seconds > 90 || retries >= 2) throw error;
       retries++;

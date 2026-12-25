@@ -4094,7 +4094,7 @@ async function handleApi(req, res) {
         if (error.providerStatus === 404) return json(res, 503, { error: 'The configured AI model is unavailable. Check OPENAI_MODEL in the hosting environment.' });
         if (error.providerStatus === 400 || error.providerStatus === 413 || error.providerStatus === 422) return json(res, 422, { error: 'The AI provider could not process these files. Try clearer, smaller images or export the supplier list as PDF or CSV.' });
         if (error.providerStatus >= 500) return json(res, 503, { error: 'The AI provider is temporarily unavailable. Please try the import again shortly.' });
-        if (error.providerIncomplete) return json(res, 502, { error: 'The AI returned an incomplete catalog preview. Try clearer files or split a large supplier list into smaller files.' });
+        if (error.providerIncomplete) return json(res, 502, { code: 'catalog_preview_incomplete', error: 'The AI returned an incomplete catalog preview. Try clearer files or split a large supplier list into smaller files.' });
         if (error.providerMalformedOutput) return json(res, 502, { error: 'The AI returned an unreadable catalog preview. Try splitting a large supplier list into smaller files.' });
         if (error.providerFailed) return json(res, 502, { error: 'The AI could not finish reading these files. Try clearer images or smaller documents.' });
         return json(res, 502, { error: 'Catalog extraction could not be completed. Check the files and try again, or use clearer JPG/PNG images or PDF/CSV exports.' });

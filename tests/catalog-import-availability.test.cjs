@@ -36,7 +36,7 @@ test('configured AI keeps the multi-file picker and consent', async () => {
   assert.match(form, /name="consent" required/);
 });
 
-function importHarness() {
+function importHarness(failures = []) {
   const calls = [], forms = [], submits = [], changes = [];
   let pause = true;
   const context = {
@@ -64,6 +64,8 @@ function importHarness() {
     async fetch(url, options) {
       const body = JSON.parse(options.body);
       calls.push([url, body.files?.map(file => file.name).join(',')]);
+      const failure = failures.shift();
+      if (failure) return { ok: false, json: async () => failure };
       return { ok: true, json: async () => ({ items: [], rows: [{ rowNumber: 2, status: 'added', reviewNote: 'Check label' }] }) };
     },
     showModal: (...args) => forms.push(args)
@@ -89,6 +91,23 @@ test('mixed import batches both images separately and resumes the PDF without re
   assert.match(h.status.textContent, /page 5/);
   await h.submit();
   assert.deepEqual(h.calls, [['/api/catalog/import-preview','list.jpeg'],['/api/catalog/import-preview','list2.jpeg'],['sample.pdf',0],['sample.pdf',4]]);
+  assert.equal(h.forms[0]?.[0], 'Review catalog import', h.status.textContent);
+});
+
+test('an incomplete combined preview splits the group and keeps completed files on retry', async () => {
+  const h = importHarness([
+    { code: 'catalog_preview_incomplete' },
+    null,
+    { code: 'catalog_token_limit', error: 'Wait 24 hours.' }
+  ]);
+  await h.select(['list.jpeg', 'list2.jpeg'].map(name => ({ name, size: 10 })));
+  h.form.elements.consent.checked = true;
+  await h.submit();
+  assert.match(h.status.textContent, /Wait 24 hours/);
+  await h.submit();
+  assert.deepEqual(h.calls.map(([, names]) => names), [
+    'list.jpeg,list2.jpeg', 'list.jpeg', 'list2.jpeg', 'list2.jpeg'
+  ]);
   assert.equal(h.forms[0]?.[0], 'Review catalog import', h.status.textContent);
 });
 

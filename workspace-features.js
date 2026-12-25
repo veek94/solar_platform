@@ -207,12 +207,12 @@
       openSupplierPriceImportModal('Could not check AI availability. You can still use the CSV preview when connected.');
       return;
     }
-    showModal('Import supplier files', 'Select price lists and technical datasheets together. Sunwise prepares one preview. Check for duplicate models across batches before applying changes.', `<form id="catalog-import-form"><label class="form-field"><span>Price lists and datasheets</span><input type="file" name="importFiles" multiple accept=".pdf,.jpg,.jpeg,.png,.webp,.xlsx,.docx,.csv,application/pdf,image/jpeg,image/png,image/webp"><small>Choose up to 8 PDF, JPG, JPEG, PNG, WebP, Excel (.xlsx), Word (.docx), or CSV files at once.</small></label><small class="auth-hint">Up to 24 MB combined. Each PDF is read in batches of up to four pages. When you include a PDF, Sunwise reads each accompanying file separately. Each batch uses your AI allowance. For a free price preview, select a Sunwise supplier CSV by itself.</small><p role="status" aria-live="polite"></p><label class="ai-data-consent"><input type="checkbox" name="consent" required><span>I approve sending these supplier files and their extracted text to the configured AI provider to prepare an import preview. To avoid duplicate extraction charges, identical requests may be cached for up to 24 hours in this encrypted workspace. Results are not applied to inventory unless I choose Apply. Catalog details such as purchase prices are confidential; review the privacy terms before continuing.</span></label><p class="notice">Review product names, sizes, extracted values, prices, and source documents before applying updates. Possible matches are marked for your confirmation.</p></form>`, '<button class="button-quiet" data-action="close-modal">Cancel</button><button class="button-primary" type="submit" form="catalog-import-form">Prepare import preview</button>', true);
+    showModal('Import supplier files', 'Select price lists and technical datasheets together. Sunwise prepares one preview. Check for duplicate models across batches before applying changes.', `<form id="catalog-import-form"><label class="form-field"><span>Price lists and datasheets</span><input type="file" name="importFiles" multiple accept=".pdf,.jpg,.jpeg,.png,.webp,.xlsx,.docx,.csv,application/pdf,image/jpeg,image/png,image/webp"><small>Choose up to 8 PDF, JPG, JPEG, PNG, WebP, Excel (.xlsx), Word (.docx), or CSV files at once.</small></label><small class="auth-hint">Up to 24 MB combined. Each PDF is read in batches of up to four pages. When you include a PDF, Sunwise reads each accompanying file separately. If a combined preview is incomplete, Sunwise reads smaller groups and shows the results together. Each request uses your AI allowance. For a free price preview, select a Sunwise supplier CSV by itself.</small><p role="status" aria-live="polite"></p><label class="ai-data-consent"><input type="checkbox" name="consent" required><span>I approve sending these supplier files and their extracted text to the configured AI provider to prepare an import preview. To avoid duplicate extraction charges, identical requests may be cached for up to 24 hours in this encrypted workspace. Results are not applied to inventory unless I choose Apply. Catalog details such as purchase prices are confidential; review the privacy terms before continuing.</span></label><p class="notice">Review product names, sizes, extracted values, prices, and source documents before applying updates. Possible matches are marked for your confirmation.</p></form>`, '<button class="button-quiet" data-action="close-modal">Cancel</button><button class="button-primary" type="submit" form="catalog-import-form">Prepare import preview</button>', true);
   }
   function previewSinglePdf(form, state, report) {
     const file = state.file;
     return new Promise((resolve, reject) => {
-      const worker = new Worker('/catalog-pdf-worker.js?v=1');
+      const worker = new Worker('/catalog-pdf-worker.js?v=2');
       const observer = new MutationObserver(() => {
         if (!form.isConnected) finish('Import cancelled.');
       });
@@ -248,20 +248,23 @@
     const previous = form.batchProgress;
     if (!previous || previous.installerId !== installerId || previous.files.length !== files.length ||
         files.some((file, i) => file !== previous.files[i])) {
+      const pdfs = files.filter(file => /\.pdf$/i.test(file.name));
+      const others = files.filter(file => !/\.pdf$/i.test(file.name));
       form.batchProgress = {
         files, installerId,
-        pdfs: files.filter(file => /\.pdf$/i.test(file.name)).map(file => ({ file, installerId, start: 0, items: [] })),
-        others: files.filter(file => !/\.pdf$/i.test(file.name)), otherResults: []
+        pdfs: pdfs.map(file => ({ file, installerId, start: 0, items: [] })),
+        groups: pdfs.length ? others.map(file => [file]) : [others],
+        otherResults: []
       };
     }
     const batch = form.batchProgress;
     const checkForm = () => {
       if (!form.isConnected || installerId !== activeInstaller?.id) throw new Error('Reopen the inventory import to continue.');
     };
-    // Keep existing cross-file matching for non-PDF imports. A mixed
-    // catalogue can contain dense price sheets, so process each separately.
-    const groups = batch.pdfs.length ? batch.others.map(file => [file]) : [batch.others];
-    for (const group of groups.slice(batch.otherResults.length)) {
+    while (batch.otherResults.length < batch.groups.length) {
+      checkForm();
+      const index = batch.otherResults.length;
+      const group = batch.groups[index];
       report(`Reading ${group.map(file => file.name).join(', ')}…`);
       const uploads = await Promise.all(group.map(async file => ({
         role: 'combined', name: file.name, contentType: file.type, data: await fileBase64(file)
@@ -270,6 +273,11 @@
       const response = await fetch('/api/catalog/import-preview', { method: 'POST', credentials: 'same-origin',
         headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ installerId, files: uploads, consent: true }) });
       const result = await response.json();
+      if (result.code === 'catalog_preview_incomplete' && !response.ok && group.length > 1) {
+        const middle = Math.ceil(group.length / 2);
+        batch.groups.splice(index, 1, group.slice(0, middle), group.slice(middle));
+        continue;
+      }
       if (!response.ok) throw new Error(result.error || 'Could not prepare the catalog import.');
       batch.otherResults.push(result);
     }
@@ -569,9 +577,9 @@
         if (!form.isConnected) return;
         const batch = form.batchProgress;
         const pending = batch?.pdfs.find(pdf => !pdf.complete);
-        const resume = pending && (batch.otherResults.length || batch.pdfs.some(pdf => pdf.start > 0));
-        const next = resume && batch.others[batch.otherResults.length];
-        const target = next ? next.name : pending ? `${pending.file.name} at page ${pending.start + 1}` : '';
+        const resume = batch && (batch.otherResults.length > 0 || batch.pdfs.some(pdf => pdf.start > 0));
+        const next = batch?.groups[batch.otherResults.length];
+        const target = next ? next.map(file => file.name).join(', ') : pending ? `${pending.file.name} at page ${pending.start + 1}` : '';
         report(resume ? `${error.message} Retry in this window to resume ${target}.` : error.message);
       } finally {
         finish();
