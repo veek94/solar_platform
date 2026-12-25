@@ -46,11 +46,11 @@ test('Today render adds accepted-quote and invoice actions with reviewable Whats
     window,
     document: {
       querySelector: selector => selector === '#new-project-form' ? projectForm : ({ '#app-content': appContent, '#crumb-current': crumb, '#today-count': badge, '#today-whatsapp-inbox': inboxSlot, '.share-link-output': shareOutput })[selector] || null,
-      getElementById: id => id === 'whatsapp-message-wamid.survey-message-auto' ? linkedDraftCard : null,
+      getElementById: id => id === 'whatsapp-message-wamid.survey-message-auto==' ? linkedDraftCard : null,
       addEventListener(type, handler) { if (type === 'click') clickHandlers.push(handler); },
       createElement: () => ({ className: '', innerHTML: '', textContent: '' })
     },
-    location: { hash: '#whatsapp-draft=wamid.survey-message-auto', pathname: '/workspace', search: '' },
+    location: { hash: '#whatsapp-draft=wamid.survey-message-auto%3D%3D', pathname: '/workspace', search: '' },
     history: { state: null, replaceState(_state, _title, url) { replacedHistoryUrl = url; } },
     setTimeout, clearTimeout,
     db,
@@ -86,7 +86,7 @@ test('Today render adds accepted-quote and invoice actions with reviewable Whats
         { id: 'wamid.survey-message-one', message: 'Two freezers on backup', receivedAt: '2026-12-16T10:00:00.000Z', status: 'new', acknowledgementStatus: 'delivered', surveyDraft: null, commandDraft: { answer: 'I can open your project for review.', action: { type: 'open_project', projectId: 'accepted-1', view: null, label: 'Open Accepted install', channel: 'whatsapp' }, createdAt: '2026-12-16T10:00:01.000Z', expiresAt: '2026-12-16T10:15:01.000Z', replyStatus: 'delivered' } },
         { id: 'wamid.survey-message-failed', message: 'Please confirm receipt', receivedAt: '2026-12-16T10:02:00.000Z', status: 'new', acknowledgementStatus: 'failed', canRetryAcknowledgement: true, surveyDraft: null },
         { id: 'wamid.survey-message-two', message: 'Each freezer is 300 watts', receivedAt: '2026-12-16T10:01:00.000Z', status: 'new', surveyDraft: null },
-        { id: 'wamid.survey-message-auto', message: 'One freezer for the shop', receivedAt: '2026-12-16T10:03:00.000Z', status: 'new', autoSurveyDraft: { status: 'complete', replyStatus: 'delivered' }, surveyDraft: { draft: { customerName: null, customerPhone: null, projectName: null, address: null, city: null, state: null, backupWindow: { start: 18, end: 6 }, appliances: [] }, missing: ['Freezer wattage'], sourceMessageCount: 1 } },
+        { id: 'wamid.survey-message-auto==', message: 'One freezer for the shop', receivedAt: '2026-12-16T10:03:00.000Z', status: 'new', autoSurveyDraft: { status: 'complete', replyStatus: 'delivered' }, surveyDraft: { draft: { customerName: null, customerPhone: null, projectName: null, address: null, city: null, state: null, backupWindow: { start: 18, end: 6 }, appliances: [] }, missing: ['Freezer wattage'], sourceMessageCount: 1 } },
         { id: 'wamid.survey-message-window-unknown', message: 'One freezer; backup needed', receivedAt: '2026-12-16T10:04:00.000Z', status: 'new', surveyDraft: { draft: { customerName: null, customerPhone: null, projectName: null, address: null, city: null, state: null, backupWindow: { start: null, end: null }, appliances: [] }, missing: ['backup window start and end'], sourceMessageCount: 1 } }
       ]
     }) }),
@@ -107,10 +107,10 @@ test('Today render adds accepted-quote and invoice actions with reviewable Whats
   assert.match(appContent.innerHTML, /Draft WhatsApp reminder/);
   assert.match(appContent.innerHTML, /Sunwise drafts/);
   assert.match(appContent.innerHTML, /id="today-agent-drafts"/);
-  assert.match(appContent.innerHTML, /Review, edit, and explicitly save prepared quotation changes/);
   assert.match(appContent.innerHTML, /WhatsApp messages/);
   assert.match(appContent.innerHTML, /id="today-whatsapp-inbox"/);
-  assert.match(appContent.innerHTML, /They never create or edit a quote automatically/);
+  assert.ok(appContent.innerHTML.indexOf('Your action list') < appContent.innerHTML.indexOf('Sunwise drafts'));
+  assert.ok(appContent.innerHTML.indexOf('Your action list') < appContent.innerHTML.indexOf('WhatsApp messages'));
   assert.match(appContent.innerHTML, /https:\/\/wa\.me\/08035550183\?text=/);
   assert.equal(crumb.textContent, 'Today');
   assert.equal(badge.textContent, '2');
@@ -127,6 +127,7 @@ test('Today render adds accepted-quote and invoice actions with reviewable Whats
   assert.match(inboxSlot.innerHTML, /Backup window stated: 18:00–06:00/);
   assert.match(inboxSlot.innerHTML, /Backup window not stated/);
   assert.match(inboxSlot.innerHTML, /AI survey drafts and command suggestions/);
+  assert.match(inboxSlot.innerHTML, /No project, quote, or invoice is created or sent automatically/);
   assert.match(inboxSlot.innerHTML, /Sunwise response · review required/);
   assert.match(inboxSlot.innerHTML, /Ask Sunwise about this message/);
 
@@ -135,7 +136,7 @@ test('Today render adds accepted-quote and invoice actions with reviewable Whats
   assert.equal(commandActionOpened.messageId, 'wamid.survey-message-one');
   assert.equal(commandActionOpened.action.type, 'open_project');
 
-  const draftButton = { dataset: { id: 'wamid.survey-message-auto' } };
+  const draftButton = { dataset: { id: 'wamid.survey-message-auto==' } };
   assert.ok(window.__sunwiseWhatsAppSurveyDrafts?.[draftButton.dataset.id]);
   await clickHandlers[0]({ target: { closest: selector => selector === '[data-action="use-whatsapp-survey-draft"]' ? draftButton : null } });
   assert.deepEqual(toastMessages, []);
@@ -148,4 +149,10 @@ test('Today render adds accepted-quote and invoice actions with reviewable Whats
   handlers.renderProjectModal(db.projects[0]);
   assert.match(shareOutput.html, /Share via WhatsApp/);
   assert.match(shareOutput.html, /review and send/);
+
+  context.activeInstaller = null;
+  context.apiMode = false;
+  handlers.render();
+  assert.match(appContent.innerHTML, /Create invoice for accepted quote/);
+  assert.doesNotMatch(appContent.innerHTML, /today-whatsapp-inbox|today-agent-drafts|today-lead-offers/);
 });

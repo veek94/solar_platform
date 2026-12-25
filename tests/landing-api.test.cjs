@@ -57,7 +57,7 @@ test('landing API renders configured proof and pricing and records real funnel m
     assert.match(pageHtml, /id="public-sizing-form"/);
     assert.match(pageHtml, /id="sample-quote-download"/);
     assert.match(pageHtml, /Download sample quote PDF/);
-    assert.match(pageHtml, /src="\/landing\.js\?v=3"/);
+    assert.match(pageHtml, /src="\/landing\.js\?v=\d+"/);
     assert.match(pageHtml, /Freezer · 2 fans · TV · 4 lights/);
     assert.ok(pageHtml.indexOf('/shared/sample-project.js?v=1') < pageHtml.indexOf('/landing.js'));
     const sampleScriptResponse = await fetch(`${url}/shared/sample-project.js?v=1`);

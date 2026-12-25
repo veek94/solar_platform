@@ -8,8 +8,16 @@
   let linkedWhatsAppDraftId = '';
   let linkedWhatsAppDraftTimer = null;
   let linkedWhatsAppDraftAttempts = 0;
+  function linkedMessageId(hash) {
+    const encoded = /^#whatsapp-(?:draft|command)=(.{1,620})$/.exec(hash)?.[1];
+    if (!encoded) return '';
+    try {
+      const id = decodeURIComponent(encoded);
+      return /^wamid\.[A-Za-z0-9._~+/=-]{8,200}$/.test(id) ? id : '';
+    } catch { return ''; }
+  }
   function openLinkedWhatsAppDraft() {
-    const id = location.hash.match(/^#whatsapp-(?:draft|command)=([A-Za-z0-9._-]{8,200})$/)?.[1] || '';
+    const id = linkedMessageId(location.hash);
     if (!id) { linkedWhatsAppDraftId = ''; linkedWhatsAppDraftAttempts = 0; return; }
     if (id !== linkedWhatsAppDraftId) { linkedWhatsAppDraftId = id; linkedWhatsAppDraftAttempts = 0; }
     if (!activeInstaller || portalMode) return;
@@ -18,7 +26,8 @@
     if (card) {
       clearTimeout(linkedWhatsAppDraftTimer);
       linkedWhatsAppDraftTimer = null;
-      card.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      card.focus?.({ preventScroll: true });
+      card.scrollIntoView({ behavior: window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth', block: 'center' });
       card.classList.add('is-linked-draft');
       history.replaceState(history.state, '', location.pathname + location.search);
       linkedWhatsAppDraftId = '';
@@ -47,6 +56,7 @@
     const today = window.SunwiseTodayQueue.lagosDate();
     const tasks = window.SunwiseTodayQueue.buildTodayQueue({ projects: db.projects, invoices: activeInvoices(), today });
     const urgentCount = tasks.filter(task => task.priority <= 1).length;
+    const connectedWorkspace = apiMode && activeInstaller;
     const actions = tasks.map(task => {
       const projectButton = task.projectId ? `<button type="button" class="button-quiet" data-action="open-project" data-id="${esc(task.projectId)}">Open project</button>` : '';
       const taskButton = task.kind === 'invoice-create'
@@ -64,12 +74,13 @@
       const tag = task.priority === 0 ? 'Needs response' : task.priority === 1 ? (task.kind === 'invoice-overdue' ? 'Overdue' : 'Due today') : task.priority === 2 ? 'Due soon' : 'Follow up';
       return `<article class="today-task"><div class="today-task-priority priority-${task.priority}">${esc(tag)}</div><div class="today-task-copy"><h2>${esc(task.title)}</h2><p>${esc(task.detail)}</p>${meta}</div><div class="today-task-actions">${taskButton}${messageButton}${projectButton}</div></article>`;
     }).join('');
-    return `${pageHead('WORKSPACE', 'Today', 'Customer follow-ups, invoices due, and the next project actions.', '<button class="button-primary" data-action="new-project">＋ New project</button>')}
-      <section class="today-summary"><div><span>Open actions</span><strong>${tasks.length}</strong></div><div><span>Needs attention today</span><strong>${urgentCount}</strong></div><small>Generated ${esc(dateLabel(today))} · reminders open as drafts for you to review</small></section>
+    const inboxPanels = connectedWorkspace ? `
       <section class="panel today-lead-offers-panel" id="today-lead-offers-panel" hidden><div class="panel-head"><div><div class="panel-title">Installer requests</div><div class="panel-subtitle">Customer contact details are shared only with the first installer who accepts a request.</div></div></div><div id="today-lead-offers"><div class="empty-state">Checking for matched installer requests…</div></div></section>
-      <section class="panel today-agent-drafts-panel"><div class="panel-head"><div><div class="panel-title">Sunwise drafts</div><div class="panel-subtitle">Review, edit, and explicitly save prepared quotation changes. Nothing is applied automatically.</div></div></div><div id="today-agent-drafts"><div class="empty-state">Loading saved drafts…</div></div></section>
-      <section class="panel today-whatsapp-panel"><div class="panel-head"><div><div class="panel-title">WhatsApp messages</div><div class="panel-subtitle">Messages from your verified business number appear here for review. They never create or edit a quote automatically.</div></div></div><div id="today-whatsapp-inbox" class="today-whatsapp-inbox"><div class="empty-state">Loading your WhatsApp inbox…</div></div></section>
-      <section class="panel today-queue-panel"><div class="panel-head"><div><div class="panel-title">Your action list</div><div class="panel-subtitle">Priority is based on customer replies and invoice due dates.</div></div></div><div class="today-queue">${actions || '<div class="empty-state">You are all caught up. New customer replies, quote follow-ups, and invoices due within three days will appear here.</div>'}</div></section>`;
+      <section class="panel today-agent-drafts-panel"><div class="panel-head"><h2 class="panel-title">Sunwise drafts</h2></div><div id="today-agent-drafts"><div class="empty-state">Loading saved drafts…</div></div></section>
+      <section class="panel today-whatsapp-panel"><div class="panel-head"><h2 class="panel-title">WhatsApp messages</h2></div><div id="today-whatsapp-inbox" class="today-whatsapp-inbox"><div class="empty-state">Loading your WhatsApp inbox…</div></div></section>` : '';
+    return `${pageHead('', 'Today', 'See who needs a reply and what’s due.', '<button class="button-primary" data-action="new-project">＋ New project</button>')}
+      <section class="today-summary"><div><span>Open actions</span><strong>${tasks.length}</strong></div><div><span>Needs attention today</span><strong>${urgentCount}</strong></div></section>
+      <section class="panel today-queue-panel"><div class="panel-head"><h2 class="panel-title">Your action list</h2></div><div class="today-queue">${actions || '<div class="empty-state">You’re all caught up.</div>'}</div></section>${inboxPanels}`;
   }
 
   function renderAgentDrafts(drafts) {
@@ -95,11 +106,14 @@
     const slot = document.querySelector('#today-agent-drafts');
     if (!slot || currentView !== 'today' || portalMode || !activeInstaller) return;
     if (!apiMode) { renderAgentDrafts([]); return; }
+    const installerId = activeInstaller.id;
     try {
       const response = await fetch('/api/agent/drafts', { credentials: 'same-origin', cache: 'no-store' });
+      if (activeInstaller?.id !== installerId || document.querySelector('#today-agent-drafts') !== slot) return;
       if (response.status === 403) { renderAgentDrafts([]); return; }
       const result = await response.json().catch(() => ({}));
       if (!response.ok) throw new Error(result.error || 'Saved drafts are unavailable.');
+      if (activeInstaller?.id !== installerId || document.querySelector('#today-agent-drafts') !== slot) return;
       renderAgentDrafts(result.drafts);
     } catch {
       if (slot.isConnected) slot.innerHTML = '<div class="empty-state">Saved drafts could not be loaded. Reopen Today to try again.</div>';
@@ -121,9 +135,11 @@
   async function refreshLeadOffers() {
     const slot = document.querySelector('#today-lead-offers');
     if (!slot || currentView !== 'today' || portalMode || !activeInstaller || !apiMode || leadRoutingUnavailable) return;
+    const installerId = activeInstaller.id;
     try {
       const response = await fetch('/api/installer/lead-offers', { credentials: 'same-origin', cache: 'no-store' });
       const result = await response.json().catch(() => ({}));
+      if (activeInstaller?.id !== installerId || document.querySelector('#today-lead-offers') !== slot) return;
       if (response.status === 404 && result.error) { leadRoutingUnavailable = true; renderLeadOffers([], false); return; }
       if (!response.ok) throw new Error(result.error || 'Installer requests are unavailable.');
       renderLeadOffers(result.offers, result.enabled !== false);
@@ -216,10 +232,13 @@
     const slot = document.querySelector('#today-whatsapp-inbox');
     if (!slot || currentView !== 'today' || portalMode || !activeInstaller) return;
     if (!apiMode) return renderWhatsAppInbox({ receiveConfigured: false, messages: [] });
+    const installerId = activeInstaller.id;
     try {
       const response = await fetch('/api/whatsapp/inbox', { credentials: 'same-origin', cache: 'no-store' });
       if (!response.ok) throw new Error('Inbox unavailable');
-      renderWhatsAppInbox(await response.json());
+      const data = await response.json();
+      if (activeInstaller?.id !== installerId || document.querySelector('#today-whatsapp-inbox') !== slot) return;
+      renderWhatsAppInbox(data);
       openLinkedWhatsAppDraft();
       updateTodayBadge();
     } catch {
@@ -229,7 +248,7 @@
 
   window.SunwiseAppHandlers.extend('render', next => function (...args) {
     const result = next(...args);
-    if (currentView === 'today' && !portalMode && activeInstaller) {
+    if (currentView === 'today' && !portalMode) {
       const root = document.querySelector('#app-content');
       if (root) root.innerHTML = todayView();
       const crumb = document.querySelector('#crumb-current');

@@ -20,7 +20,7 @@ test('public sizing uses state resource and shared standard aggregate calculatio
 });
 
 test('public sizing validates fields and never accepts contact or injected fields', () => {
-  assert.throws(() => publicSizingEstimate({ dailyEnergyKwh: 4, peakLoadKw: 1, backupHours: 6, state: 'LAGOS', phone: '+2348000000000' }, sunHours), /state only/);
+  assert.throws(() => publicSizingEstimate({ dailyEnergyKwh: 4, peakLoadKw: 1, backupHours: 6, state: 'LAGOS', phone: '+2348000000000' }, sunHours), /supported sizing details only/);
   assert.throws(() => publicSizingEstimate({ dailyEnergyKwh: '4', peakLoadKw: 1, backupHours: 6, state: 'LAGOS' }, sunHours), /Daily energy/);
   assert.throws(() => publicSizingEstimate({ dailyEnergyKwh: 4, peakLoadKw: 1, backupHours: 6.5, state: 'LAGOS' }, sunHours), /whole number/);
   assert.throws(() => publicSizingEstimate({ dailyEnergyKwh: 30, peakLoadKw: 1, backupHours: 6, state: 'LAGOS' }, sunHours), /cannot exceed peak load/);

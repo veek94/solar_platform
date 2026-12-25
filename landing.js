@@ -82,7 +82,15 @@
   let leadRoutingEnabled = false;
   let latestSizingInput = null;
   if (publicSizingForm && publicSizingState && publicSizingStatus && publicSizingResult) {
+    let sizingRevision = 0;
     const modePanels = [...publicSizingForm.querySelectorAll('[data-sizing-mode]')];
+    const clearEstimate = () => {
+      sizingRevision++;
+      latestSizingInput = null;
+      publicSizingResult.hidden = true;
+      if (publicLeadRequest) publicLeadRequest.hidden = true;
+      publicSizingStatus.textContent = '';
+    };
     const updateSizingMode = () => {
       const mode = new FormData(publicSizingForm).get('mode') || 'loads';
       for (const panel of modePanels) {
@@ -90,10 +98,9 @@
         panel.disabled = !active;
         panel.hidden = !active;
       }
-      publicSizingResult.hidden = true;
-      if (publicLeadRequest) publicLeadRequest.hidden = true;
-      publicSizingStatus.textContent = '';
+      clearEstimate();
     };
+    publicSizingForm.addEventListener('input', clearEstimate);
     publicSizingForm.querySelectorAll('input[name="mode"]').forEach(input => input.addEventListener('change', updateSizingMode));
     updateSizingMode();
     fetch('/peak-sun-hours.json', { headers: { Accept: 'application/json' }, cache: 'force-cache' }).then(response => {
@@ -115,9 +122,11 @@
     publicSizingForm.addEventListener('submit', async event => {
       event.preventDefault();
       const button = document.getElementById('public-sizing-submit');
+      if (button?.disabled) return;
       if (button) button.disabled = true;
+      clearEstimate();
+      const submittedRevision = sizingRevision;
       publicSizingStatus.textContent = 'Calculating your estimate…';
-      publicSizingResult.hidden = true;
       try {
         const form = new FormData(publicSizingForm);
         const mode = String(form.get('mode') || 'loads');
@@ -142,6 +151,7 @@
           body: JSON.stringify(input)
         });
         const result = await response.json();
+        if (submittedRevision !== sizingRevision) return;
         if (!response.ok) throw new Error(result.error || 'Could not calculate the estimate.');
         const batteryMode = result.mode === 'battery-recharge';
         document.getElementById('public-sizing-inverter-label').textContent = batteryMode ? 'Inverter entered' : 'Inverter';
@@ -166,7 +176,7 @@
           ? 'Estimate ready. Your contact details will stay private unless you separately submit a request below.'
           : 'Estimate ready. No contact details or lead were collected.';
       } catch (error) {
-        publicSizingStatus.textContent = error.message;
+        if (submittedRevision === sizingRevision) publicSizingStatus.textContent = error.message;
       } finally {
         if (button?.isConnected) button.disabled = false;
       }

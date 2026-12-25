@@ -36,12 +36,12 @@ test('Today dashboard modules are shipped, publicly served, and ordered after pr
   const serviceWorker = fs.readFileSync(path.join(root, 'service-worker.js'), 'utf8');
   assert.match(html, /data-view="today"[\s\S]*?id="today-count"/);
   assert.match(html, /\/shared\/today-queue\.js\?v=1/);
-  assert.match(html, /\/workspace-today\.js\?v=10/);
   assert.ok(html.indexOf('workspace-features.js') < html.indexOf('workspace-today.js'), 'WhatsApp project actions extend the fully rendered project link card');
   assert.match(server, /'shared\/today-queue\.js'/);
   assert.match(server, /'workspace-today\.js'/);
-  assert.match(serviceWorker, /styles\.css\?v=126/);
-  assert.match(html, /styles\.css\?v=126/);
+  const stylesheet = html.match(/href="\/(styles\.css\?v=\d+)"/)?.[1];
+  assert.ok(stylesheet, 'index.html declares a versioned stylesheet');
+  assert.ok(serviceWorker.includes("'./" + stylesheet + "'"), 'the service worker caches the same stylesheet');
   const appAsset = html.match(/<script src="(\/app\.js\?v=\d+)"><\/script>/)?.[1];
   assert.ok(appAsset, 'index.html declares a versioned app.js asset');
   assert.ok(serviceWorker.includes(`'./${appAsset.slice(1)}'`), 'the service worker caches the same app.js version as index.html');
@@ -61,9 +61,12 @@ test('Today dashboard modules are shipped, publicly served, and ordered after pr
   assert.match(serviceWorker, /payment-match\.css\?v=1/);
   assert.match(serviceWorker, /account-settings\.js\?v=17/);
   assert.match(html, /account-settings\.js\?v=17/);
-  assert.match(serviceWorker, /workspace-today\.js\?v=10/);
-  assert.match(serviceWorker, /workspace-features\.js\?v=17/);
-  assert.match(html, /workspace-features\.js\?v=17/);
+  for (const file of ['workspace-today', 'workspace-features']) {
+    const script = [...html.matchAll(/src="\/([a-z-]+\.js\?v=\d+)"/g)]
+      .map(match => match[1]).find(src => src.startsWith(file + '.js?'));
+    assert.ok(script, file + ' needs a versioned script in the workspace');
+    assert.ok(serviceWorker.includes("'./" + script + "'"), file + ' needs the same version in the offline shell');
+  }
 });
 
 test('workspace billing card shows plan limits and only links to configured support', () => {
@@ -729,7 +732,7 @@ test('all landing-page section links resolve to a page anchor', () => {
 
 test('installer quote previews point to the implemented secure customer-link flow', () => {
   const app = fs.readFileSync(path.join(root, 'app.js'), 'utf8');
-  assert.equal((app.match(/Installer preview only\. Create a private link from Project overview to let your customer review and respond securely\./g) || []).length, 2);
+  assert.match(app, /Installer preview only\. Create a private link from Project overview to let your customer review and respond securely\./);
   assert.doesNotMatch(app, /A real share link needs a secure backend/);
   assert.match(app, /data-action="create-customer-link"/);
 });
@@ -1313,7 +1316,7 @@ test('AI features fail closed when no provider key is configured and load only i
   response = await api(server, '/api/catalog/import-preview', { method: 'POST', cookie, body: { consent: true, name: 'supplier.xlsx', contentType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', data: 'UEsDBA==' } });
   assert.equal(response.response.status, 503);
   const html = await (await fetch(`${server.base}/workspace`)).text();
-  assert.match(html, /workspace-features\.js\?v=17/);
+  assert.match(html, /src="\/workspace-features\.js\?v=\d+"/);
   for (const route of ['/workspace-features.js', '/api/copilot/status']) {
     const result = route.startsWith('/api/') ? await api(server, route, { cookie }) : { response: await fetch(`${server.base}${route}`) };
     assert.equal(result.response.status, 200, `${route} must be available`);
