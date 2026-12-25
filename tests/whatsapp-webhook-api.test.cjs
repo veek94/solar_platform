@@ -637,6 +637,7 @@ test('WhatsApp webhook verifies Meta callbacks, saves only verified senders once
     inboxResponse = await fetch(`${url}/api/whatsapp/inbox`, { headers: cookie });
     inbox = await inboxResponse.json();
     assert.equal(inbox.autoDraftAvailable, true);
+    assert.equal(inbox.phoneLink, 'linked');
     assert.equal(inbox.autoDraftEnabled, true);
 
     const providerCallsBeforeGreeting = providerGenerationCount;

@@ -515,3 +515,80 @@ a.text-button{text-decoration:none;display:inline-block}
 .projects-table tr[hidden] {
   display: none !important;
 }
+
+.survey-steps {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+  padding: 0;
+  margin: 0 0 18px;
+  list-style: none;
+}
+.survey-steps li {
+  padding: 8px;
+  border-radius: 8px;
+  text-align: center;
+  color: #51655b;
+  background: #f4f6f1;
+  font-size: .875rem;
+}
+.survey-steps li[aria-current="step"] {
+  color: #153d30;
+  background: #d9efdf;
+  font-weight: 700;
+}
+#new-project-form [data-survey-panel][hidden],
+.modal-foot button[hidden],
+#quote-accessories button[hidden],
+.payment-error[hidden] {
+  display: none !important;
+}
+#new-project-form [data-survey-panel] > h3 {
+  margin: 0 0 12px;
+}
+.payment-note summary,
+.offline-survey-photos summary,
+.survey-review-options summary,
+.installation-inputs summary {
+  cursor: pointer;
+  padding: 8px 0;
+}
+.survey-review-options {margin-block: 16px}
+.payment-error {
+  color: #9a3d31;
+}
+.invoice-row-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.project-next-step {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 14px;
+  margin-bottom: 14px;
+  border-radius: 12px;
+  background: #ecf6ed;
+}
+.project-next-step small {display: block; margin-top: 3px}
+.payment-receipts {display: grid; gap: 12px; padding: 0; list-style: none}
+.payment-receipts li {display: flex; flex-wrap: wrap; align-items: center; gap: 10px}
+@media (max-width: 740px) {
+  .modal-foot [data-survey-back] {grid-column: 1; grid-row: 1}
+  .modal-foot [data-survey-next] {grid-column: 2; grid-row: 1}
+  .invoice-table {min-width: 0; border-spacing: 0; border-collapse: separate}
+  .invoice-table thead {position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%)}
+  .invoice-table tbody {display: grid; gap: 12px; padding: 12px}
+  .invoice-table tr:not(:has(.empty-state)) {
+    display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px;
+    padding: 12px; border: 1px solid var(--line); border-radius: 12px;
+  }
+  .invoice-table td {padding: 0; border: 0; min-width: 0; overflow-wrap: anywhere}
+  .invoice-table td[data-label] {display: grid; grid-template-columns: 32% minmax(0, 1fr); gap: 8px}
+  .invoice-table td[data-label]::before {content: attr(data-label); color: #51655b; font-size: .8rem}
+  .invoice-row-actions button {min-height: 44px; padding-inline: 12px}
+  #payment-form .form-grid {grid-template-columns: minmax(0, 1fr)}
+}

@@ -132,8 +132,14 @@
       renderQueueBanner(await core.listCommands(accountId));
       status('Saved on phone · waiting to sync', 'is-offline');
       await requestBackgroundSync();
-      if (navigator.onLine) await flushQueue();
-      else toast('Survey saved on this phone. It will sync when your connection returns.', false, 'info');
+      if (navigator.onLine) {
+        await flushQueue();
+        const saved = findProject(project.id);
+        if (saved && (!saved.offlineSync || saved.offlineSync.status === 'synced') &&
+            activeInstaller?.id === accountId && currentView === 'projects' && !document.querySelector('#modal-root .modal')) {
+          openProject(saved.id);
+        }
+      } else toast('Survey saved on this phone. It will sync when your connection returns.', false, 'info');
     } catch (error) {
       toast(error.message || 'The survey could not be saved for offline sync.', true);
       status('Offline survey not saved', 'is-error');
@@ -244,7 +250,8 @@
       const result = next(...args);
       const form = document.getElementById('new-project-form');
       if (!apiMode || !form || form.querySelector('[data-offline-survey-photos]')) return result;
-      form.insertAdjacentHTML('beforeend', '<section class="offline-survey-photos"><label class="form-field"><span>Survey photos <small>Optional · up to 3 images, compressed on this device</small></span><input type="file" accept="image/*" multiple data-offline-survey-photos /></label><p class="auth-hint">Photos are resized to a maximum 1600 px and JPEG quality 70% before they are saved on this phone.</p></section>');
+      const review = form.querySelector('[data-survey-panel="review"]') || form;
+      review.insertAdjacentHTML('beforeend', '<details class="offline-survey-photos"><summary>Survey photos <small>Optional · up to 3 images</small></summary><label class="form-field"><span>Attach site photos</span><input type="file" accept="image/*" multiple data-offline-survey-photos></label><p class="auth-hint">Photos are resized before they are saved on this device.</p></details>');
       return result;
     });
   }

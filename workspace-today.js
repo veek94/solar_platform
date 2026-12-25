@@ -158,6 +158,11 @@
       return;
     }
     const consent = !!data.aiConsentAccepted;
+    const phoneNotice = data.phoneLink === 'review'
+      ? '<p class="notice">Sunwise cannot link this verified phone to one installer workspace. Ask Sunwise support to review the phone link.</p>'
+      : data.phoneLink === 'verify'
+        ? '<p class="notice">Verify the business phone you send WhatsApp messages from in Account settings.</p>'
+        : '';
     const autoDraftEnabled = !!data.autoDraftEnabled;
     const automaticDraftMarkup = consent ? `<div class="today-wa-auto-draft"><p><strong>Automatic mode is optional.</strong> When enabled, each new message from your verified business number is sent to the AI provider for draft preparation. Sunwise replies with a link to review it. No project, quote, or invoice is created or sent automatically.</p><button type="button" class="${autoDraftEnabled ? 'button-quiet' : 'button-secondary'}" data-action="toggle-whatsapp-auto-draft" data-enabled="${autoDraftEnabled ? 'true' : 'false'}" ${!data.autoDraftAvailable ? 'disabled title="Configure WhatsApp intake and replies, an AI provider, a public workspace URL, and a verified business phone first."' : ''}>${autoDraftEnabled ? 'Turn off automatic drafts' : 'Turn on automatic drafts'}</button>${data.autoDraftAvailable ? '' : '<small>Automatic drafts need WhatsApp intake and replies, an AI provider, a public workspace URL, and a verified business phone.</small>'}</div>` : '';
     const consentMarkup = `<section class="today-wa-ai-consent" aria-label="WhatsApp AI processing consent"><div><strong>AI survey drafts and command suggestions</strong><p>Optional. When you prepare a response, the selected WhatsApp message and limited project, inventory, specifications, and customer-facing prices may be sent to the configured AI provider. Message text is sent as written, so leave out details you do not want processed. Account contact fields, internal purchase costs, government IDs, payment details, and journal photos are excluded from workspace context. AI may prepare one review step; it never saves a quote, changes inventory or account details, issues an invoice, or records a payment. You can separately enable automatic survey drafts. Revoking consent removes saved AI drafts and command proposals.</p>${data.aiConfigured ? '' : '<small>WhatsApp AI assistance is unavailable until an AI provider key is configured.</small>'}${automaticDraftMarkup}</div><button type="button" class="${consent ? 'button-quiet' : 'button-secondary'}" data-action="${consent ? 'revoke-whatsapp-ai' : 'enable-whatsapp-ai'}" ${!data.aiConfigured && !consent ? 'disabled title="Configure the AI provider first."' : ''}>${consent ? 'Revoke AI consent' : 'Enable WhatsApp AI'}</button></section>`;
@@ -173,12 +178,12 @@
     whatsappInboxCount = messages.filter(item => item.status !== 'reviewed').length;
     updateTodayBadge();
     if (!messages.length) {
-      slot.innerHTML = `${consentMarkup}<div class="empty-state">No WhatsApp messages yet.${data.replyConfigured ? '' : ' Message replies also need the Cloud API access token configured.'}</div>`;
+      slot.innerHTML = `${phoneNotice}${consentMarkup}<div class="empty-state">No WhatsApp messages yet.${data.replyConfigured ? '' : ' Message replies also need the Cloud API access token configured.'}</div>`;
       return;
     }
     const selectedCount = selectedWhatsAppMessageIds.size;
     const batchToolbar = consent ? `<div class="today-wa-batch-toolbar"><div><strong>Build a survey from several messages</strong><small data-wa-selected-count>${selectedCount} selected · choose related messages from one survey</small></div><button type="button" class="button-secondary" data-action="prepare-whatsapp-batch" ${selectedCount ? '' : 'disabled'}>Prepare selected messages as one survey</button></div>` : '';
-    slot.innerHTML = `${consentMarkup}${batchToolbar}${messages.map(item => {
+    slot.innerHTML = `${phoneNotice}${consentMarkup}${batchToolbar}${messages.map(item => {
       const stamp = Date.parse(item.receivedAt || '');
       const when = Number.isFinite(stamp) ? new Date(stamp).toLocaleString('en-NG', { dateStyle: 'medium', timeStyle: 'short', timeZone: 'Africa/Lagos' }) : 'Received';
       const survey = item.surveyDraft?.draft;

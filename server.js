@@ -68,6 +68,7 @@ const {
   publicLeadOffer
 } = require('./server/lead-routing');
 const { parseSupplierPriceCsv, previewSupplierPriceRows, normalizeProductKey } = require('./server/price-import');
+const { readTransfer, recordWorkspaceTransfer } = require('./server/workspace-transfer');
 const { benchmarkComparisons } = require('./server/price-benchmarks');
 const { copilotClaimsCompletedMutation } = require('./server/copilot-safety');
 const {
@@ -2820,9 +2821,11 @@ async function handleApi(req, res) {
       const verifiedPhone = verifiedWhatsAppPhone(installer, normalizePhone);
       const currentStore = verifiedPhone ? await readStore() : null;
       const phoneOwner = verifiedPhone ? findVerifiedInstallerByWhatsAppPhone(currentStore?.installers, verifiedPhone) : null;
+      const phoneLink = !verifiedPhone ? 'verify' : phoneOwner?.id === installer.id ? 'linked' : 'review';
       const autoDraftAvailable = Boolean(whatsappReceiveConfigured && whatsappReplyConfigured && openAiApiKey && publicOrigin && phoneOwner?.id === installer.id);
       return json(res, 200, {
         receiveConfigured: whatsappReceiveConfigured, replyConfigured: whatsappReplyConfigured,
+        phoneLink,
         aiConfigured: Boolean(openAiApiKey),
         aiConsentAccepted: consent.version === WHATSAPP_AI_CONSENT_VERSION && !!consent.acceptedAt && !consent.revokedAt,
         autoDraftAvailable,
@@ -4488,6 +4491,29 @@ async function handleApi(req, res) {
       if (outcome.error === 'offer_expired') return json(res, 409, { error: 'This offer has expired. Refresh Today to see any new offers.' });
       if (outcome.error === 'invalid_decision') return json(res, 400, { error: 'Choose accept or decline.' });
       return json(res, 200, outcome);
+    }
+    const confirmTransfer = /^\/api\/invoices\/([A-Za-z0-9._-]{1,120})\/payments\/confirm$/.exec(pathname);
+    if (method === 'POST' && confirmTransfer) {
+      if (!installer) return json(res, 401, { error: 'Sign in before recording a payment.' });
+      const transfer = readTransfer(await requestJson(req, 4096));
+      if (!transfer) return json(res, 422, { error: 'Enter a valid payment amount and a bank transfer reference.' });
+      const result = await updateStore(data => {
+        const target = data.installers.find(item => item.id === installer.id);
+        if (!target) return { status: 401, error: 'Sign in again before recording a payment.' };
+        const now = new Date();
+        const event = recordWorkspaceTransfer(target.workspace, confirmTransfer[1], transfer, now);
+        if (event.error) return event;
+        if (!event.replay) {
+          target.version++;
+          appendPlatformEvent(data, 'payment_recorded', now.toISOString(), {
+            installerId: target.id, projectId: String(event.invoice.projectId || ''), invoiceId: event.invoice.id,
+            amountKobo: transfer.amountKobo, method: 'installer_confirmed_transfer', fullyPaid: event.invoice.status === 'Paid'
+          });
+        }
+        return { workspace: target.workspace, version: target.version, index: event.index };
+      });
+      if (result.error) return json(res, result.status, { error: result.error });
+      return json(res, 200, result);
     }
     if (method === 'GET' && pathname === '/api/workspace') {
       const [pricing, publicBusiness] = await Promise.all([loadPricingConfig(), loadPublicBusiness()]);

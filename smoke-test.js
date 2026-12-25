@@ -745,10 +745,11 @@ test('customer transfer notices use one form submission path', () => {
 
 test('installer payment confirmation button records without a native page reload', () => {
   const app = fs.readFileSync(path.join(root, 'app.js'), 'utf8');
-  assert.match(app, /type="button" data-action="confirm-payment">Confirm payment received/);
-  assert.match(app, /if\(a==='confirm-payment'\)\{const form=document\.querySelector\('#payment-form'\);if\(form&&form\.reportValidity\(\)\)recordPayment\(form\)\}/);
-  assert.match(app, /if\(e\.target\.id==='payment-form'\)\{e\.preventDefault\(\);recordPayment\(e\.target\)\}/);
-  assert.match(app, /inv\.payments\.push\(\{amount,method:'manual_transfer',reference:fd\.get\('reference'\)\.trim\(\),createdAt:recordedAt\.toISOString\(\)/, 'confirmed transfers must retain a stable ISO timestamp and explicit method for the financial ledger');
+  assert.match(app, /type="submit" form="payment-form">Confirm payment/);
+  assert.match(app, /fetch\('\/api\/invoices\/' \+ encodeURIComponent\(id\) \+ '\/payments\/confirm'/);
+  assert.match(app, /form\.matches\('#payment-form'\)\) \{ event\.preventDefault\(\); recordPayment\(form\); \}/);
+  const transfer = fs.readFileSync(path.join(root, 'server/workspace-transfer.js'), 'utf8');
+  assert.match(transfer, /method: 'manual_transfer'[\s\S]*?createdAt: now\.toISOString\(\)/);
 });
 
 test('empty quotations cannot be accepted by customers or installers', () => {

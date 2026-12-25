@@ -12,6 +12,16 @@ The main installer workflow runs from site survey to sizing, inventory-based quo
 
 The local workspace and both public sizing modes returned successful HTTP responses. The first pass full suite reported 450 passes, four skips and one failure in the existing two-process IP throttle test. The throttle test passed on its own rerun. Focused tests for the added project filters, the invoice totals, the calculator and Today passed. Production, on-device browsing and database integration remain separate acceptance checks.
 
+## Mobile beta workflow
+
+- **Survey to quote.** The survey is split into site, loads and review. A new survey starts with an empty appliance row and prompts for incomplete load details. The review opens with the estimate and keeps optional installation details collapsed. Mobile testing caught that the Lagos solar resource value of 3.82 was invalid against a 0.1-hour field increment. The project and edit forms now accept decimal solar-resource inputs. A newly synced survey opens its project with the private customer-link control near the top. A first visit can install the offline shell while the survey stays open. The welcome guide can be dismissed.
+- **Quote to invoice.** The installer reviews the quote before saving, with accessories and protection available from the same review. A separate customer session can accept the quote through the private link. Accepted projects have a Create invoice action. Full invoices and staged deposits each wait for the workspace save before switching to the invoice list.
+- **Transfer to receipt.** The customer transfer notice leaves the invoice unpaid. The installer confirms the transfer against the latest balance, and the server records the amount, recognizes a matching notice and accepts a safe replay of the same reference and amount. Only then does the receipt open. Saved receipts are available from the invoice list.
+- **Browser evidence.** Local Edge touch emulation exercised the full-invoice path at 390 CSS pixels and the deposit and partial-payment path at 320 CSS pixels. Both used a separate 360 CSS-pixel customer session. The tested screens had no horizontal page overflow. In the staged run, an offline confirmation left the form open and the invoice unpaid. A signed-out user and a second installer could not confirm the owner's payment, and retrying a saved transfer preserved a single payment. These were synthetic records in a local workspace. Physical device and live provider acceptance are pending.
+- **WhatsApp account link.** Today can distinguish a phone that still needs verification from a verified phone that cannot be assigned to one installer workspace. The webhook still requires exactly one matching verified installer. Resolve any ownership conflict before enabling WhatsApp for additional beta users.
+
+The local suite reported 454 passes, four skips and zero failures for this phase. The final blank-appliance and incomplete-load changes passed the staged mobile workflow separately. Live WhatsApp phone ownership resolution remains an acceptance check.
+
 ## P0 for an invite-only beta
 
 | Area | Existing evidence and gap | Next action and acceptance |
