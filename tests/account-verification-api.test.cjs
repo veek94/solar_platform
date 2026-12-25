@@ -1,7 +1,7 @@
 'use strict';
 
 const assert = require('node:assert/strict');
-const { createHash, randomBytes } = require('node:crypto');
+const { createHash, createHmac, randomBytes } = require('node:crypto');
 const { spawn } = require('node:child_process');
 const fs = require('node:fs');
 const http = require('node:http');
@@ -50,13 +50,24 @@ test('phone verification survives profile autosave and concurrent confirmation r
   const encryptionKey = randomBytes(32);
   const sessionToken = randomBytes(32).toString('base64url');
   const installerId = 'a15323a2-9b81-4f1a-90c3-fdfbe83d4276';
+  const oldInstallerId = '4f14007e-b6af-46a4-83a2-d1412b9e5bf2';
+  const oldSessionToken = randomBytes(32).toString('base64url');
+  const phone = '+2348031234567';
+  const appSecret = 'synthetic-whatsapp-app-secret';
   fs.writeFileSync(path.join(dataDir, 'store.json'), encodeStore({
     installers: [{
       id: installerId, name: 'Test Installer', email: 'installer@example.test',
       businessProfile: { businessName: 'Test Solar', phone: '', address: '1 Example Road', serviceArea: 'Lagos' },
       workspace: { projects: [], catalog: [], invoices: [] }
+    }, {
+      id: oldInstallerId, name: 'Other Installer', email: 'private-other@example.test',
+      businessProfile: { phone },
+      contactVerification: { phone: { number: phone, verifiedAt: new Date().toISOString() } },
+      workspace: { projects: [], catalog: [], invoices: [] }
     }],
-    sessions: [{ hash: createHash('sha256').update(sessionToken).digest('hex'), installerId, expires: Date.now() + 60_000 }]
+    sessions: [[sessionToken, installerId], [oldSessionToken, oldInstallerId]].map(([token, owner]) => ({
+      hash: createHash('sha256').update(token).digest('hex'), installerId: owner, expires: Date.now() + 60_000
+    }))
   }, encryptionKey), { mode: 0o600 });
   const child = spawn(process.execPath, [path.join(__dirname, '..', 'server.js')], {
     cwd: path.join(__dirname, '..'),
@@ -64,6 +75,8 @@ test('phone verification survives profile autosave and concurrent confirmation r
       ...process.env, NODE_ENV: 'test', HOST: '127.0.0.1', PORT: String(port),
       STORAGE_BACKEND: 'file', DATA_DIR: dataDir, DATABASE_URL: '', TEST_POSTGRES_URL: '',
       DATA_ENCRYPTION_KEY: encryptionKey.toString('base64'), PUBLIC_ORIGIN: '',
+      WHATSAPP_VERIFY_TOKEN: 'test-token', WHATSAPP_APP_SECRET: appSecret,
+      WHATSAPP_PHONE_NUMBER_ID: '1234567890', WHATSAPP_ACCESS_TOKEN: '', SMS_VERIFICATION_LIMIT: '3',
       MESSAGING_NG_PUBLIC_KEY: 'public-test-key', MESSAGING_NG_SECRET_KEY: 'secret-test-key',
       MESSAGING_NG_SENDER_ID: 'SUNWISE', MESSAGING_NG_TEST_BASE_URL: `http://127.0.0.1:${messagingPort}`
     },
@@ -82,6 +95,10 @@ test('phone verification survives profile autosave and concurrent confirmation r
     assert.equal(response.status, 200);
     assert.match(smsBody, /Your Sunwise verification code is (\d{6})\./);
     const code = smsBody.match(/Your Sunwise verification code is (\d{6})\./)[1];
+    const link = (operation, body, requestHeaders = headers) => fetch(`${url}/api/account/verification/whatsapp-link/${operation}`, {
+      method: 'POST', headers: requestHeaders, body: JSON.stringify(body)
+    });
+    assert.equal((await link('confirm', { code })).status, 400, 'ordinary phone verification cannot confirm a link');
 
     response = await fetch(`${url}/api/account/profile`, {
       method: 'PUT', headers,
@@ -106,6 +123,40 @@ test('phone verification survives profile autosave and concurrent confirmation r
     assert.equal(installer.businessProfile.stateCode, 'LAGOS');
     assert.equal(installer.contactVerification.phone.number, '+2348031234567');
     assert.equal(installer.contactVerificationChallenges?.phone, undefined, 'the successful challenge must be consumed');
+
+    const oldHeaders = { ...headers, Cookie: `sunwise_session=${oldSessionToken}` };
+    const inbox = requestHeaders => fetch(`${url}/api/whatsapp/inbox`, { headers: requestHeaders }).then(res => res.json());
+    const conflict = await inbox(headers);
+    assert.equal(conflict.phoneLink, 'review');
+    assert.equal(conflict.competingPhoneClaims, 1);
+    assert.doesNotMatch(JSON.stringify(conflict), /private-other@example\.test|4f14007e/);
+    assert.equal((await link('request', { phone: '+2348010000000' })).status, 400);
+    assert.equal((await link('request', {})).status, 200);
+    const linkCode = smsBody.match(/Your Sunwise WhatsApp link code is (\d{6})\./)[1];
+    assert.equal((await link('confirm', { code: linkCode }, oldHeaders)).status, 400);
+    assert.equal((await link('confirm', { code: linkCode === '000000' ? '111111' : '000000' })).status, 400);
+    assert.equal((await inbox(headers)).phoneLink, 'review');
+    assert.equal((await link('confirm', { code: linkCode })).status, 200);
+    assert.equal((await link('confirm', { code: linkCode })).status, 400);
+    assert.equal((await inbox(headers)).phoneLink, 'linked');
+    assert.equal((await inbox(oldHeaders)).phoneLink, 'review');
+    const previous = await fetch(`${url}/api/account/verification`, { headers: oldHeaders }).then(res => res.json());
+    assert.equal(previous.phoneVerified, true, 'moving WhatsApp does not revoke the other workspace’s contact verification');
+    assert.equal((await fetch(`${url}/api/whatsapp/ai-consent`, {
+      method: 'POST', headers, body: JSON.stringify({ accepted: false })
+    })).status, 200);
+    assert.equal((await inbox(headers)).phoneLink, 'linked', 'the routing link is independent of AI consent');
+    const raw = JSON.stringify({ object: 'whatsapp_business_account', entry: [{ changes: [{ field: 'messages', value: {
+      metadata: { phone_number_id: '1234567890' }, messages: [{
+        id: 'wamid.link-routing-check', from: phone.slice(1), timestamp: String(Math.floor(Date.now() / 1000)),
+        type: 'text', text: { body: 'Synthetic intake message' }
+      }]
+    } }] }] });
+    assert.equal((await fetch(`${url}/api/webhooks/whatsapp`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Hub-Signature-256': `sha256=${createHmac('sha256', appSecret).update(raw).digest('hex')}` }, body: raw
+    })).status, 200);
+    assert.deepEqual((await inbox(headers)).messages.map(item => item.message), ['Synthetic intake message']);
+    assert.equal((await inbox(oldHeaders)).messages.length, 0);
   } finally {
     child.kill();
     await new Promise(resolve => messagingMock.close(resolve));

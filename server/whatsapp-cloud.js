@@ -39,16 +39,28 @@ function isValidWhatsAppMessageId(value) {
     && /^[\x21-\x7e]+$/.test(value);
 }
 
-function findVerifiedInstallerByWhatsAppPhone(installers, phone) {
+function verifiedInstallersByWhatsAppPhone(installers, phone) {
   const normalized = normalizeWhatsAppPhone(phone);
-  if (!normalized || !Array.isArray(installers)) return null;
-  const matches = installers.filter(installer => {
+  if (!normalized || !Array.isArray(installers)) return [];
+  return installers.filter(installer => {
     const profilePhone = normalizeWhatsAppPhone(installer?.businessProfile?.phone);
     const verified = installer?.contactVerification?.phone;
     return profilePhone === normalized && normalizeWhatsAppPhone(verified?.number) === normalized
       && typeof verified?.verifiedAt === 'string' && Number.isFinite(Date.parse(verified.verifiedAt));
   });
-  return matches.length === 1 ? matches[0] : null;
+}
+
+function findVerifiedInstallerByWhatsAppPhone(installers, phone) {
+  const normalized = normalizeWhatsAppPhone(phone);
+  const candidates = verifiedInstallersByWhatsAppPhone(installers, normalized);
+  const status = installer => {
+    const link = installer.whatsappAiConsent?.phoneLink;
+    return link?.number === normalized ? link.status : null;
+  };
+  const linked = candidates.filter(installer => status(installer) === 'linked');
+  if (linked.length) return linked.length === 1 ? linked[0] : null;
+  const eligible = candidates.filter(installer => status(installer) !== 'released');
+  return eligible.length === 1 ? eligible[0] : null;
 }
 
 function parseIncomingTextMessages(payload) {
@@ -224,6 +236,7 @@ module.exports = {
   validWebhookSignature,
   normalizeWhatsAppPhone,
   whatsappAiOptOutCommand,
+  verifiedInstallersByWhatsAppPhone,
   findVerifiedInstallerByWhatsAppPhone,
   parseIncomingTextMessages,
   summarizeIncomingTextMessageRejections,

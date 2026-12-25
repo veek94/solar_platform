@@ -27,7 +27,7 @@ const { normalizeCategory: normalizeDatasheetCategory, schemaForCategory: datash
 const {
   webhookChallenge, validWebhookSignature, parseIncomingTextMessages, summarizeIncomingTextMessageRejections,
   parseWhatsAppMessageStatuses, advanceWhatsAppDeliveryStatus,
-  findVerifiedInstallerByWhatsAppPhone, whatsappAiOptOutCommand, sendTextMessage
+  findVerifiedInstallerByWhatsAppPhone, verifiedInstallersByWhatsAppPhone, whatsappAiOptOutCommand, sendTextMessage
 } = require('./server/whatsapp-cloud');
 const {
   WHATSAPP_AI_CONSENT_VERSION, surveyDraftSchema,
@@ -555,14 +555,15 @@ function messagingNgRejectionMessage(status, result, phone = '', code = '') {
   if (status === 422 && detail) return `Messaging.ng rejected the SMS request: ${detail.slice(0, 180)}`;
   return `Messaging.ng rejected the SMS request (HTTP ${Number(status) || 'unknown'}). Check account readiness, live API credentials, sender ID approval, and wallet balance.`;
 }
-async function sendPhoneVerificationCode(phone, code) {
+async function sendPhoneVerificationCode(phone, code, purpose = 'verification') {
+  const message = `Your Sunwise ${purpose} code is ${code}. It expires in 10 minutes.`;
   if (activePhoneVerificationProvider() === 'messaging.ng') {
     let response;
     try {
       response = await fetch(`${messagingNgApiBaseUrl()}/messages/send`, {
         method: 'POST',
         headers: { 'X-Public-Key': messagingNgPublicKey, Authorization: `Bearer ${messagingNgSecretKey}`, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ recipients: [phone.replace(/^\+/, '')], body: `Your Sunwise verification code is ${code}. It expires in 10 minutes.`, sender_id: messagingNgSenderId, channel: 'sms', route: 'transactional' }),
+        body: JSON.stringify({ recipients: [phone.replace(/^\+/, '')], body: message, sender_id: messagingNgSenderId, channel: 'sms', route: 'transactional' }),
         signal: AbortSignal.timeout(10000)
       });
     } catch {
@@ -586,7 +587,7 @@ async function sendPhoneVerificationCode(phone, code) {
     const response = await fetch(`https://api.twilio.com/2010-04-01/Accounts/${encodeURIComponent(twilioAccountSid)}/Messages.json`, {
       method: 'POST',
       headers: { Authorization: `Basic ${Buffer.from(`${twilioAccountSid}:${twilioAuthToken}`).toString('base64')}`, 'Content-Type': 'application/x-www-form-urlencoded' },
-      body: new URLSearchParams({ To: phone, From: twilioFromNumber, Body: `Your Sunwise verification code is ${code}. It expires in 10 minutes.` }),
+      body: new URLSearchParams({ To: phone, From: twilioFromNumber, Body: message }),
       signal: AbortSignal.timeout(10000)
     });
     if (!response.ok) throw new Error('The SMS provider could not send the code. Check the Twilio sender and destination settings.');
@@ -2002,6 +2003,7 @@ async function handleWhatsAppWebhook(req, res) {
         if (whatsappAiOptOutCommand(message.text)) {
           const priorConsent = installer.whatsappAiConsent || {};
           installer.whatsappAiConsent = {
+            phoneLink: priorConsent.phoneLink,
             version: priorConsent.version || WHATSAPP_AI_CONSENT_VERSION,
             acceptedAt: priorConsent.acceptedAt || null,
             revokedAt: new Date(now).toISOString()
@@ -2821,11 +2823,12 @@ async function handleApi(req, res) {
       const verifiedPhone = verifiedWhatsAppPhone(installer, normalizePhone);
       const currentStore = verifiedPhone ? await readStore() : null;
       const phoneOwner = verifiedPhone ? findVerifiedInstallerByWhatsAppPhone(currentStore?.installers, verifiedPhone) : null;
+      const competingPhoneClaims = Math.max(0, verifiedInstallersByWhatsAppPhone(currentStore?.installers, verifiedPhone).length - 1);
       const phoneLink = !verifiedPhone ? 'verify' : phoneOwner?.id === installer.id ? 'linked' : 'review';
       const autoDraftAvailable = Boolean(whatsappReceiveConfigured && whatsappReplyConfigured && openAiApiKey && publicOrigin && phoneOwner?.id === installer.id);
       return json(res, 200, {
         receiveConfigured: whatsappReceiveConfigured, replyConfigured: whatsappReplyConfigured,
-        phoneLink,
+        phoneLink, competingPhoneClaims, phoneLinkSmsAvailable: Boolean(activePhoneVerificationProvider()),
         aiConfigured: Boolean(openAiApiKey),
         aiConsentAccepted: consent.version === WHATSAPP_AI_CONSENT_VERSION && !!consent.acceptedAt && !consent.revokedAt,
         autoDraftAvailable,
@@ -2876,9 +2879,8 @@ async function handleApi(req, res) {
         const account = (data.installers || []).find(item => item.id === installer.id);
         const item = account?.whatsappInbox?.find(entry => entry.id === whatsappRetryAcknowledgementRoute[1]);
         if (!account || !item) return { error: 'not-found' };
-        const profilePhone = normalizePhone(account.businessProfile?.phone);
-        const verifiedPhone = normalizePhone(account.contactVerification?.phone?.number);
-        if (!profilePhone || profilePhone !== verifiedPhone || !account.contactVerification?.phone?.verifiedAt) return { error: 'phone' };
+        const verifiedPhone = verifiedWhatsAppPhone(account, normalizePhone);
+        if (findVerifiedInstallerByWhatsAppPhone(data.installers, verifiedPhone)?.id !== account.id) return { error: 'phone' };
         if (item.acknowledgementStatus !== 'failed' || item.acknowledgementFailureSource !== 'provider'
           || item.acknowledgementRetryAvailable !== true || item.acknowledgementRetryAttempted === true) return { error: 'not-retryable' };
         item.acknowledgementRetryAttempted = true;
@@ -2891,7 +2893,7 @@ async function handleApi(req, res) {
         return { phone: verifiedPhone };
       });
       if (claim.error === 'not-found') return json(res, 404, { error: 'WhatsApp inbox message not found.' });
-      if (claim.error === 'phone') return json(res, 409, { error: 'The verified business phone changed. Verify the current number before retrying.' });
+      if (claim.error === 'phone') return json(res, 409, { error: 'Link your verified business phone to this workspace before retrying.' });
       if (claim.error) return json(res, 409, { error: 'This reply is not eligible for another retry. Refresh the WhatsApp inbox.' });
       let sent;
       try {
@@ -2935,6 +2937,7 @@ async function handleApi(req, res) {
         account.whatsappAiConsent = body.accepted
           ? { version: WHATSAPP_AI_CONSENT_VERSION, acceptedAt: changedAt, revokedAt: null }
           : { version: prior.version || WHATSAPP_AI_CONSENT_VERSION, acceptedAt: prior.acceptedAt || null, revokedAt: changedAt };
+        if (prior.phoneLink) account.whatsappAiConsent.phoneLink = prior.phoneLink;
         if (!body.accepted) {
           cancelAutomaticDrafts(account);
           clearAiResponseCache(account);
@@ -3325,18 +3328,24 @@ async function handleApi(req, res) {
       return json(res, 200, { ...result, link: `${linkOrigin}/?mode=register&ref=${encodeURIComponent(result.code)}` });
     }
     if (method === 'GET' && pathname === '/api/account/verification') return json(res, 200, { ...contactVerificationStatus(installer), email: installer.email, phone: installer.businessProfile?.phone || '' });
-    const contactVerificationRoute = pathname.match(/^\/api\/account\/verification\/(email|phone)\/(request|confirm)$/);
+    const contactVerificationRoute = pathname.match(/^\/api\/account\/verification\/(email|phone|whatsapp-link)\/(request|confirm)$/);
     if (method === 'POST' && contactVerificationRoute) {
       const [, kind, operation] = contactVerificationRoute;
+      const linkingWhatsApp = kind === 'whatsapp-link';
+      const contactKind = linkingWhatsApp ? 'phone' : kind;
       if (operation === 'request') {
         if (kind === 'email' && !emailDeliveryConfigured) return json(res, 503, { error: 'Email verification is unavailable until RESEND_API_KEY and RESEND_FROM, or SMTP_HOST, SMTP_PORT, SMTP_FROM, and any required SMTP credentials are configured.' });
-        if (kind === 'phone' && !activePhoneVerificationProvider()) return json(res, 503, { error: 'Phone verification is unavailable until Messaging.ng credentials and an approved sender ID, or Twilio credentials and a verified sender number, are configured.' });
-        const body = await requestJson(req, 4000), target = kind === 'email' ? String(body.email || '').trim().toLowerCase() : normalizePhone(body.phone);
+        if (contactKind === 'phone' && !activePhoneVerificationProvider()) return json(res, 503, { error: linkingWhatsApp ? 'SMS verification is unavailable. Contact Sunwise support to link your phone.' : 'Phone verification is unavailable until Messaging.ng credentials and an approved sender ID, or Twilio credentials and a verified sender number, are configured.' });
+        const body = await requestJson(req, 4000);
+        const target = linkingWhatsApp ? verifiedWhatsAppPhone(installer, normalizePhone)
+          : kind === 'email' ? String(body.email || '').trim().toLowerCase() : normalizePhone(body.phone);
+        if (linkingWhatsApp && Object.keys(body).length) return json(res, 400, { error: 'This action uses the verified business phone on your account.' });
         if (kind === 'email' && (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(target) || target.length > 254)) return json(res, 400, { error: 'Enter a valid email address.' });
         if (kind === 'phone' && !target) return json(res, 400, { error: 'Enter a phone number with its country code, for example +2348012345678.' });
+        if (linkingWhatsApp && !target) return json(res, 409, { error: 'Verify your business phone in Account settings first.' });
         const requesterRate = await takePersistentRateLimit(`verification:request:installer:${installer.id}:${requestIp(req)}`, 4, 60 * 60 * 1000);
         if (!requesterRate.allowed) return json(res, 429, { error: 'Too many verification codes requested. Try again in one hour.' }, { 'Retry-After': String(requesterRate.retryAfter) });
-        const destinationRate = await takePersistentRateLimit(`verification:${kind}:${target}`, kind === 'phone' ? smsVerificationLimit : 4, 60 * 60 * 1000);
+        const destinationRate = await takePersistentRateLimit(`verification:${contactKind}:${target}`, contactKind === 'phone' ? smsVerificationLimit : 4, 60 * 60 * 1000);
         if (!destinationRate.allowed) return json(res, 429, { error: 'Too many verification codes requested for this contact. Try again in one hour.' }, { 'Retry-After': String(destinationRate.retryAfter) });
         if (kind === 'email' && target !== installer.email) {
           const existing = await readStore();
@@ -3345,7 +3354,7 @@ async function handleApi(req, res) {
         const { code, salt, hash } = makeContactCode(), expiresAt = Date.now() + 10 * 60 * 1000;
         const saved = await updateStore(data => {
           const account = data.installers.find(item => item.id === installer.id);
-          if (!account) return false;
+          if (!account || (linkingWhatsApp && verifiedWhatsAppPhone(account, normalizePhone) !== target)) return false;
           account.contactVerificationChallenges = account.contactVerificationChallenges || {};
           const prior = account.contactVerificationChallenges[kind];
           const previousChallenge = prior && prior.expiresAt > Date.now()
@@ -3354,12 +3363,14 @@ async function handleApi(req, res) {
           account.contactVerificationChallenges[kind] = { target, salt, hash, expiresAt, attempts: 0, ...(previousChallenge ? { previousChallenge } : {}) };
           return true;
         });
-        if (!saved) return json(res, 401, { error: 'Sign in again to verify your contact details.' });
+        if (!saved) return linkingWhatsApp
+          ? json(res, 409, { error: 'Your account details changed. Reopen Sunwise and request a new code.' })
+          : json(res, 401, { error: 'Sign in again to verify your contact details.' });
         try {
           if (kind === 'email') {
             await sendTransactionalEmail({ to: target, subject: 'Your Sunwise verification code', text: `Your Sunwise verification code is ${code}. It expires in 10 minutes. If you did not request this, ignore this message.` });
           } else {
-            await sendPhoneVerificationCode(target, code);
+            await sendPhoneVerificationCode(target, code, linkingWhatsApp ? 'WhatsApp link' : undefined);
           }
         } catch (error) {
           await updateStore(data => {
@@ -3376,6 +3387,7 @@ async function handleApi(req, res) {
         return json(res, 200, { ok: true, message: `A verification code was sent to ${kind === 'email' ? target : `${target.slice(0, 4)}••••${target.slice(-2)}`}. It expires in 10 minutes.` });
       }
       const body = await requestJson(req, 4000), code = String(body.code || '').trim();
+      if (linkingWhatsApp && Object.keys(body).some(key => key !== 'code')) return json(res, 400, { error: 'Enter only the link code.' });
       const requestedPhone = kind === 'phone' ? normalizePhone(body.phone) : '';
       if (!/^\d{6}$/.test(code)) return json(res, 400, { error: 'Enter the six-digit verification code.' });
       const codeRate = await takePersistentRateLimit(`verification:code:${installer.id}:${kind}:${requestIp(req)}`, 8, 15 * 60 * 1000);
@@ -3391,7 +3403,12 @@ async function handleApi(req, res) {
           return { invalid: true };
         }
         if (challenge.expiresAt <= Date.now()) { if (account.contactVerificationChallenges) delete account.contactVerificationChallenges[kind];return { invalid: true }; }
-        const candidates = [challenge, challenge.previousChallenge].filter(item => item && item.expiresAt > Date.now() && (kind !== 'phone' || !requestedPhone || item.target === requestedPhone));
+        const confirmedPhone = linkingWhatsApp ? verifiedWhatsAppPhone(account, normalizePhone) : requestedPhone;
+        if (linkingWhatsApp && (!confirmedPhone || challenge.target !== confirmedPhone)) {
+          delete account.contactVerificationChallenges[kind];
+          return { invalid: true };
+        }
+        const candidates = [challenge, challenge.previousChallenge].filter(item => item && item.expiresAt > Date.now() && (!confirmedPhone || item.target === confirmedPhone));
         const actualHash = item => Buffer.from(sha256(`sunwise-contact-verification-v1:${item.salt}:${code}`));
         const matches = item => { const actual = actualHash(item), expected = Buffer.from(item.hash);return actual.length === expected.length && crypto.timingSafeEqual(actual, expected); };
         const matchedChallenge = candidates.find(matches);
@@ -3399,6 +3416,17 @@ async function handleApi(req, res) {
           challenge.attempts = (Number(challenge.attempts) || 0) + 1;
           if (challenge.attempts >= 5) delete account.contactVerificationChallenges[kind];
           return { incorrect: true, locked: challenge.attempts >= 5 };
+        }
+        if (linkingWhatsApp) {
+          const matchingAccounts = verifiedInstallersByWhatsAppPhone(data.installers, confirmedPhone);
+          for (const matchingAccount of matchingAccounts) {
+            matchingAccount.whatsappAiConsent ||= {};
+            const isCurrent = matchingAccount.id === account.id;
+            matchingAccount.whatsappAiConsent.phoneLink = { number: confirmedPhone, status: isCurrent ? 'linked' : 'released' };
+            if (matchingAccount.contactVerificationChallenges?.[kind]?.target === confirmedPhone) delete matchingAccount.contactVerificationChallenges[kind];
+            if (!isCurrent) cancelAutomaticDrafts(matchingAccount);
+          }
+          return { ok: true, phoneLink: 'linked', competingPhoneClaims: matchingAccounts.length - 1 };
         }
         const changed = kind === 'email' ? account.email !== matchedChallenge.target : account.businessProfile?.phone !== matchedChallenge.target;
         if (kind === 'email') {

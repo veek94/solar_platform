@@ -158,8 +158,14 @@
       return;
     }
     const consent = !!data.aiConsentAccepted;
+    const otherClaims = Number(data.competingPhoneClaims) || 0;
+    const phoneLinkMessage = otherClaims > 0
+      ? `This number is also verified on ${otherClaims === 1 ? 'one other workspace' : `${otherClaims} other workspaces`}.`
+      : 'This verified number is waiting to be linked to this workspace.';
     const phoneNotice = data.phoneLink === 'review'
-      ? '<p class="notice">Sunwise cannot link this verified phone to one installer workspace. Ask Sunwise support to review the phone link.</p>'
+      ? `<div class="notice"><p>${phoneLinkMessage}</p>${data.phoneLinkSmsAvailable
+        ? '<button type="button" class="button-secondary" data-action="link-whatsapp-phone">Link WhatsApp here</button>'
+        : '<p>Contact Sunwise support to review the phone link. SMS verification is unavailable.</p>'}</div>`
       : data.phoneLink === 'verify'
         ? '<p class="notice">Verify the business phone you send WhatsApp messages from in Account settings.</p>'
         : '';
@@ -251,6 +257,60 @@
     }
   }
 
+  function openWhatsAppPhoneLink() {
+    if (!activeInstaller) return;
+    const installerId = activeInstaller.id;
+    showModal('Link WhatsApp here', 'Confirm by SMS to send new WhatsApp messages to this workspace.', `
+      <p>Sunwise texts a code to the verified business phone on this account. Messages already saved in another workspace stay there.</p>
+      <form id="whatsapp-phone-link-form">
+        <button type="button" class="button-secondary" name="sendCode">Send SMS code</button>
+        <div class="whatsapp-phone-link-code" hidden>
+          <label class="form-field"><span>Six-digit code</span><input name="code" type="text" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" required disabled></label>
+          <button type="submit" class="button-primary">Confirm WhatsApp link</button>
+        </div>
+        <p role="status" aria-live="polite"></p>
+      </form>`);
+    const form = document.querySelector('#whatsapp-phone-link-form');
+    const send = form.elements.sendCode, code = form.elements.code;
+    const confirm = form.querySelector('button[type="submit"]');
+    const status = form.querySelector('[role="status"]');
+    const isCurrent = () => form.isConnected && activeInstaller?.id === installerId;
+    async function link(operation, body) {
+      if (!isCurrent() || send.disabled) return;
+      send.disabled = confirm.disabled = true;
+      status.textContent = operation === 'request' ? 'Sending code…' : 'Confirming link…';
+      try {
+        const response = await fetch(`/api/account/verification/whatsapp-link/${operation}`, {
+          method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body)
+        });
+        const result = await response.json().catch(() => ({}));
+        if (!isCurrent()) return;
+        if (!response.ok) throw new Error(result.error || 'Could not link WhatsApp. Please try again.');
+        if (operation === 'confirm') {
+          closeModal();
+          toast('WhatsApp is linked to this workspace.');
+          await refreshWhatsAppInbox();
+          return;
+        }
+        status.textContent = result.message;
+        send.textContent = 'Resend code';
+        code.disabled = false;
+        code.closest('.whatsapp-phone-link-code').hidden = false;
+        code.value = '';
+        code.focus();
+      } catch (error) {
+        if (isCurrent()) status.textContent = error.message;
+      } finally {
+        if (isCurrent()) send.disabled = confirm.disabled = false;
+      }
+    }
+    send.addEventListener('click', () => link('request', {}));
+    form.addEventListener('submit', event => {
+      event.preventDefault();
+      if (!code.disabled) link('confirm', { code: code.value });
+    });
+  }
+
   window.SunwiseAppHandlers.extend('render', next => function (...args) {
     const result = next(...args);
     if (currentView === 'today' && !portalMode) {
@@ -268,6 +328,10 @@
   });
 
   document.addEventListener('click', async event => {
+    if (event.target.closest('[data-action="link-whatsapp-phone"]')) {
+      openWhatsAppPhoneLink();
+      return;
+    }
     const leadOfferAction = event.target.closest('[data-action="respond-lead-offer"]');
     if (leadOfferAction) {
       leadOfferAction.disabled = true;

@@ -1,6 +1,7 @@
 'use strict';
 
 const { randomUUID } = require('node:crypto');
+const { findVerifiedInstallerByWhatsAppPhone } = require('./whatsapp-cloud');
 
 const MAX_ATTEMPTS = 3;
 const LEASE_MS = 90_000;
@@ -104,11 +105,14 @@ function createWhatsAppAutoDraftWorker({
     const now = clock();
     return updateStore(data => {
       for (const installer of data.installers || []) {
+        const inbox = installer.whatsappInbox || [];
+        if (!inbox.some(item => ACTIVE_STATES.has(item.autoSurveyDraft?.status))) continue;
         const phone = automaticDraftPhone(installer, consentVersion, normalizePhone);
-        for (const item of installer.whatsappInbox || []) {
+        const owner = findVerifiedInstallerByWhatsAppPhone(data.installers, phone);
+        for (const item of inbox) {
           const job = item.autoSurveyDraft;
           if (!job || !ACTIVE_STATES.has(job.status)) continue;
-          if (!phone) {
+          if (owner?.id !== installer.id) {
             job.status = 'cancelled';
             job.replyStatus = 'not_sent';
             delete job.leaseId;
@@ -164,7 +168,9 @@ function createWhatsAppAutoDraftWorker({
       const installer = (data.installers || []).find(account => account.id === job.installerId);
       const item = installer?.whatsappInbox?.find(entry => entry.id === job.messageId);
       const state = item?.autoSurveyDraft;
-      if (!item || !state || state.leaseId !== job.leaseId || !automaticDraftPhone(installer, consentVersion, normalizePhone)) return null;
+      if (!item || !state || state.leaseId !== job.leaseId) return null;
+      const phone = automaticDraftPhone(installer, consentVersion, normalizePhone);
+      if (phone !== job.phone || findVerifiedInstallerByWhatsAppPhone(data.installers, phone)?.id !== installer.id) return null;
       return update(installer, item, state);
     });
   }
