@@ -108,7 +108,9 @@ function parseSupplierPriceCsv(csv, { today = new Date().toISOString().slice(0, 
     const productKey = normalizeProductKey(brand, name);
     if (!productKey || seenKeys.has(productKey)) return reject('This product appears more than once in the file.');
     seenKeys.add(productKey);
-    return { rowNumber, sku, name, brand, category, rawKind, priceNgn, costKobo, validFrom, productKey };
+    const noteColumn = headers.indexOf('review_note');
+    const reviewNote = noteColumn >= 0 ? values[noteColumn].trim().slice(0, 240) : '';
+    return { rowNumber, sku, name, brand, category, rawKind, priceNgn, costKobo, validFrom, productKey, ...(reviewNote ? { reviewNote } : {}) };
   });
   return rows;
 }

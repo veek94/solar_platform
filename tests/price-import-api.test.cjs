@@ -74,9 +74,9 @@ test('supplier price import is authenticated, reviewable, cost-only, single-use,
   child.stderr.setEncoding('utf8').on('data', chunk => { child.__output += chunk; });
   const headers = { Cookie: `sunwise_session=${sessionToken}`, Origin: url, 'Content-Type': 'application/json' };
   const csv = [
-    'sku,name,brand,kind,price_ngn,valid_from',
-    'INV-1,Hybrid 5kVA,Acme,inverter,120000,2026-12-01',
-    'BAT-1,Storage 5kWh,Acme,battery,500000,2026-12-01'
+    'sku,name,brand,kind,price_ngn,valid_from,review_note',
+    'INV-1,Hybrid 5kVA,Acme,inverter,120000,2026-12-01,Verify the voltage',
+    'BAT-1,Storage 5kWh,Acme,battery,500000,2026-12-01,'
   ].join('\n');
 
   try {
@@ -88,6 +88,7 @@ test('supplier price import is authenticated, reviewable, cost-only, single-use,
     const preview = await response.json();
     assert.deepEqual(preview.summary, { added: 1, changed: 1, unchanged: 0, rejected: 0 });
     assert.equal(preview.priceField, 'purchase_cost');
+    assert.equal(preview.rows[0].reviewNote, 'Verify the voltage');
     assert.deepEqual(preview.rows.map(row => row.status), ['changed', 'added']);
 
     response = await fetch(`${url}/api/workspace`, { headers: { Cookie: headers.Cookie, Origin: url } });

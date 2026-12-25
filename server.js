@@ -3828,6 +3828,7 @@ async function handleApi(req, res) {
         ...(row.sku ? { sku: row.sku } : {}), ...(row.name ? { name: row.name } : {}),
         ...(row.brand ? { brand: row.brand } : {}), ...(row.category ? { category: row.category } : {}),
         ...(row.priceNgn != null ? { priceNgn: row.priceNgn } : {}),
+        ...(row.reviewNote ? { reviewNote: row.reviewNote } : {}),
         ...(row.previousCost != null ? { previousCostNgn: row.previousCost / 100 } : {}),
         ...(row.validFrom ? { validFrom: row.validFrom } : {})
       }));
@@ -4081,10 +4082,12 @@ async function handleApi(req, res) {
           }
           const tokens = error.providerCode === 'rate_limit_exceeded' && error.providerType === 'tokens';
           const retry = error.providerRetryAfter;
-          const wait = retry ? `Try again in ${retry} seconds.` : 'Wait before trying again.';
+          const delay = retry >= 3600 ? `${Math.ceil(retry / 3600)} hour${retry > 3600 ? 's' : ''}`
+            : retry >= 60 ? `${Math.ceil(retry / 60)} minute${retry > 60 ? 's' : ''}` : `${retry} seconds`;
+          const wait = retry ? `Try again in ${delay}.` : 'Wait before trying again.';
           return json(res, 503, {
             code: tokens ? 'catalog_token_limit' : 'provider_throttled',
-            error: tokens ? `The AI provider reached its token limit. ${wait} If it persists, import fewer pages or rows at a time.` : `The AI provider is limiting requests. ${wait}`,
+            error: tokens ? `The AI provider reached its token limit. ${wait} You can import a Sunwise supplier CSV on its own without AI.` : `The AI provider is limiting requests. ${wait}`,
             ...(retry ? { retryAfterSeconds: retry } : {})
           }, retry ? { 'Retry-After': String(retry) } : {});
         }

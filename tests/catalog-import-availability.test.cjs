@@ -35,3 +35,73 @@ test('configured AI keeps the multi-file picker and consent', async () => {
   assert.match(form, /name="importFiles" multiple/);
   assert.match(form, /name="consent" required/);
 });
+
+function importHarness() {
+  const calls = [], forms = [], submits = [], changes = [];
+  let pause = true;
+  const context = {
+    apiMode: true, setInterval() {}, clearTimeout, setTimeout, allEquipmentCategories: () => [],
+    syncQueue: Promise.resolve(), activeInstaller: { id: 'owner' },
+    SunwiseFeedback: { beginButton: () => () => {} },
+    window: { SunwiseAppHandlers: { extend() {} } }, esc: String,
+    document: { querySelector() {}, addEventListener(name, handler) {
+      if (name === 'submit') submits.push(handler);
+      if (name === 'change') changes.push(handler);
+    } },
+    FileReader: class { readAsDataURL() { this.result = 'data:,YQ=='; this.onload(); } },
+    MutationObserver: class { observe() {} disconnect() {} },
+    Worker: class {
+      postMessage({ file, start }) {
+        calls.push([file.name, start]);
+        if (pause) {
+          pause = false;
+          this.onmessage({ data: { items: [], next: 4 } });
+          this.onmessage({ data: { error: 'Wait 24 hours.' } });
+        } else this.onmessage({ data: { items: [], next: 5, done: true } });
+      }
+      terminate() {}
+    },
+    async fetch(url, options) {
+      const body = JSON.parse(options.body);
+      calls.push([url, body.files?.map(file => file.name).join(',')]);
+      return { ok: true, json: async () => ({ items: [], rows: [{ rowNumber: 2, status: 'added', reviewNote: 'Check label' }] }) };
+    },
+    showModal: (...args) => forms.push(args)
+  };
+  vm.runInNewContext(source, context);
+  const status = {}, label = { style: {} };
+  const form = { id: 'catalog-import-form', isConnected: true, querySelector: () => status,
+    elements: { importFiles: { name: 'importFiles' }, consent: { closest: () => label } } };
+  const select = async files => {
+    const target = Object.assign(form.elements.importFiles, { files, form });
+    const handler = changes.find(fn => fn.toString().includes('supplierCsv('));
+    await handler({ target });
+  };
+  const submit = () => submits.find(fn => fn.toString().includes('previewCatalogSelection('))({ target: form, preventDefault() {} });
+  return { calls, forms, form, select, submit, status };
+}
+
+test('mixed import batches both images separately and resumes the PDF without repeating images', async () => {
+  const h = importHarness();
+  await h.select(['sample.pdf','list.jpeg','list2.jpeg'].map(name => ({ name, size: 10 })));
+  h.form.elements.consent.checked = true;
+  await h.submit();
+  assert.match(h.status.textContent, /page 5/);
+  await h.submit();
+  assert.deepEqual(h.calls, [['/api/catalog/import-preview','list.jpeg'],['/api/catalog/import-preview','list2.jpeg'],['sample.pdf',0],['sample.pdf',4]]);
+  assert.equal(h.forms[0]?.[0], 'Review catalog import', h.status.textContent);
+});
+
+test('supplier CSV uses the private preview without AI and flagged rows start unchecked', async () => {
+  const h = importHarness();
+  await h.select([{ name: 'prices.csv', size: 100, text: async () => 'sku,name,brand,kind,price_ngn,valid_from,review_note\n' }]);
+  assert.equal(h.form.elements.consent.required, false);
+  await h.submit();
+  assert.deepEqual(h.calls, [['/api/catalog/prices/import-preview',undefined]]);
+  assert.match(h.forms[0][2], /Check label/);
+  assert.doesNotMatch(h.forms[0][2], / checked/);
+  await h.select([{ name: 'random.csv', size: 25, text: async () => 'name,model' }]);
+  assert.equal(h.form.elements.consent.required, true);
+  await h.submit();
+  assert.equal(h.calls.length, 1);
+});

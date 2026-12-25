@@ -52,7 +52,7 @@ test('catalog import reports a retryable timeout without saving and succeeds whe
       }
       generationCount++;
       if (providerError) {
-        res.writeHead(429, { 'Content-Type': 'application/json', 'Retry-After': '17' });
+        res.writeHead(429, { 'Content-Type': 'application/json', 'Retry-After': providerError.retry || '17' });
         res.end(JSON.stringify({ error: providerError }));
         return;
       }
@@ -153,6 +153,11 @@ test('catalog import reports a retryable timeout without saving and succeeds whe
     assert.equal(throttled.code, 'catalog_token_limit');
     assert.equal(throttled.retryAfterSeconds, 17);
     assert.doesNotMatch(throttled.error, /quota|private/);
+    providerError.retry = '86400';
+    response = await submit(installerId);
+    const daily = await response.json();
+    assert.match(daily.error, /24 hours/);
+    assert.equal(daily.retryAfterSeconds, 86400);
     providerError = { type: 'insufficient_quota', code: 'insufficient_quota' };
     response = await submit(installerId);
     assert.equal((await response.json()).code, 'provider_quota');
