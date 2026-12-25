@@ -30,6 +30,7 @@
   },
   "dependencies": {
     "nodemailer": "10.6.4",
+    "pdf-lib": "1.17.1",
     "pg": "^8.23.1"
   },
   "devDependencies": {

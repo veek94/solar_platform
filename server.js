@@ -267,6 +267,8 @@ const mime = {
   '.webmanifest': 'application/manifest+json; charset=utf-8'
 };
 const publicFiles = new Set(['privacy.html', 'terms.html', 'landing.html', 'landing.js', 'platform-metrics.html', 'platform-metrics.js', 'platform-metrics.css', 'public-installer.html', 'public-installer.js', 'index.html', 'styles.css', 'journal-public-photos.css', 'action-feedback.css', 'action-feedback.js', 'payment-match.css', 'app.js', 'payment-match.js', 'sizing-core.js', 'shared/sizing.js', 'shared/sample-project.js', 'shared/utils.js', 'shared/today-queue.js', 'shared/catalog-validation.js', 'catalog-specs.js', 'quote-review.js', 'account-settings.js', 'startup.js', 'dashboard-greeting.js', 'catalog-restore.js', 'workspace-today.js', 'workspace-features.js', 'survey-engineering.js', 'survey-outbox.js', 'survey-outbox-core.js', 'peak-sun-hours.json', 'manifest.webmanifest', 'sunwise-icon.svg', 'service-worker.js', 'robots.txt']);
+publicFiles.add('catalog-pdf-worker.js');
+publicFiles.add('vendor/pdf-lib.min.js');
 const dataDir = process.env.DATA_DIR ? path.resolve(process.env.DATA_DIR) : path.join(root, 'data');
 const storeFile = path.join(dataDir, 'store.json');
 const sessionDuration = 7 * 24 * 60 * 60 * 1000;
@@ -3965,6 +3967,7 @@ async function handleApi(req, res) {
     if (method === 'POST' && pathname === '/api/catalog/import-preview') {
       if (!openAiApiKey) return json(res, 503, { error: 'AI catalog import is not configured yet. Set OPENAI_API_KEY in the hosting environment.' });
       const body = await requestJson(req, 35_000_000);
+      if (body.installerId !== undefined && body.installerId !== installer.id) return json(res, 409, { error: 'The signed-in workspace changed. Reopen inventory to continue.' });
       if (body.consent !== true) return json(res, 400, { error: 'Confirm the AI data processing notice before continuing.' });
       const suppliedFiles = Array.isArray(body.files) ? body.files : body.name ? [{ role: 'combined', name: body.name, contentType: body.contentType, data: body.data }] : [];
       if (!suppliedFiles.length || suppliedFiles.length > 8) return json(res, 400, { error: 'Choose up to 8 files total.' });
@@ -4072,7 +4075,19 @@ async function handleApi(req, res) {
         if (error.providerStatus || error.providerIncomplete || error.providerMalformedOutput || error.providerFailed) console.error(JSON.stringify({ event: 'catalog_import_failed', requestId: req.requestId, installerId: installer.id, error: error.name || 'Error', providerStatus: error.providerStatus || null, providerCode: error.providerCode || null, providerType: error.providerType || null, providerParam: error.providerParam || null, incomplete: Boolean(error.providerIncomplete), malformedOutput: Boolean(error.providerMalformedOutput), providerFailed: Boolean(error.providerFailed) }));
         if (error.name === 'AbortError') return json(res, 504, { error: 'Catalog extraction took too long. No inventory was changed. Try again, or split a large catalog into smaller uploads.' });
         if (error.providerStatus === 401 || error.providerStatus === 403) return json(res, 503, { error: 'AI authentication failed. Check the configured provider key.' });
-        if (error.providerStatus === 429) return json(res, 503, { error: 'AI provider is busy or out of quota. Try again later.' });
+        if (error.providerStatus === 429) {
+          if (error.providerCode === 'insufficient_quota' || error.providerType === 'insufficient_quota') {
+            return json(res, 503, { code: 'provider_quota', error: 'The AI provider reports insufficient quota. Ask the platform owner to check the provider account.' });
+          }
+          const tokens = error.providerCode === 'rate_limit_exceeded' && error.providerType === 'tokens';
+          const retry = error.providerRetryAfter;
+          const wait = retry ? `Try again in ${retry} seconds.` : 'Wait before trying again.';
+          return json(res, 503, {
+            code: tokens ? 'catalog_token_limit' : 'provider_throttled',
+            error: tokens ? `The AI provider reached its token limit. ${wait} If it persists, import fewer pages or rows at a time.` : `The AI provider is limiting requests. ${wait}`,
+            ...(retry ? { retryAfterSeconds: retry } : {})
+          }, retry ? { 'Retry-After': String(retry) } : {});
+        }
         if (error.providerStatus === 404) return json(res, 503, { error: 'The configured AI model is unavailable. Check OPENAI_MODEL in the hosting environment.' });
         if (error.providerStatus === 400 || error.providerStatus === 413 || error.providerStatus === 422) return json(res, 422, { error: 'The AI provider could not process these files. Try clearer, smaller images or export the supplier list as PDF or CSV.' });
         if (error.providerStatus >= 500) return json(res, 503, { error: 'The AI provider is temporarily unavailable. Please try the import again shortly.' });
@@ -4619,7 +4634,7 @@ const server = http.createServer((req, res) => {
   const publicPage = { '/': 'landing.html', '/workspace': 'index.html', '/workspace/': 'index.html', '/privacy': 'privacy.html', '/terms': 'terms.html' };
   const requested = /^\/i\/[a-z0-9]+(?:-[a-z0-9]+)*$/.test(pathname) ? 'public-installer.html' : pathname.startsWith('/customer/') ? 'index.html' : publicPage[pathname] || pathname.replace(/^\/+/, '');
   if (!publicFiles.has(requested)) { res.writeHead(404).end('Not found'); return; }
-  const file = path.resolve(root, requested);
+  const file = path.resolve(root, requested === 'vendor/pdf-lib.min.js' ? 'node_modules/pdf-lib/dist/pdf-lib.min.js' : requested);
   const relative = path.relative(root, file);
   if (relative.startsWith('..') || path.isAbsolute(relative)) {
     res.writeHead(403).end('Forbidden');
@@ -4645,7 +4660,10 @@ const server = http.createServer((req, res) => {
     });
     if (req.method === 'HEAD') { res.end(); return; }
     let content;
-    if (requested === 'landing.html' && publicOrigin) {
+    if (requested === 'vendor/pdf-lib.min.js') {
+      const license = fs.readFileSync(path.resolve(root, 'node_modules/pdf-lib/LICENSE.md'), 'utf8');
+      content = `/*! ${license} */\n${fs.readFileSync(file, 'utf8')}`;
+    } else if (requested === 'landing.html' && publicOrigin) {
       const canonicalUrl = `${publicOrigin}/`;
       content = fs.readFileSync(file, 'utf8').replace('</head>', `  <link rel="canonical" href="${canonicalUrl}">\n  <meta property="og:url" content="${canonicalUrl}">\n</head>`);
     } else if (requested === 'robots.txt' && publicOrigin) {

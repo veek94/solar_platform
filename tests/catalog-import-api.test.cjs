@@ -39,6 +39,7 @@ test('catalog import reports a retryable timeout without saving and succeeds whe
   let slowNextGeneration = true;
   let generationCount = 0;
   let successfulRequestBody;
+  let providerError;
   const aiMock = http.createServer((req, res) => {
     let body = '';
     req.setEncoding('utf8');
@@ -50,6 +51,11 @@ test('catalog import reports a retryable timeout without saving and succeeds whe
         return;
       }
       generationCount++;
+      if (providerError) {
+        res.writeHead(429, { 'Content-Type': 'application/json', 'Retry-After': '17' });
+        res.end(JSON.stringify({ error: providerError }));
+        return;
+      }
       const shouldDelay = slowNextGeneration;
       const finish = () => {
         if (res.destroyed) return;
@@ -127,6 +133,30 @@ test('catalog import reports a retryable timeout without saving and succeeds whe
     assert.match(inputText, /supplier-prices\.csv/);
     assert.match(inputText, /panel-datasheet\.csv/);
     assert.equal(generationCount, 2, 'timed-out extraction is not cached, and a later attempt can succeed');
+    for (const asset of ['/catalog-pdf-worker.js', '/vendor/pdf-lib.min.js']) {
+      const assetResponse = await fetch(url + asset);
+      assert.equal(assetResponse.status, 200);
+      assert.match(assetResponse.headers.get('content-type'), /javascript/);
+      assert.ok((await assetResponse.text()).length > 100);
+    }
+    const changed = JSON.parse(body);
+    changed.files[0].name = 'second.csv';
+    const submit = id => fetch(`${url}/api/catalog/import-preview`, {
+      method: 'POST', headers, body: JSON.stringify({ ...changed, installerId: id })
+    });
+    assert.equal((await submit('other-workspace')).status, 409);
+    providerError = { type: 'tokens', code: 'rate_limit_exceeded', message: 'private' };
+    response = await submit(installerId);
+    assert.equal(response.status, 503);
+    assert.equal(response.headers.get('retry-after'), '17');
+    const throttled = await response.json();
+    assert.equal(throttled.code, 'catalog_token_limit');
+    assert.equal(throttled.retryAfterSeconds, 17);
+    assert.doesNotMatch(throttled.error, /quota|private/);
+    providerError = { type: 'insufficient_quota', code: 'insufficient_quota' };
+    response = await submit(installerId);
+    assert.equal((await response.json()).code, 'provider_quota');
+    assert.equal(response.headers.get('retry-after'), null);
   } finally {
     child.kill();
     fs.rmSync(dataDir, { recursive: true, force: true });
