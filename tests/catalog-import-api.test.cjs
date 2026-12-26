@@ -67,8 +67,7 @@ test('catalog import reports a retryable timeout without saving and succeeds whe
             purchaseCost: 20000, sellingPrice: null,
             sourceText: 'supplier-prices.csv row 2; panel-datasheet.csv page 1',
             priceSourceText: 'supplier-prices.csv row 2, supplier/unit cost NGN 20,000',
-            datasheetSourceText: 'panel-datasheet.csv page 1, 600 W', confidence: 0.96, duplicateId: null,
-            matchReason: '', technicalSpecsJson: '{}'
+            datasheetSourceText: 'panel-datasheet.csv page 1, 600 W', confidence: 0.96, technicalSpecsJson: '{}'
           }] }),
           usage: { input_tokens: 100, output_tokens: 10 }
         }));
@@ -83,7 +82,10 @@ test('catalog import reports a retryable timeout without saving and succeeds whe
   const aiPort = aiMock.address().port;
   const url = `http://127.0.0.1:${port}`;
   fs.writeFileSync(path.join(dataDir, 'store.json'), encodeStore({
-    installers: [{ id: installerId, name: 'Installer', email: 'installer@example.test', workspace: { projects: [], catalog: [], invoices: [] } }],
+    installers: [{ id: installerId, name: 'Installer', email: 'installer@example.test', workspace: { projects: [], catalog: [
+      { id: 'private-panel-inventory-id', category: 'Solar panel', brand: 'SolarCo', name: 'Panel 600' },
+      { id: 'unrelated-panel-id', category: 'Solar panel', brand: 'OtherCo', name: 'Panel 600' }
+    ], invoices: [] } }],
     sessions: [{ hash: createHash('sha256').update(token).digest('hex'), installerId, expires: Date.now() + 60_000 }]
   }, encryptionKey), { mode: 0o600 });
   const child = spawn(process.execPath, [path.join(__dirname, '..', 'server.js')], {
@@ -129,11 +131,13 @@ test('catalog import reports a retryable timeout without saving and succeeds whe
     const result = await response.json();
     assert.equal(result.items.length, 1);
     assert.equal(result.items[0].purchaseCost, 20000);
+    assert.equal(result.items[0].duplicateId, 'private-panel-inventory-id');
     assert.match(result.items[0].priceSourceText, /supplier-prices\.csv/);
     assert.match(result.items[0].datasheetSourceText, /panel-datasheet\.csv/);
     const inputText = successfulRequestBody.input.flatMap(item => item.content || []).filter(item => item.type === 'input_text').map(item => item.text).join('\n');
     assert.match(inputText, /supplier-prices\.csv/);
     assert.match(inputText, /panel-datasheet\.csv/);
+    assert.doesNotMatch(inputText, /private-panel-inventory-id|unrelated-panel-id|Existing inventory for exact matching/);
     assert.equal(generationCount, 2, 'timed-out extraction is not cached, and a later attempt can succeed');
     for (const asset of ['/catalog-pdf-worker.js', '/vendor/pdf-lib.min.js']) {
       const assetResponse = await fetch(url + asset);
