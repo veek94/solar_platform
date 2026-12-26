@@ -136,7 +136,8 @@ test('WhatsApp webhook verifies Meta callbacks, saves only verified senders once
       const input = JSON.stringify(providerRequest.body.input);
       const sizingConversation = input.includes('Two freezers rated 200 W each, used 8 hours daily');
       const correction = input.includes('use the freezers for 7 hours a day');
-      const output = formatName === 'sunwise_whatsapp_command' ? generatedCommand : correction
+      const followup = input.includes('about six hours for both') && input.includes('pendingQuestion') && input.includes('backupHours');
+      const output = formatName === 'sunwise_whatsapp_command' ? generatedCommand : followup ? generatedSizingDraft : correction
         ? { ...generatedSizingDraft, appliances: [{ ...generatedSizingDraft.appliances[0], hoursPerDay: 7 }] }
         : sizingConversation ? { ...generatedSizingDraft, appliances: [{ ...generatedSizingDraft.appliances[0], backupHours: null }] } : generatedDraft;
       res.end(JSON.stringify({ status: 'completed', output_text: JSON.stringify(output) }));
@@ -728,12 +729,17 @@ test('WhatsApp webhook verifies Meta callbacks, saves only verified senders once
     assert.match(surveyReviewReply, /backup hours/);
     const quoteMessage = (number, body) => postWebhook(makePayload(`wamid.guided-quotation-${number}`, verifiedPhone.slice(1), '1234567890', body));
     const callsBeforeAnswer = providerGenerationCount;
-    assert.equal((await quoteMessage(11, '6 hours')).status, 200);
-    assert.equal(providerGenerationCount, callsBeforeAnswer, 'short backup-hours replies are applied without another AI extraction');
+    assert.equal((await quoteMessage(11, 'about six hours for both')).status, 200);
+    await readInboxUntil('wamid.guided-quotation-11', item => item.autoSurveyDraft?.status === 'complete');
+    assert.equal(providerGenerationCount, callsBeforeAnswer + 1);
+    assert.match(JSON.stringify(providerRequest.body.input), /pendingQuestion.*backupHours/);
     const sizedReply = outboundTexts.at(-1);
     assert.match(sizedReply, /Preliminary sizing:/);
     assert.match(sizedReply, /installer review required/i);
-    assert.match(sizedReply, /kWp solar/);
+    assert.match(sizedReply, /Solar target: .* kWp/);
+    assert.match(sizedReply, /Daily energy: .* kWh\/day/);
+    assert.match(sizedReply, /Backup energy: .* kWh/);
+    assert.match(sizedReply, /6 h backup/);
     assert.match(sizedReply, /Selected panels: 2\.2 kWp/);
     assert.match(sizedReply, /What is the selling price per unit for item 3, Panel 550 W/);
     assert.doesNotMatch(sizedReply, /78,000|APPROVE QUOTE/, 'missing sell prices must not be filled from purchase costs');
@@ -788,7 +794,7 @@ test('WhatsApp webhook verifies Meta callbacks, saves only verified senders once
     assert.equal((await postWebhook(makePayload(ambiguousMessageId, verifiedPhone.slice(1), '1234567890', 'Done'))).status, 200);
     const ambiguousResult = await readInboxUntil(ambiguousMessageId, item => item.autoSurveyDraft?.status === 'complete');
     assert.equal(ambiguousResult.message.autoSurveyDraft.replyStatus, 'unknown');
-    assert.equal(outboundTexts.filter(text => text.includes('/workspace#whatsapp-draft=')).length, 3,
+    assert.equal(outboundTexts.filter(text => text.includes('/workspace#whatsapp-draft=')).length, 4,
       'an ambiguous outbound result is recorded and is not automatically retried');
 
     const disableAutomaticDrafts = await fetch(`${url}/api/whatsapp/auto-draft`, {

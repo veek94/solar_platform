@@ -113,7 +113,8 @@ function createQuoteConversation(draft, design, catalog, now, prior = null, inst
     preferred: prior?.preferred || {}, installation: installation || {}, scope: null, approved: null,
     missingModels: planned ? core.filter(category => !planned.selected[category]) : [],
     sizing: design ? {
-      energy: design.energy, inverter: design.inverter, battery: design.battery, pv: design.pv,
+      energy: design.energy, backupEnergy: design.backupEnergy, peak: design.peak,
+      inverter: design.inverter, battery: design.battery, pv: design.pv,
       arrayKwp: arrayNameplate(planned.selected['Solar panel'])
     } : null
   };
@@ -182,9 +183,25 @@ function blockReason(quote, installer) {
 }
 
 function quotationText(quote, installer) {
-  if (!quote.sizing) return blockReason(quote, installer);
-  const { energy, inverter, battery, pv, arrayKwp } = quote.sizing;
-  const sizing = `Preliminary sizing: ${energy} kWh/day · ${inverter} kVA inverter · ${battery} kWh battery · ${pv} kWp solar target.${arrayKwp ? ` Selected panels: ${arrayKwp} kWp.` : ''} Installer review required.`;
+  const loads = quote.draft.appliances.slice(0, 5).map(row => {
+    const daily = row.hoursPerDay == null ? '' : `, ${row.hoursPerDay} h/day`;
+    const backup = row.backupHours == null ? '' : `, ${row.backupHours} h backup`;
+    return `• ${row.qty == null ? '' : `${row.qty} × `}${text(row.name, 35)}${row.watts == null ? '' : ` at ${row.watts} W each`}${daily}${backup}`;
+  });
+  const loadSummary = loads.length ? `*Loads recorded*\n${loads.join('\n')}${quote.draft.appliances.length > loads.length ? `\n+ ${quote.draft.appliances.length - loads.length} more` : ''}` : '';
+  if (!quote.sizing) return [loadSummary, blockReason(quote, installer)].filter(Boolean).join('\n\n');
+  const { energy, backupEnergy, peak, inverter, battery, pv, arrayKwp } = quote.sizing;
+  const sizing = [
+    '*Preliminary sizing:*',
+    `• Daily energy: ${energy} kWh/day`,
+    Number.isFinite(backupEnergy) ? `• Backup energy: ${backupEnergy} kWh` : '',
+    Number.isFinite(peak) ? `• Peak load: ${peak} kW` : '',
+    `• Inverter: ${inverter} kVA`,
+    `• Battery: ${battery} kWh`,
+    `• Solar target: ${pv} kWp`,
+    arrayKwp ? `• Selected panels: ${arrayKwp} kWp` : '',
+    'Installer review required.'
+  ].filter(Boolean).join('\n');
   const lines = quote.lines.map((line, index) => {
     const cost = line.unitKobo === null ? 'price needed'
       : line.qty === 1 ? naira(line.unitKobo) : `${naira(line.unitKobo)} each = ${naira(line.qty * line.unitKobo)}`;
@@ -193,7 +210,7 @@ function quotationText(quote, installer) {
   const issue = blockReason(quote, installer);
   const total = quote.lines.reduce((sum, line) => sum + line.qty * (line.unitKobo || 0), 0);
   return [
-    sizing, !issue ? `For ${quote.draft.customerName} · ${quote.draft.address}` : '', lines.join('\n'),
+    sizing, loadSummary, !issue ? `For ${quote.draft.customerName} · ${quote.draft.address}` : '', lines.join('\n'),
     issue || `${quote.scope}\nTotal: ${naira(total)}. Reply APPROVE QUOTE ${quoteRef(quote)} to receive the PDF here.`,
     !issue ? 'To revise a load, begin your reply with CHANGE. To swap an item, use SWAP item number TO exact inventory name.' : ''
   ].filter(Boolean).join('\n\n');
@@ -240,7 +257,9 @@ function handleQuoteReply(quote, installer, message, customerParser) {
         return { text: `That value is outside the supported range or uses the wrong unit. ${nextMissingSurveyDetail(quote.draft)}` };
       }
     }
-    return { revise: input.replace(/^change\s+/i, '') };
+    const pendingQuestion = !/^change\s/i.test(input) && missing
+      ? { appliance: quote.draft.appliances[missing.index].name, field: missing.key } : null;
+    return { revise: input.replace(/^change\s+/i, ''), pendingQuestion };
   } else {
     const swap = /^swap\s+(\d{1,2})\s+to\s+(.+)$/i.exec(input);
     const add = /^add\s+(\d{1,4})\s*[x×]\s*(.+)$/i.exec(input);
