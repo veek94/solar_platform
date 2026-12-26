@@ -36,7 +36,7 @@ test('configured AI keeps the multi-file picker and consent', async () => {
   assert.match(form, /name="consent" required/);
 });
 
-function importHarness(failures = []) {
+function importHarness(failures = [], items = []) {
   const calls = [], forms = [], submits = [], changes = [];
   let pause = true;
   const context = {
@@ -65,14 +65,14 @@ function importHarness(failures = []) {
       const body = JSON.parse(options.body);
       calls.push([url, body.files?.map(file => file.name).join(',')]);
       const failure = failures.shift();
-      if (failure) return { ok: false, json: async () => failure };
-      return { ok: true, json: async () => ({ items: [], rows: [{ rowNumber: 2, status: 'added', reviewNote: 'Check label' }] }) };
+      if (failure) return { ok: false, status: failure.status, json: async () => failure };
+      return { ok: true, json: async () => ({ items, rows: [{ rowNumber: 2, status: 'added', reviewNote: 'Check label' }] }) };
     },
     showModal: (...args) => forms.push(args)
   };
   vm.runInNewContext(source, context);
-  const status = {}, label = { style: {} };
-  const form = { id: 'catalog-import-form', isConnected: true, querySelector: () => status,
+  const status = {}, partial = {}, label = { style: {} };
+  const form = { id: 'catalog-import-form', isConnected: true, querySelector: selector => selector === '[data-review-partial-import]' ? partial : status,
     elements: { importFiles: { name: 'importFiles' }, consent: { closest: () => label } } };
   const select = async files => {
     const target = Object.assign(form.elements.importFiles, { files, form });
@@ -80,7 +80,7 @@ function importHarness(failures = []) {
     await handler({ target });
   };
   const submit = () => submits.find(fn => fn.toString().includes('previewCatalogSelection('))({ target: form, preventDefault() {} });
-  return { calls, forms, form, select, submit, status };
+  return { calls, forms, form, select, submit, status, partial };
 }
 
 test('mixed import batches both images separately and resumes the PDF without repeating images', async () => {
@@ -123,4 +123,17 @@ test('supplier CSV uses the private preview without AI and flagged rows start un
   assert.equal(h.form.elements.consent.required, true);
   await h.submit();
   assert.equal(h.calls.length, 1);
+});
+
+test('an interrupted batch lets the installer review completed rows without applying anything', async () => {
+  const h = importHarness([null, { error: 'Provider quota reached.' }], [{ name: 'Test item', category: 'Other' }]);
+  await h.select(['first.jpg', 'second.jpg'].map(name => ({ name, size: 10 * 1024 * 1024 })));
+  h.form.elements.consent.checked = true;
+  await h.submit();
+  assert.equal(h.partial.hidden, false);
+  h.partial.onclick();
+  assert.match(h.forms[0][1], /1 item extracted from first.jpg/);
+  assert.match(h.forms[0][2], /Only completed parts are shown/);
+  assert.match(h.forms[0][2], /Import paused at second.jpg/);
+  assert.equal(h.calls.length, 2);
 });

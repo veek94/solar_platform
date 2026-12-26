@@ -4308,7 +4308,7 @@ async function handleApi(req, res) {
         const spendFailure = aiSpendFailureResponse(res, error, 'Catalog import');
         if (spendFailure) return spendFailure;
         if (error.providerStatus || error.providerIncomplete || error.providerMalformedOutput || error.providerFailed) console.error(JSON.stringify({ event: 'catalog_import_failed', requestId: req.requestId, installerId: installer.id, error: error.name || 'Error', providerStatus: error.providerStatus || null, providerCode: error.providerCode || null, providerType: error.providerType || null, providerParam: error.providerParam || null, incomplete: Boolean(error.providerIncomplete), malformedOutput: Boolean(error.providerMalformedOutput), providerFailed: Boolean(error.providerFailed) }));
-        if (error.name === 'AbortError') return json(res, 504, { error: 'Catalog extraction took too long. No inventory was changed. Try again, or split a large catalog into smaller uploads.' });
+        if (error.name === 'AbortError' || error.name === 'TimeoutError') return json(res, 504, { code: 'catalog_preview_timeout', error: 'This part of the catalog took too long to read. You can retry it or review the parts already extracted.' });
         if (error.providerStatus === 401 || error.providerStatus === 403) return json(res, 503, { error: 'AI authentication failed. Check the configured provider key.' });
         if (error.providerStatus === 429) {
           if (error.providerCode === 'insufficient_quota' || error.providerType === 'insufficient_quota') {

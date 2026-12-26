@@ -9,10 +9,12 @@ async function submit(bytes, name, installerId) {
     method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ installerId, consent: true, files: [{ role: 'combined', name, contentType: 'application/pdf', data }] })
   });
-  const result = await response.json();
-  if (response.ok) return result;
+  const result = await response.json().catch(() => ({}));
+  if (response.ok && Array.isArray(result.items)) return result;
   throw Object.assign(new Error(result.error || 'Could not read the catalog.'), {
-    code: result.code, retryAfterSeconds: result.retryAfterSeconds
+    code: result.code || ([502, 503, 504].includes(response.status) ? 'catalog_preview_timeout'
+      : response.ok ? 'catalog_preview_incomplete' : undefined),
+    retryAfterSeconds: result.retryAfterSeconds
   });
 }
 
@@ -48,15 +50,15 @@ async function prepare({ file, installerId, start }) {
     try {
       result = await submit(chunk, name, installerId);
     } catch (error) {
-      if (error.code === 'catalog_preview_incomplete' && count > 1) {
+      if (['catalog_preview_incomplete', 'catalog_preview_timeout'].includes(error.code) && count > 1) {
         batchSize = Math.ceil(count / 2);
         continue;
       }
-      const seconds = error.retryAfterSeconds || 60;
-      if (error.code !== 'catalog_token_limit' || seconds > 90 || retries >= 2) throw error;
+      const seconds = error.retryAfterSeconds || (error.code === 'catalog_preview_timeout' ? 5 : 60);
+      if (!['catalog_token_limit', 'provider_throttled', 'catalog_preview_timeout'].includes(error.code) || seconds > 90 || retries >= 2) throw error;
       retries++;
       batchSize = Math.max(1, Math.ceil(count / 2));
-      self.postMessage({ status: `AI token limit reached. Waiting ${seconds}s before retrying page ${start + 1} of ${total}…` });
+      self.postMessage({ status: `Waiting ${seconds}s before retrying page ${start + 1} of ${total}…` });
       await new Promise(resolve => setTimeout(resolve, seconds * 1000));
       continue;
     }

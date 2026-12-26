@@ -120,7 +120,9 @@ test('catalog import reports a retryable timeout without saving and succeeds whe
     assert.equal(status.configured, true);
     let response = await fetch(`${url}/api/catalog/import-preview`, { method: 'POST', headers, body });
     assert.equal(response.status, 504);
-    assert.match((await response.json()).error, /No inventory was changed.*split a large catalog/s);
+    const timeout = await response.json();
+    assert.equal(timeout.code, 'catalog_preview_timeout');
+    assert.match(timeout.error, /retry it or review the parts already extracted/);
 
     response = await fetch(`${url}/api/catalog/import-preview`, { method: 'POST', headers, body });
     assert.equal(response.status, 200);

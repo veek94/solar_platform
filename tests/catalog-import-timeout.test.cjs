@@ -4,8 +4,8 @@ const assert = require('node:assert/strict');
 const { test } = require('node:test');
 const { DEFAULT_CATALOG_IMPORT_TIMEOUT_MS, MAX_CATALOG_IMPORT_TIMEOUT_MS, catalogImportTimeoutMs } = require('../server/catalog-import-timeout');
 
-test('catalog import timeout defaults to three minutes and rejects unsafe configuration', () => {
-  assert.equal(DEFAULT_CATALOG_IMPORT_TIMEOUT_MS, 180_000);
+test('catalog import timeout defaults to four minutes and rejects unsafe configuration', () => {
+  assert.equal(DEFAULT_CATALOG_IMPORT_TIMEOUT_MS, 240_000);
   assert.equal(catalogImportTimeoutMs(undefined), DEFAULT_CATALOG_IMPORT_TIMEOUT_MS);
   assert.equal(catalogImportTimeoutMs(''), DEFAULT_CATALOG_IMPORT_TIMEOUT_MS);
   assert.equal(catalogImportTimeoutMs('300000'), MAX_CATALOG_IMPORT_TIMEOUT_MS);

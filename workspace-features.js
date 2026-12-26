@@ -207,12 +207,12 @@
       openSupplierPriceImportModal('Could not check AI availability. You can still use the CSV preview when connected.');
       return;
     }
-    showModal('Import supplier files', 'Select price lists and technical datasheets together. Sunwise prepares one preview. Check for duplicate models across batches before applying changes.', `<form id="catalog-import-form"><label class="form-field"><span>Price lists and datasheets</span><input type="file" name="importFiles" multiple accept=".pdf,.jpg,.jpeg,.png,.webp,.xlsx,.docx,.csv,application/pdf,image/jpeg,image/png,image/webp"><small>Choose up to 8 PDF, JPG, JPEG, PNG, WebP, Excel (.xlsx), Word (.docx), or CSV files at once.</small></label><small class="auth-hint">Up to 24 MB combined. Each PDF is read in batches of up to four pages. When you include a PDF, Sunwise reads each accompanying file separately. If a combined preview is incomplete, Sunwise reads smaller groups and shows the results together. Each request uses your AI allowance. For a free price preview, select a Sunwise supplier CSV by itself.</small><p role="status" aria-live="polite"></p><label class="ai-data-consent"><input type="checkbox" name="consent" required><span>I approve sending these supplier files and their extracted text to the configured AI provider to prepare an import preview. To avoid duplicate extraction charges, identical requests may be cached for up to 24 hours in this encrypted workspace. Results are not applied to inventory unless I choose Apply. Catalog details such as purchase prices are confidential; review the privacy terms before continuing.</span></label><p class="notice">Review product names, sizes, extracted values, prices, and source documents before applying updates. Possible matches are marked for your confirmation.</p></form>`, '<button class="button-quiet" data-action="close-modal">Cancel</button><button class="button-primary" type="submit" form="catalog-import-form">Prepare import preview</button>', true);
+    showModal('Import supplier files', 'Select price lists and technical datasheets together. Sunwise prepares one preview. Check for duplicate models across batches before applying changes.', `<form id="catalog-import-form"><label class="form-field"><span>Price lists and datasheets</span><input type="file" name="importFiles" multiple accept=".pdf,.jpg,.jpeg,.png,.webp,.xlsx,.docx,.csv,application/pdf,image/jpeg,image/png,image/webp"><small>Choose up to 8 PDF, JPG, JPEG, PNG, WebP, Excel (.xlsx), Word (.docx), or CSV files at once.</small></label><small class="auth-hint">Up to 64 MB total, with up to 24 MB per image or non-PDF file. Sunwise reads PDFs in page batches. If interrupted, retry in this window to resume or review the completed parts. Each request uses your AI allowance. For a free price preview, select a Sunwise supplier CSV by itself.</small><p role="status" aria-live="polite"></p><button type="button" class="button-secondary" data-review-partial-import hidden>Review completed items</button><label class="ai-data-consent"><input type="checkbox" name="consent" required><span>I approve sending these supplier files and their extracted text to the configured AI provider to prepare an import preview. To avoid duplicate extraction charges, identical requests may be cached for up to 24 hours in this encrypted workspace. Results are not applied to inventory unless I choose Apply. Catalog details such as purchase prices are confidential; review the privacy terms before continuing.</span></label><p class="notice">Review product names, sizes, extracted values, prices, and source documents before applying updates. Possible matches are marked for your confirmation.</p></form>`, '<button class="button-quiet" data-action="close-modal">Cancel</button><button class="button-primary" type="submit" form="catalog-import-form">Prepare import preview</button>', true);
   }
   function previewSinglePdf(form, state, report) {
     const file = state.file;
     return new Promise((resolve, reject) => {
-      const worker = new Worker('/catalog-pdf-worker.js?v=2');
+      const worker = new Worker('/catalog-pdf-worker.js?v=3');
       const observer = new MutationObserver(() => {
         if (!form.isConnected) finish('Import cancelled.');
       });
@@ -229,7 +229,7 @@
         clearTimeout(timer);
         timer = setTimeout(() => finish('PDF preparation timed out.'), ms);
       }
-      resetTimer(45000);
+      resetTimer(90000);
       report('Checking PDF pages…');
       worker.onerror = () => finish('Could not start the PDF reader. Reload Sunwise and try again.');
       worker.onmessage = ({ data }) => {
@@ -243,6 +243,25 @@
       worker.postMessage({ file, installerId: state.installerId, start: state.start });
     });
   }
+  function completedCatalogPreview(batch) {
+    const items = [...batch.otherResults.flatMap(result => result.items), ...batch.pdfs.flatMap(pdf => pdf.items)];
+    const sources = [
+      ...batch.groups.slice(0, batch.otherResults.length).flatMap((group, index) =>
+        batch.otherResults[index].skipped ? [] : group.map(file => file.name)),
+      ...batch.pdfs.filter(pdf => pdf.start > 0).map(pdf => pdf.file.name)
+    ];
+    const skipped = batch.otherResults.filter(result => result.skipped).map(result => result.skipped);
+    return { items, sourceNames: [...new Set(sources)], skipped };
+  }
+
+  function showCatalogPreview({ items, sourceNames, skipped = [] }, unfinished = '') {
+    const count = `${items.length} item${items.length === 1 ? '' : 's'} extracted from ${sourceNames.join(' and ')}.`;
+    const detail = [unfinished, ...skipped].filter(Boolean).join(' ');
+    const notice = detail ? `<p class="notice">Only completed parts are shown. ${esc(detail)} You can upload the unread files or pages separately later.</p>` : '';
+    showModal('Review catalog import', `${count} Check each match and its source before applying changes.`,
+      notice + importPreviewBody(items, sourceNames), '<button class="button-quiet" data-action="close-modal">Cancel</button><button class="button-primary" type="submit" form="catalog-import-review-form">Apply selected changes</button>', true);
+  }
+
   async function previewCatalogSelection(form, files, report) {
     const installerId = activeInstaller.id;
     const previous = form.batchProgress;
@@ -253,7 +272,8 @@
       form.batchProgress = {
         files, installerId,
         pdfs: pdfs.map(file => ({ file, installerId, start: 0, items: [] })),
-        groups: pdfs.length ? others.map(file => [file]) : [others],
+        groups: pdfs.length || others.reduce((sum, file) => sum + file.size, 0) > 12 * 1024 * 1024
+          ? others.map(file => [file]) : [others],
         otherResults: []
       };
     }
@@ -272,13 +292,18 @@
       checkForm();
       const response = await fetch('/api/catalog/import-preview', { method: 'POST', credentials: 'same-origin',
         headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ installerId, files: uploads, consent: true }) });
-      const result = await response.json();
-      if (result.code === 'catalog_preview_incomplete' && !response.ok && group.length > 1) {
+      const result = await response.json().catch(() => ({}));
+      if (!response.ok && group.length > 1 && (['catalog_preview_incomplete', 'catalog_preview_timeout', 'catalog_token_limit'].includes(result.code)
+        || [400, 413, 422, 504].includes(response.status))) {
         const middle = Math.ceil(group.length / 2);
         batch.groups.splice(index, 1, group.slice(0, middle), group.slice(middle));
         continue;
       }
-      if (!response.ok) throw new Error(result.error || 'Could not prepare the catalog import.');
+      if (!response.ok && group.length === 1 && [400, 413, 422].includes(response.status)) {
+        batch.otherResults.push({ items: [], skipped: `${group[0].name} was unreadable. ${result.error || ''}`.trim() });
+        continue;
+      }
+      if (!response.ok || !Array.isArray(result.items)) throw new Error(result.error || 'This part of the catalog could not be read. Retry it or review any completed parts.');
       batch.otherResults.push(result);
     }
     for (const pdf of batch.pdfs) {
@@ -288,8 +313,7 @@
       pdf.complete = true;
     }
     checkForm();
-    return { items: [...batch.otherResults.flatMap(result => result.items), ...batch.pdfs.flatMap(pdf => pdf.items)],
-      sourceNames: files.map(file => file.name) };
+    return completedCatalogPreview(batch);
   }
 
   async function supplierCsv(file) {
@@ -303,6 +327,8 @@
     if (input.name !== 'importFiles' || input.form?.id !== 'catalog-import-form') return;
     const form = input.form, consent = form.elements.consent, status = form.querySelector('[role="status"]');
     form.batchProgress = null;
+    const partial = form.querySelector('[data-review-partial-import]');
+    if (partial) partial.hidden = true;
     consent.checked = false;
     consent.required = true;
     consent.closest('label').style.display = '';
@@ -556,13 +582,16 @@
       const files = selectedFiles.map(file => ({ role: 'combined', file }));
       if (files.length > 8) { toast('Choose no more than 8 files at once.', true); return; }
       if (!files.length) { toast('Choose at least one file.', true); return; }
-      if (files.reduce((sum, entry) => sum + entry.file.size, 0) > 24 * 1024 * 1024) { toast('Choose files with a combined size no larger than 24 MB.', true); return; }
+      if (files.reduce((sum, entry) => sum + entry.file.size, 0) > 64 * 1024 * 1024) { toast('Choose up to 64 MB total per import.', true); return; }
+      if (selectedFiles.some(file => !/\.pdf$/i.test(file.name) && file.size > 24 * 1024 * 1024)) { toast('Split any image or document over 24 MB into smaller files.', true); return; }
       const button = document.querySelector('#modal-root button[form="catalog-import-form"]');
       if (form.importBusy) return;
       form.importBusy = true;
       if (button) button.disabled = true;
       form.elements.importFiles.disabled = form.elements.consent.disabled = true;
       const progress = form.querySelector('[role="status"]');
+      const partialButton = form.querySelector('[data-review-partial-import]');
+      if (partialButton) partialButton.hidden = true;
       const report = message => { progress.textContent = message; };
       const finish = SunwiseFeedback.beginButton(button, 'Preparing preview…');
       try {
@@ -571,8 +600,7 @@
         if (!form.elements.consent.checked) { report('Confirm the AI data notice to continue.'); return; }
         const result = await previewCatalogSelection(form, selectedFiles, report);
         if (!form.isConnected) return;
-        const sourceNames = result.sourceNames || [result.sourceName];
-        showModal('Review catalog import', `${result.items.length} item${result.items.length === 1 ? '' : 's'} extracted from ${sourceNames.map(source => typeof source === 'string' ? source : source.name).join(' and ')}. Check each exact match and its source before applying.`, importPreviewBody(result.items, sourceNames), '<button class="button-quiet" data-action="close-modal">Cancel</button><button class="button-primary" type="submit" form="catalog-import-review-form">Apply selected changes</button>', true);
+        showCatalogPreview(result);
       } catch (error) {
         if (!form.isConnected) return;
         const batch = form.batchProgress;
@@ -581,6 +609,15 @@
         const next = batch?.groups[batch.otherResults.length];
         const target = next ? next.map(file => file.name).join(', ') : pending ? `${pending.file.name} at page ${pending.start + 1}` : '';
         report(resume ? `${error.message} Retry in this window to resume ${target}.` : error.message);
+        const completed = batch && completedCatalogPreview(batch);
+        if (partialButton && completed?.items.length) {
+          partialButton.hidden = false;
+          partialButton.onclick = () => {
+            if (form.isConnected && !form.importBusy && batch.installerId === activeInstaller?.id) {
+              showCatalogPreview(completed, `Import paused at ${target || 'the next unread file'}.`);
+            }
+          };
+        }
       } finally {
         finish();
         form.importBusy = false;

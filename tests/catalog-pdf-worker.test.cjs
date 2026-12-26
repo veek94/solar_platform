@@ -74,6 +74,15 @@ test('an incomplete PDF batch is retried in smaller page ranges', async () => {
   assert.deepEqual(events.flatMap(event => event.items || []), [0,1,2,3,4]);
 });
 
+test('a timed-out PDF request shrinks the batch and retains page order', async () => {
+  const { events, requests } = await run(await fixture(5), [
+    { code: 'catalog_preview_timeout', error: 'Timed out.' }
+  ]);
+  assert.deepEqual(requests, [[0,1,2,3], [0,1], [2,3], [4]]);
+  assert.deepEqual(events.flatMap(event => event.items || []), [0,1,2,3,4]);
+  assert.equal(events.at(-1).done, true);
+});
+
 test('PDF import stops on quota, resumes at the next page, and bounds token retries', async () => {
   const bytes = await fixture(6);
   const stopped = await run(bytes, [null, { code: 'provider_quota', error: 'quota' }]);
