@@ -35,3 +35,21 @@ test('the original backup answer can fill an omitted value for the matching sing
   fillSingleBackupAnswer(other, '1 fan, 8hrs');
   assert.equal(other.appliances[0].backupHours, null);
 });
+
+test('a sized survey with no stock gets editable budget lines, never an approved stock quote', () => {
+  const { createQuoteConversation, quotationText } = require('../server/whatsapp-quote');
+  const design = { inverter: 2.5, battery: 2.5, pv: 1.5, peak: 1.5, energy: 3.6 };
+  const quote = createQuoteConversation(fans(), design, [], Date.now());
+  assert.equal(quote.lines.length, 3);
+  assert.match(quotationText(quote, {}), /selling price.*Inverter 2.5 kVA/);
+  for (const price of ['450000','500000','300000']) handleQuoteReply(quote, {}, price);
+  assert.match(quotationText(quote, {}), /Draft total: NGN 1,250,000/);
+  assert.ok(!handleQuoteReply(quote, {}, 'Approve quote').approve);
+  const supplier = { name: 'Mono 500W', category: 'Solar panel', id: 'panel1', stock: 'On order',
+    price: 100000, cost: 75000, supplierImportOnly: true };
+  const budget = createQuoteConversation(fans(), design, [supplier], Date.now());
+  assert.equal(budget.lines[2].qty, 3);
+  assert.match(quotationText(budget, {}), /confirm stock/);
+  assert.doesNotMatch(quotationText(budget, {}), /75,000/);
+  assert.equal(supplier.stock, 'On order');
+});

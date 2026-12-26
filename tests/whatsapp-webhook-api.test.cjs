@@ -792,7 +792,12 @@ test('WhatsApp webhook verifies Meta callbacks, saves only verified senders once
     const quoteWorkspace = await fetch(`${url}/api/workspace`, { headers: cookie }).then(response => response.json());
     assert.equal(quoteWorkspace.workspace.catalog.find(item => item.id === 'catalog-whatsapp-panel').price, 0);
     assert.equal(quoteWorkspace.workspace.catalog.find(item => item.id === 'catalog-whatsapp-breaker').price, 0);
-    assert.equal(quoteWorkspace.workspace.projects.length, 1);
+    assert.equal(quoteWorkspace.workspace.projects.length, 2);
+    const saved = quoteWorkspace.workspace.projects.find(p => p.id === linkedSurvey.message.surveyDraft.projectId);
+    assert.equal(saved.customer, 'Amina Yusuf');
+    assert.equal(saved.design.energy, 2.8);
+    assert.equal(saved.items.find(item => item.category === 'Solar panel').price, 85000);
+    assert.equal(saved.status, 'Quote ready');
     assert.equal(quoteWorkspace.workspace.invoices.length, 0);
 
     failNextSurveyReply = true;

@@ -97,6 +97,24 @@ function createQuoteConversation(draft, design, catalog, now, prior = null, inst
     }),
     ...(planned?.accessories || []).map(({ item, quantity }) => lineFromItem(item, quantity, true))
   ];
+  // Supplier lists can inform a budget, but cannot prove availability.
+  const missing = planned ? core.filter(category => !choices[category]) : [];
+  if (missing.length) {
+    const supplier = catalog.filter(item => item.supplierImportOnly && item.stock === 'On order');
+    const budget = supplier.length && planCatalogEquipment({ ...design, installation },
+      supplier.map(item => ({ ...item, stock: 'In stock', supplierImportOnly: false })));
+    const targets = { Inverter: design.inverter + ' kVA', Battery: design.battery + ' kWh', 'Solar panel': design.pv + ' kWp array' };
+    for (const category of missing) {
+      const candidate = budget?.selected?.[category] || budget?.estimates?.[category];
+      const source = supplier.find(item => item.id === candidate?.item.id);
+      const label = category + ' ' + targets[category] + ' (model pending)';
+      const line = source ? lineFromItem(source, candidate.quantity, true)
+        : { category, label, qty: 1, unitKobo: null, required: true, inventoryVersion: label };
+      if (source) line.label += ' (confirm stock)';
+      line.provisional = true;
+      lines.push(line);
+    }
+  }
   const activeItems = catalog.filter(item => ['In stock', 'Low stock'].includes(item.stock) && item.supplierImportOnly !== true);
   for (const manual of prior?.lines.filter(line => !line.required) || []) {
     const item = activeItems.find(row => row.id === manual.catalogId);
@@ -111,6 +129,7 @@ function createQuoteConversation(draft, design, catalog, now, prior = null, inst
   }
   return {
     id: prior?.id || randomBytes(5).toString('hex').toUpperCase(), revision: (prior?.revision || 0) + 1,
+    projectId: prior?.projectId, projectStamp: prior?.projectStamp,
     expiresAt: now + timeLimit, draft, lines,
     preferred: prior?.preferred || {}, installation: installation || {}, scope: null, approved: null,
     panelChoice: planned?.estimates?.['Solar panel']?.alternative || null,
@@ -182,6 +201,10 @@ function quoteStateFromReply(reply, states) {
 
 function blockReason(quote, installer) {
   if (!quote.sizing) return `${nextMissingSurveyDetail(quote.draft)} Reply with the detail, or start your correction with “Change”.`;
+  const pending = quote.lines.findIndex(line => line.unitKobo === null);
+  if (quote.missingModels.length && pending >= 0) {
+    return 'What selling price should I use for item ' + (pending + 1) + ', ' + quote.lines[pending].label + ' per unit? Reply in naira.';
+  }
   if (quote.missingModels.length) return `Check inventory for ${quote.missingModels.join(', ')}. Use in-stock items with matching specifications or a clear size in the name. Then reply REFRESH QUOTE.`;
   if (quote.panelChoice && !quote.panelChoice.chosen) {
     const {lower,upper,shortfall,excess} = quote.panelChoice;
@@ -233,6 +256,7 @@ function quotationText(quote, installer) {
   const total = quote.lines.reduce((sum, line) => sum + line.qty * (line.unitKobo || 0), 0);
   return [
     sizing, loadSummary, !issue ? `For ${quote.draft.customerName} · ${quote.draft.address}` : '', lines.join('\n'),
+    issue && lines.length && quote.lines.every(line => line.unitKobo != null) ? 'Draft total: ' + naira(total) : '',
     issue || `${quote.scope}\nTotal: ${naira(total)}. Reply APPROVE QUOTE ${quoteRef(quote)} to receive the PDF here.`,
     !issue ? 'To revise a load, begin your reply with CHANGE. To swap an item, use SWAP item number TO exact inventory name.' : ''
   ].filter(Boolean).join('\n\n');

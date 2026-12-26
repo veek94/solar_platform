@@ -1821,6 +1821,7 @@ const whatsappAutoDraftWorker = createWhatsAppAutoDraftWorker({
     const priorWattageText = Array.isArray(wattageDefaults) && wattageDefaults.length
       ? `\n${wattageDefaults.length} missing wattage value${wattageDefaults.length === 1 ? ' was' : 's were'} suggested from your own previous surveys. Confirm them in the review before using this estimate.`
       : '';
+    const pricing = quoteIntake ? await loadPricingConfig() : null;
     const quoteReview = quoteIntake ? await updateStore(data => {
       const installer = findVerifiedInstallerByWhatsAppPhone(data.installers, phone);
       const consent = installer?.whatsappAiConsent;
@@ -1839,7 +1840,8 @@ const whatsappAutoDraftWorker = createWhatsAppAutoDraftWorker({
       quote.surveyMessageId = messageId;
       consent.quotation = quote;
       delete consent.quoteRequestId;
-      return quotationText(quote, installer);
+      const notice = saveChatProject(data, installer, quote, pricing);
+      return [notice, quotationText(quote, installer)].filter(Boolean).join('\n\n');
     }) : null;
     if (quoteIntake && quoteReview === null) throw new Error('The WhatsApp quotation was superseded.');
     const sent = await sendTextMessage({
@@ -1906,6 +1908,60 @@ const whatsappAutoDraftWorker = createWhatsAppAutoDraftWorker({
   }
 });
 
+function saveChatProject(data, installer, quote, pricing) {
+  const draft = quote?.draft;
+  if (!quote?.sizing || !draft.customerName || !draft.customerPhone || !draft.address) return '';
+  const workspace = installer.workspace;
+  const projects = workspace.projects;
+  const prior = projects.find(p => p.id === quote.projectId);
+  const stamp = p => sha256(JSON.stringify(p));
+  if (quote.projectId && (!prior || stamp(prior) !== quote.projectStamp ||
+      workspace.invoices?.some(invoice => invoice.projectId === quote.projectId))) {
+    return 'The project changed in Sunwise. Review it there. This WhatsApp revision was not saved.';
+  }
+  const { design, sizing } = calculateWhatsAppSurveyDesign(draft);
+  if (!design || !sizing) return '';
+  const items = quote.lines.map(line => {
+    const item = workspace.catalog.find(entry => entry.id === line.catalogId);
+    return { catalogId: line.catalogId || '', category: line.category, label: line.label,
+      qty: line.qty, price: (line.unitKobo || 0) / 100, cost: Number(item?.cost) || 0,
+      warrantyYears: item?.warrantyYears ?? null, pricePending: line.unitKobo == null };
+  });
+  const now = new Date().toISOString();
+  const project = {
+    id: prior?.id || 'prj-' + crypto.randomUUID(), created: prior?.created || now.slice(0,10),
+    name: draft.projectName || 'Survey for ' + draft.customerName, customer: draft.customerName,
+    phone: draft.customerPhone, email: '', address: draft.address, city: draft.city || '', state: draft.state,
+    type: 'Solar installation', updated: 'Today', validity: '14 days',
+    status: quote.scope && !quote.missingModels.length && !items.some(item => item.pricePending)
+      && (!quote.panelChoice || quote.panelChoice.chosen) ? 'Quote ready' : 'Quote draft',
+    quoteRevision: quote.revision, quoteScope: quote.scope, items, psh: sizing.psh,
+    designParams: { ...DEFAULT_SIZING_PARAMS }, backupWindow: draft.backupWindow || { start: 0, end: 24 },
+    appliances: draft.appliances.map(row => {
+      const surgeMult = Math.max(1, inferredSurgeMultiplier(row.name) || 1);
+      return { name: row.name, qty: row.qty, watts: row.watts, hours: row.hoursPerDay,
+        backupHours: row.backupHours, surgeMult, isMotor: surgeMult > 1 };
+    }),
+    design: { ...design, installation: quote.installation || {} }
+  };
+  if (!prior) {
+    const plan = effectivePlan(installer.plan || 'free', installer.paidThrough);
+    if (!checkWorkspaceProjectLimit(plan, projects, [project, ...projects], pricing).allowed) {
+      return 'Project limit reached. Free a project slot, then reply REFRESH QUOTE to save this draft.';
+    }
+    projects.unshift(project);
+    appendPlatformEvent(data, 'project_created', now, { installerId: installer.id, projectId: project.id, unique: true });
+  } else {
+    projects[projects.indexOf(prior)] = project;
+  }
+  installer.version = (Number(installer.version) || 0) + 1;
+  quote.projectId = project.id;
+  quote.projectStamp = stamp(project);
+  const record = installer.whatsappInbox.find(item => item.id === quote.surveyMessageId)?.surveyDraft;
+  if (record) record.projectId = project.id;
+  return 'Project and quotation saved in Projects for review.';
+}
+
 function handleWhatsAppQuoteMessage(installer, inboxItem, message, now) {
   const consent = installer.whatsappAiConsent;
   const quote = consent.quotation;
@@ -1967,6 +2023,13 @@ function handleWhatsAppQuoteMessage(installer, inboxItem, message, now) {
     return { queued: true, text: 'I’m recalculating the design and will send the revised quote for review.' };
   }
   if (result.approve) {
+    if (quote.projectId) {
+      const saved = installer.workspace.projects.find(project => project.id === quote.projectId);
+      if (!saved || sha256(JSON.stringify(saved)) !== quote.projectStamp ||
+          installer.workspace.invoices?.some(invoice => invoice.projectId === quote.projectId)) {
+        return { text: 'The project changed in Sunwise. Review the latest quotation there before sharing.' };
+      }
+    }
     quote.approved = approvedQuote(quote, installer, now);
     return { document: quote.approved };
   }
@@ -2177,6 +2240,7 @@ async function handleWhatsAppWebhook(req, res) {
         parseRejections: summarizeIncomingTextMessageRejections(payload)
       }));
     }
+    const chatPricing = messages.length ? await loadPricingConfig() : null;
     let autoDraftQueuedAny = false;
     for (const message of messages) {
       const receivedAt = new Date(message.timestamp * 1000).toISOString();
@@ -2293,7 +2357,13 @@ async function handleWhatsAppWebhook(req, res) {
         } else if (automaticDraftPhone(installer, WHATSAPP_AI_CONSENT_VERSION, normalizePhone) === message.from
           && (installer.whatsappAiConsent?.quotation || installer.whatsappAiConsent?.quoteRequestId
             || /^(?:approve quote|refresh quote)\b/i.test(message.text))) {
+          const revision = installer.whatsappAiConsent.quotation?.revision;
           const action = handleWhatsAppQuoteMessage(installer, inboxItem, message, now);
+          const current = installer.whatsappAiConsent.quotation;
+          if (action.text && current && current.revision !== revision) {
+            const notice = saveChatProject(data, installer, current, chatPricing);
+            if (notice) action.text = notice + '\n\n' + action.text;
+          }
           quoteDocument = action.document || null;
           autoDraftQueued = action.queued === true;
           intakePrompt = action.text || null;
@@ -2333,7 +2403,7 @@ async function handleWhatsAppWebhook(req, res) {
                 : result.intakePrompt
                   ? result.intakePrompt
                 : result.autoDraftQueued
-                  ? 'Sunwise received your message and is preparing an AI survey draft for your review. No quote or invoice will be created automatically.'
+                  ? 'I’m preparing your survey. Once sizing and customer details are complete, I’ll save a project and draft quote for review. Nothing is sent to the customer.'
                 : 'Your message was saved to the WhatsApp inbox in Sunwise. Review it in Today before creating or changing a project or quotation.'
           });
         } catch (error) {
@@ -3031,6 +3101,7 @@ async function handleApi(req, res) {
           && item.acknowledgementRetryAvailable === true && item.acknowledgementRetryAttempted !== true,
         autoSurveyDraft: publicAutomaticDraftState(item.autoSurveyDraft),
         surveyDraft: item.surveyDraft ? {
+          projectId: item.surveyDraft.projectId || null,
           draft: item.surveyDraft.draft || null,
           missing: Array.isArray(item.surveyDraft.missing) ? item.surveyDraft.missing : [],
           wattageDefaults: Array.isArray(item.surveyDraft.wattageDefaults) ? item.surveyDraft.wattageDefaults : [],
