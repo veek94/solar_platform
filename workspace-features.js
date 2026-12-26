@@ -314,6 +314,53 @@
       ${pdf ? '<label class="form-field">First PDF page<input name="readerStart" type="number" min="1" value="1"></label><label class="form-field">Last page (up to 10 pages per PDF)<input name="readerEnd" type="number" min="1" placeholder="Up to 10 pages"></label>' : ''}</div>`;
   }
 
+  const bulkControls = `<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:12px 0">
+    <button type="button" class="button-secondary" data-import-select="all">Check all</button>
+    <button type="button" class="button-quiet" data-import-select="none">Clear all</button>
+    <small role="status" data-import-count></small>
+  </div>`;
+  function updateImportSelection(form, action) {
+    const selector = {
+      'reader-review': 'input[name="verified"]',
+      'supplier-price-import-review-form': 'input[name="selectedRows"]',
+      'catalog-import-review-form': 'input[name^="include-"]'
+    }[form.id];
+    const status = form.querySelector('[data-import-count]');
+    if (!selector || !status) return;
+    let checked = 0, skipped = 0;
+    for (const box of form.querySelectorAll(selector)) {
+      if (box.disabled) continue;
+      if (action === 'none') box.checked = false;
+      if (action === 'all') {
+        if (form.id === 'reader-review' && (!form.elements['product-'+box.value].value.trim() ||
+          !form.elements['cost-'+box.value].value.trim() || !form.elements['kind-'+box.value].value)) {
+          if (!box.checked) skipped++;
+          continue;
+        }
+        const card = box.closest('.catalog-import-row');
+        if (card?.dataset.updateId && !card.dataset.sourceSpecFields &&
+            !card.querySelector('[data-import-price-update]:checked')) {
+          if (!box.checked) skipped++;
+          continue;
+        }
+        box.checked = true;
+      }
+      if (box.checked) checked++;
+    }
+    status.textContent = checked + ' selected' + (skipped ? ' · ' + skipped + (form.id === 'reader-review' ? ' need a model, cost or category' : ' need a price choice') : '');
+  }
+  document.addEventListener('click', event => {
+    const button = event.target.closest('[data-import-select]');
+    if (button?.form) updateImportSelection(button.form, button.dataset.importSelect);
+  });
+  document.addEventListener('change', event => {
+    const field = event.target;
+    if (field.form && field.matches('input[name="verified"], input[name="selectedRows"], input[name^="include-"]')) {
+      updateImportSelection(field.form);
+    }
+  });
+
+
   function showReadPrices({rows,skipped}, installerId) {
     const categories = ['Inverter','Battery','Solar panel','Controller','Cable','Breaker','Protection','Accessories','Mounting hardware','Other'];
     const line = (row,i) => `<section class="notice" style="background:white;color:inherit;border:1px solid #dde6df;overflow-wrap:anywhere">
@@ -329,7 +376,7 @@
        <label class="form-field">Brand or supplier for these items<input required name="brand" maxlength="120"></label>
        <label class="form-field">Price effective date<input required type="date" name="validFrom"></label>
        <p>Only checked rows go to Sunwise for a purchase cost preview. New items stay on order.</p>
-       ${priced.join('')}${other.length ? '<details'+(priced.length?'':' open')+'><summary>Other lines · '+other.length+' (enter any missing prices)</summary>'+other.join('')+'</details>' : ''}
+       ${bulkControls}${priced.join('')}${other.length ? '<details'+(priced.length?'':' open')+'><summary>Other lines · '+other.length+' (enter any missing prices)</summary>'+other.join('')+'</details>' : ''}
        </form>`, '<button class="button-quiet" data-action="back-modal">Back</button><button class="button-primary" type="submit" form="reader-review">Preview checked prices</button>', true);
   }
   document.addEventListener('submit', async event => {
@@ -482,7 +529,7 @@
   function supplierPriceRowsMarkup(result) {
     const formatNgn = value => value == null ? '—' : `₦${Number(value).toLocaleString('en-NG', { maximumFractionDigits: 2 })}`;
     const statuses = { added: 'New supplier draft', changed: 'Purchase cost changes', unchanged: 'No change', rejected: 'Rejected' };
-    return `<div class="supplier-price-summary">${Object.entries(result.summary || {}).map(([key, count]) => `<span><strong>${Number(count) || 0}</strong> ${esc(statuses[key] || key)}</span>`).join('')}</div><p class="auth-hint">Review rows before applying. Cost changes stay private to this installer account; the supplier file does not set customer-facing selling prices.</p><form id="supplier-price-import-review-form"><input type="hidden" name="token" value="${esc(result.token)}"><div class="supplier-price-table-wrap"><table class="supplier-price-table"><thead><tr><th>Apply</th><th>Supplier row</th><th>Inventory item</th><th>Previous purchase cost</th><th>Imported purchase cost</th><th>Valid from</th><th>Status</th></tr></thead><tbody>${(result.rows || []).map(row => {
+    return `<div class="supplier-price-summary">${Object.entries(result.summary || {}).map(([key, count]) => `<span><strong>${Number(count) || 0}</strong> ${esc(statuses[key] || key)}</span>`).join('')}</div><p class="auth-hint">Review rows before applying. Cost changes stay private to this installer account; the supplier file does not set customer-facing selling prices.</p><form id="supplier-price-import-review-form"><input type="hidden" name="token" value="${esc(result.token)}">${bulkControls}<div class="supplier-price-table-wrap"><table class="supplier-price-table"><thead><tr><th>Apply</th><th>Supplier row</th><th>Inventory item</th><th>Previous purchase cost</th><th>Imported purchase cost</th><th>Valid from</th><th>Status</th></tr></thead><tbody>${(result.rows || []).map(row => {
       const selectable = ['added', 'changed'].includes(row.status);
       const label = [row.brand, row.name].filter(Boolean).join(' ');
       const statusText = row.status === 'rejected' ? `${statuses[row.status]} · ${row.reason || 'Check this row.'}` : statuses[row.status] || row.status;
@@ -675,7 +722,7 @@
   function importPreviewBody(items, sourceNames) {
     const categories = [...new Set([...allEquipmentCategories(), ...items.map(item => item.category).filter(Boolean)])];
     const sourceLabel = (Array.isArray(sourceNames) ? sourceNames.map(source => typeof source === 'string' ? source : source.name) : [sourceNames]).filter(Boolean).join(' · ');
-    return `<p class="muted catalog-import-source">Source files: ${esc(sourceLabel)}. Review the source page and each suggested match. New electrical products need complete datasheet fields; matched items can receive partial technical updates and separately selected price updates.</p><form id="catalog-import-review-form" data-source-name="${esc(sourceLabel)}"><div class="catalog-import-rows">${items.map((item, index) => {
+    return `<p class="muted catalog-import-source">Source files: ${esc(sourceLabel)}. Review the source page and each suggested match. New electrical products need complete datasheet fields; matched items can receive partial technical updates and separately selected price updates.</p><form id="catalog-import-review-form" data-source-name="${esc(sourceLabel)}">${bulkControls}<div class="catalog-import-rows">${items.map((item, index) => {
       const existing = item.duplicateId ? db.catalog.find(entry => entry.id === item.duplicateId) : null;
       const category = window.SunwiseCatalogValidation?.sizingCategory(existing?.category || item.category) || (existing?.category || item.category);
       const hasCitedPrice = Boolean(item.priceSourceText);

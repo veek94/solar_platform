@@ -180,3 +180,36 @@ test('local price reader keeps uncertain lines editable and orders PDF text by p
   assert.equal(priceRow('Inverter 1.5KW (24V)').price,'');
   assert.equal(priceRow('Battery USD 700').price,'');
 });
+
+test('bulk import selects eligible rows, leaves exceptions editable and clears without submitting', () => {
+  const handlers = {};
+  vm.runInNewContext(source, {
+    window:{SunwiseAppHandlers:{extend(){}}}, setInterval(){},
+    document:{addEventListener(name,fn) {
+      if (fn.toString().includes('updateImportSelection')) handlers[name]=fn;
+    }}
+  });
+  for (const id of ['reader-review','supplier-price-import-review-form','catalog-import-review-form']) {
+    const status = {}, boxes = [0,1,2].map(value => ({value, checked:false,disabled:value===2, closest:()=>null, matches:()=>true}));
+    const form = {id, elements:{},querySelector:()=>status,querySelectorAll:()=>boxes};
+    for (const box of boxes) {
+      box.form = form;
+      for (const field of ['product','cost','kind']) form.elements[field+'-'+box.value]={value:'1'};
+    }
+    form.elements['kind-1'].value='';
+    const click = action => handlers.click({target:{closest:()=>({form,dataset:{importSelect:action}})}});
+    click('all');
+    assert.equal(boxes[0].checked,true);
+    assert.equal(boxes[1].checked,id!=='reader-review');
+    assert.equal(boxes[2].checked,false);
+    form.elements['kind-1'].value='Inverter';
+    click('all');
+    assert.equal(status.textContent,'2 selected');
+    boxes[0].checked=false;
+    handlers.change({target:boxes[0]});
+    assert.equal(status.textContent,'1 selected');
+    click('none');
+    assert.equal(boxes[1].checked,false);
+    assert.equal(status.textContent,'0 selected');
+  }
+});
