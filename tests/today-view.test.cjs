@@ -51,7 +51,7 @@ test('Today render adds accepted-quote and invoice actions with reviewable Whats
       createElement: () => ({ className: '', innerHTML: '', textContent: '' })
     },
     location: { hash: '#whatsapp-draft=wamid.survey-message-auto%3D%3D', pathname: '/workspace', search: '' },
-    history: { state: null, replaceState(_state, _title, url) { replacedHistoryUrl = url; } },
+    history: { state: null, replaceState(_state, _title, url) { replacedHistoryUrl = url; context.location.hash = ''; } },
     setTimeout, clearTimeout,
     db,
     activeInvoices: () => db.invoices,
@@ -99,9 +99,6 @@ test('Today render adds accepted-quote and invoice actions with reviewable Whats
   vm.runInNewContext(fs.readFileSync(path.join(__dirname, '..', 'workspace-today.js'), 'utf8'), context);
   handlers.render();
   assert.equal(viewChanges, 1, 'a review link opens the Today inbox when the workspace first loads');
-  assert.equal(linkedDraftScrolled, true, 'the linked inbox message is brought into view');
-  assert.equal(linkedDraftCard.classList.lastAdded, 'is-linked-draft');
-  assert.equal(replacedHistoryUrl, '/workspace', 'the one-time review hash is removed after navigation');
   assert.match(appContent.innerHTML, /Create invoice for accepted quote/);
   assert.match(appContent.innerHTML, /data-action="create-invoice-from-accepted" data-id="accepted-1"/);
   assert.match(appContent.innerHTML, /Draft WhatsApp reminder/);
@@ -115,6 +112,10 @@ test('Today render adds accepted-quote and invoice actions with reviewable Whats
   assert.equal(crumb.textContent, 'Today');
   assert.equal(badge.textContent, '2');
   await new Promise(resolve => setImmediate(resolve));
+  assert.equal(linkedDraftScrolled, false, 'a survey link opens the form directly');
+  assert.equal(newProjectCalls, 1);
+  assert.equal(projectForm.elements.backupStart.value, '18');
+  assert.equal(replacedHistoryUrl, '/workspace', 'the one-time review hash is removed after opening the form');
   assert.match(inboxSlot.innerHTML, /Turn off automatic drafts/);
   assert.match(inboxSlot.innerHTML, /Draft ready; WhatsApp delivered the review link/);
   assert.match(inboxSlot.innerHTML, /Sunwise reply delivered/);
@@ -140,7 +141,7 @@ test('Today render adds accepted-quote and invoice actions with reviewable Whats
   assert.ok(window.__sunwiseWhatsAppSurveyDrafts?.[draftButton.dataset.id]);
   await clickHandlers[0]({ target: { closest: selector => selector === '[data-action="use-whatsapp-survey-draft"]' ? draftButton : null } });
   assert.deepEqual(toastMessages, []);
-  assert.equal(newProjectCalls, 1);
+  assert.equal(newProjectCalls, 2);
   assert.equal(projectForm.elements.backupStart.value, '18');
   assert.equal(projectForm.elements.backupEnd.value, '6');
   assert.equal(projectForm.dataset.backupWindowCustomized, 'true');

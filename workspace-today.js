@@ -16,22 +16,75 @@
       return /^wamid\.[A-Za-z0-9._~+/=-]{8,200}$/.test(id) ? id : '';
     } catch { return ''; }
   }
+  function openWhatsAppSurvey(id) {
+    const draftRecord = window.__sunwiseWhatsAppSurveyDrafts?.[id];
+    const draft = draftRecord?.draft;
+    if (!draft) return toast('Survey draft is unavailable. Refresh Today and try again.', true);
+    const wattageDefaults = Array.isArray(draftRecord.wattageDefaults) ? draftRecord.wattageDefaults : [];
+    if (typeof newProjectModal !== 'function') return toast('The survey form could not be opened.', true);
+    newProjectModal();
+    requestAnimationFrame(() => {
+      const form = document.querySelector('#new-project-form');
+      if (!form) return toast('The survey form could not be opened.', true);
+      const setValue = (name, value) => { if (value != null && form.elements[name]) form.elements[name].value = value; };
+      setValue('customer', draft.customerName);
+      setValue('phone', draft.customerPhone);
+      setValue('name', draft.projectName || (draft.customerName ? `Survey for ${draft.customerName}` : ''));
+      setValue('address', draft.address);
+      setValue('city', draft.city);
+      const backupWindow = draft.backupWindow;
+      const hasBackupWindow = Number.isInteger(backupWindow?.start) && backupWindow.start >= 0 && backupWindow.start <= 23
+        && Number.isInteger(backupWindow?.end) && backupWindow.end >= 0 && backupWindow.end <= 24;
+      if (hasBackupWindow && form.elements.backupStart && form.elements.backupEnd) {
+        form.elements.backupStart.value = String(backupWindow.start);
+        form.elements.backupEnd.value = String(backupWindow.end);
+        form.dataset.backupWindowCustomized = 'true';
+      }
+      if (draft.state && form.elements.state) {
+        const option = [...form.elements.state.options].find(entry => entry.value.toLowerCase() === draft.state.toLowerCase());
+        if (option) form.elements.state.value = option.value;
+      }
+      const list = form.querySelector('.appliance-list');
+      if (list && typeof applianceRow === 'function') {
+        const rows = draft.appliances.map((item, index) => applianceRow({
+          name: item.name, qty: item.qty ?? '', watts: item.watts ?? '', hours: item.hoursPerDay ?? '', backupHours: item.backupHours ?? ''
+        }, index));
+        list.innerHTML = rows.join('') || applianceRow({ name: '', qty: '', watts: '', hours: '', backupHours: '' }, 0);
+      }
+      form.dataset.whatsappDraft = 'true';
+      const notice = document.createElement('div');
+      notice.className = 'notice whatsapp-survey-review-notice';
+      const priorWattageText = wattageDefaults.length
+        ? ` Historical wattage suggestions: ${wattageDefaults.map(item => `${esc(item.applianceName)}: ${esc(item.watts)} W from ${esc(item.sourceProjectName)}`).join('; ')}. Verify each value against this installation.`
+        : '';
+      notice.innerHTML = `<strong>AI draft — verify before creating.</strong> Customer details and appliance names came from the WhatsApp message. Enter any missing quantities, nameplate watts, daily-use hours and appliance backup hours.${priorWattageText} ${hasBackupWindow ? 'Confirm the extracted backup start and end times in the survey.' : 'No backup window was stated; set or confirm the start and end times before relying on the estimate.'} The AI has not sized the system or selected prices.`;
+      form.prepend(notice);
+      const hasCompleteApplianceData = draft.appliances.length > 0 && draft.appliances.every(item => item.qty !== null && item.watts !== null && item.hoursPerDay !== null && item.backupHours !== null);
+      if (hasCompleteApplianceData && typeof updateSizing === 'function') updateSizing();
+      else {
+        const preview = form.querySelector('#sizing-preview');
+        if (preview) preview.innerHTML = '<div class="notice">Complete each appliance row before the system estimate can be calculated.</div>';
+      }
+    });
+  }
   function openLinkedWhatsAppDraft() {
     const id = linkedMessageId(location.hash);
     if (!id) { linkedWhatsAppDraftId = ''; linkedWhatsAppDraftAttempts = 0; return; }
     if (id !== linkedWhatsAppDraftId) { linkedWhatsAppDraftId = id; linkedWhatsAppDraftAttempts = 0; }
     if (!activeInstaller || portalMode) return;
     if (currentView !== 'today') { setView('today'); return; }
+    const surveyLink = location.hash.startsWith('#whatsapp-draft=');
     const card = document.getElementById(`whatsapp-message-${id}`);
-    if (card) {
+    if (surveyLink ? window.__sunwiseWhatsAppSurveyDrafts?.[id]?.draft : card) {
       clearTimeout(linkedWhatsAppDraftTimer);
       linkedWhatsAppDraftTimer = null;
-      card.focus?.({ preventScroll: true });
-      card.scrollIntoView({ behavior: window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth', block: 'center' });
-      card.classList.add('is-linked-draft');
       history.replaceState(history.state, '', location.pathname + location.search);
       linkedWhatsAppDraftId = '';
       linkedWhatsAppDraftAttempts = 0;
+      if (surveyLink) return openWhatsAppSurvey(id);
+      card.focus?.({ preventScroll: true });
+      card.scrollIntoView({ behavior: window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth', block: 'center' });
+      card.classList.add('is-linked-draft');
       return;
     }
     if (linkedWhatsAppDraftTimer || linkedWhatsAppDraftAttempts >= 20) return;
@@ -491,58 +544,7 @@
       }
       return;
     }
-    if (useDraft) {
-      const draftRecord = window.__sunwiseWhatsAppSurveyDrafts?.[useDraft.dataset.id];
-      const draft = draftRecord?.draft;
-      if (!draft) return toast('Survey draft is unavailable. Refresh Today and try again.', true);
-      const wattageDefaults = Array.isArray(draftRecord.wattageDefaults) ? draftRecord.wattageDefaults : [];
-      if (typeof newProjectModal !== 'function') return toast('The survey form could not be opened.', true);
-      newProjectModal();
-      requestAnimationFrame(() => {
-        const form = document.querySelector('#new-project-form');
-        if (!form) return toast('The survey form could not be opened.', true);
-        const setValue = (name, value) => { if (value != null && form.elements[name]) form.elements[name].value = value; };
-        setValue('customer', draft.customerName);
-        setValue('phone', draft.customerPhone);
-        setValue('name', draft.projectName || (draft.customerName ? `Survey for ${draft.customerName}` : ''));
-        setValue('address', draft.address);
-        setValue('city', draft.city);
-        const backupWindow = draft.backupWindow;
-        const hasBackupWindow = Number.isInteger(backupWindow?.start) && backupWindow.start >= 0 && backupWindow.start <= 23
-          && Number.isInteger(backupWindow?.end) && backupWindow.end >= 0 && backupWindow.end <= 24;
-        if (hasBackupWindow && form.elements.backupStart && form.elements.backupEnd) {
-          form.elements.backupStart.value = String(backupWindow.start);
-          form.elements.backupEnd.value = String(backupWindow.end);
-          form.dataset.backupWindowCustomized = 'true';
-        }
-        if (draft.state && form.elements.state) {
-          const option = [...form.elements.state.options].find(entry => entry.value.toLowerCase() === draft.state.toLowerCase());
-          if (option) form.elements.state.value = option.value;
-        }
-        const list = form.querySelector('.appliance-list');
-        if (list && typeof applianceRow === 'function') {
-          const rows = draft.appliances.map((item, index) => applianceRow({
-            name: item.name, qty: item.qty ?? '', watts: item.watts ?? '', hours: item.hoursPerDay ?? '', backupHours: item.backupHours ?? ''
-          }, index));
-          list.innerHTML = rows.join('') || applianceRow({ name: '', qty: '', watts: '', hours: '', backupHours: '' }, 0);
-        }
-        form.dataset.whatsappDraft = 'true';
-        const notice = document.createElement('div');
-        notice.className = 'notice whatsapp-survey-review-notice';
-        const priorWattageText = wattageDefaults.length
-          ? ` Historical wattage suggestions: ${wattageDefaults.map(item => `${esc(item.applianceName)}: ${esc(item.watts)} W from ${esc(item.sourceProjectName)}`).join('; ')}. Verify each value against this installation.`
-          : '';
-        notice.innerHTML = `<strong>AI draft — verify before creating.</strong> Customer details and appliance names came from the WhatsApp message. Enter any missing quantities, nameplate watts, daily-use hours and appliance backup hours.${priorWattageText} ${hasBackupWindow ? 'Confirm the extracted backup start and end times in the survey.' : 'No backup window was stated; set or confirm the start and end times before relying on the estimate.'} The AI has not sized the system or selected prices.`;
-        form.prepend(notice);
-        const hasCompleteApplianceData = draft.appliances.length > 0 && draft.appliances.every(item => item.qty !== null && item.watts !== null && item.hoursPerDay !== null && item.backupHours !== null);
-        if (hasCompleteApplianceData && typeof updateSizing === 'function') updateSizing();
-        else {
-          const preview = form.querySelector('#sizing-preview');
-          if (preview) preview.innerHTML = '<div class="notice">Complete each appliance row before the system estimate can be calculated.</div>';
-        }
-      });
-      return;
-    }
+    if (useDraft) return openWhatsAppSurvey(useDraft.dataset.id);
     const button = event.target.closest('[data-action="review-whatsapp-message"]');
     if (!button) return;
     button.disabled = true;

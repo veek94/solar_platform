@@ -1818,6 +1818,7 @@ const whatsappAutoDraftWorker = createWhatsAppAutoDraftWorker({
         appliances: draft.appliances.map((appliance, index) => unconfirmed.has(index) ? { ...appliance, watts: null } : appliance)
       };
       const quote = createQuoteConversation(quoteDraft, unconfirmed.size ? null : design, installer.workspace?.catalog || [], Date.now(), prior, quoteInstallation);
+      quote.surveyMessageId = messageId;
       consent.quotation = quote;
       delete consent.quoteRequestId;
       return quotationText(quote, installer);
@@ -1912,7 +1913,7 @@ function handleWhatsAppQuoteMessage(installer, inboxItem, message, now) {
   if (providedState) quote.draft.state = providedState;
   const result = providedState ? { rebuild: true } : handleQuoteReply(quote, installer, message.text, parseWhatsAppCustomerDetails);
   if (result.rebuild) {
-    const { design } = calculateWhatsAppSurveyDesign(quote.draft);
+    const { design, sizing } = calculateWhatsAppSurveyDesign(quote.draft);
     const next = createQuoteConversation(quote.draft, design, installer.workspace?.catalog || [], now,
       { ...quote, preferred: result.preferred || quote.preferred }, result.installation);
     const { expected } = result;
@@ -1920,7 +1921,14 @@ function handleWhatsAppQuoteMessage(installer, inboxItem, message, now) {
       return { text: 'That model does not produce a documented compatible system for this load. Your current selection is still available.' };
     }
     consent.quotation = next;
-    return { text: quotationText(next, installer) };
+    const previous = installer.whatsappInbox.find(item => item.id === quote.surveyMessageId)?.surveyDraft;
+    inboxItem.surveyDraft = {
+      version: 1, createdAt: new Date(now).toISOString(), draft: next.draft, sizing,
+      missing: surveyDraftMissingFields(next.draft), wattageDefaults: [],
+      sourceMessageCount: (previous?.sourceMessageCount || 0) + 1
+    };
+    next.surveyMessageId = inboxItem.id;
+    return { text: whatsappQuoteSurveyLink(quotationText(next, installer), next.surveyMessageId) };
   }
   if (result.revise) {
     if (!enqueueAutomaticDraft(installer, inboxItem, message.from, WHATSAPP_AI_CONSENT_VERSION, normalizePhone, now)) {
@@ -1937,7 +1945,18 @@ function handleWhatsAppQuoteMessage(installer, inboxItem, message, now) {
     quote.approved = approvedQuote(quote, installer, now);
     return { document: quote.approved };
   }
+  const survey = installer.whatsappInbox.find(item => item.id === quote.surveyMessageId)?.surveyDraft;
+  if (survey && result.text) {
+    survey.draft = quote.draft;
+    survey.missing = surveyDraftMissingFields(quote.draft);
+    return { text: whatsappQuoteSurveyLink(result.text, quote.surveyMessageId) };
+  }
   return result;
+}
+
+function whatsappQuoteSurveyLink(reply, messageId) {
+  const url = new URL(`/workspace#whatsapp-draft=${encodeURIComponent(messageId)}`, publicOrigin);
+  return `${reply}\n\nOpen survey in Sunwise: ${url.href}`;
 }
 
 function whatsappQuotePdfPath(ref) {

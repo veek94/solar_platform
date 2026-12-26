@@ -745,6 +745,10 @@ test('WhatsApp webhook verifies Meta callbacks, saves only verified senders once
     assert.match(sizedReply, /Daily energy: .* kWh\/day/);
     assert.match(sizedReply, /Backup energy: .* kWh/);
     assert.match(sizedReply, /6 h backup/);
+    assert.ok(sizedReply.includes(`Open survey in Sunwise: ${url}/workspace#whatsapp-draft=wamid.guided-quotation-13`));
+    const linkedSurvey = await readInboxUntil('wamid.guided-quotation-13', item => item.surveyDraft?.sizing != null);
+    assert.equal(linkedSurvey.message.surveyDraft.draft.state, 'LAGOS');
+    assert.equal(linkedSurvey.message.surveyDraft.draft.appliances[0].backupHours, 6);
     assert.match(sizedReply, /Selected panels: 2\.2 kWp/);
     assert.match(sizedReply, /What is the selling price per unit for item 3, Panel 550 W/);
     assert.doesNotMatch(sizedReply, /78,000|APPROVE QUOTE/, 'missing sell prices must not be filled from purchase costs');
@@ -799,7 +803,7 @@ test('WhatsApp webhook verifies Meta callbacks, saves only verified senders once
     assert.equal((await postWebhook(makePayload(ambiguousMessageId, verifiedPhone.slice(1), '1234567890', 'Done'))).status, 200);
     const ambiguousResult = await readInboxUntil(ambiguousMessageId, item => item.autoSurveyDraft?.status === 'complete');
     assert.equal(ambiguousResult.message.autoSurveyDraft.replyStatus, 'unknown');
-    assert.equal(outboundTexts.filter(text => text.includes('/workspace#whatsapp-draft=')).length, 4,
+    assert.equal(outboundTexts.filter(text => text.includes(`/workspace#whatsapp-draft=${ambiguousMessageId}`)).length, 1,
       'an ambiguous outbound result is recorded and is not automatically retried');
 
     const disableAutomaticDrafts = await fetch(`${url}/api/whatsapp/auto-draft`, {
