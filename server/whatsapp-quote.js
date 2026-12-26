@@ -165,6 +165,18 @@ function nextMissingSurveyDetail(draft) {
   return 'Please confirm the site state and the appliance details so I can calculate the sizes.';
 }
 
+function quoteStateFromReply(reply, states) {
+  const input = String(reply || '').trim().toLowerCase()
+    .replace(/^(?:change\s+(?:the\s+)?(?:state|location)\s+to\s+|(?:the\s+)?(?:site|project|location)\s+(?:is\s+)?(?:in\s+)?|(?:we(?:'re| are)|it(?:'s| is))\s+(?:based\s+)?in\s+|(?:state|location)\s*:\s*|in\s+)/, '');
+  const parts = input.split(/[,;\n]+/).map(part => part.trim().replace(/\b(?:state|nigeria)\s*[.!?]*$/i, '').replace(/[^a-z]/g, ''));
+  const matches = Object.entries(states).filter(([key, entry]) => {
+    const state = key.toLowerCase();
+    const capital = String(entry.capital || '').toLowerCase().replace(/[^a-z]/g, '');
+    return parts.some(part => part && (part === state || part === capital));
+  });
+  return matches.length === 1 ? matches[0][0] : null;
+}
+
 function blockReason(quote, installer) {
   if (!quote.sizing) return `${nextMissingSurveyDetail(quote.draft)} Reply with the detail, or start your correction with “Change”.`;
   if (quote.missingModels.length) return `I still need a compatible, in-stock ${quote.missingModels.join(', ')} with complete specifications. Add it to your Sunwise inventory, then reply REFRESH QUOTE.`;
@@ -315,5 +327,5 @@ function approvedQuote(quote, installer, now) {
 
 module.exports = {
   naira, createQuoteConversation, quoteRef, quotationText, handleQuoteReply, approvedQuote,
-  parseQuoteSiteDetails, siteDetailsHelp, fillSingleBackupAnswer
+  parseQuoteSiteDetails, siteDetailsHelp, fillSingleBackupAnswer, quoteStateFromReply
 };

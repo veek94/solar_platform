@@ -137,9 +137,9 @@ test('WhatsApp webhook verifies Meta callbacks, saves only verified senders once
       const sizingConversation = input.includes('Two freezers rated 200 W each, used 8 hours daily');
       const correction = input.includes('use the freezers for 7 hours a day');
       const followup = input.includes('about six hours for both') && input.includes('pendingQuestion') && input.includes('backupHours');
-      const output = formatName === 'sunwise_whatsapp_command' ? generatedCommand : followup ? generatedSizingDraft : correction
+      const output = formatName === 'sunwise_whatsapp_command' ? generatedCommand : followup ? { ...generatedSizingDraft, state: null } : correction
         ? { ...generatedSizingDraft, appliances: [{ ...generatedSizingDraft.appliances[0], hoursPerDay: 7 }] }
-        : sizingConversation ? { ...generatedSizingDraft, appliances: [{ ...generatedSizingDraft.appliances[0], backupHours: null }] } : generatedDraft;
+        : sizingConversation ? { ...generatedSizingDraft, state: null, appliances: [{ ...generatedSizingDraft.appliances[0], backupHours: null }] } : generatedDraft;
       res.end(JSON.stringify({ status: 'completed', output_text: JSON.stringify(output) }));
     });
   });
@@ -699,7 +699,7 @@ test('WhatsApp webhook verifies Meta callbacks, saves only verified senders once
     assert.match(outboundTexts.at(-1), /what city and state is the site in/i);
 
     const locationMessageId = 'wamid.auto-survey-location-003';
-    assert.equal((await postWebhook(makePayload(locationMessageId, verifiedPhone.slice(1), '1234567890', 'Ikeja, Lagos'))).status, 200);
+    assert.equal((await postWebhook(makePayload(locationMessageId, verifiedPhone.slice(1), '1234567890', 'Somewhere in the southwest'))).status, 200);
     const locationResult = await readInboxUntil(locationMessageId, item => item.acknowledgementStatus === 'accepted');
     assert.equal(locationResult.message.autoSurveyDraft, null, 'location advances to a separate customer-details step');
     assert.match(outboundTexts.at(-1), /customer.?s name, phone number, and area together in one message/i);
@@ -722,7 +722,7 @@ test('WhatsApp webhook verifies Meta callbacks, saves only verified senders once
     const extractedConversation = JSON.stringify(providerRequest.body.input);
     assert.match(extractedConversation, /Two freezers rated 200 W each, used 8 hours daily/);
     assert.match(extractedConversation, /Keep the freezers and TV on for 6 hours/);
-    assert.match(extractedConversation, /Ikeja, Lagos/);
+    assert.match(extractedConversation, /Somewhere in the southwest/);
     assert.doesNotMatch(extractedConversation, /Amina Yusuf|\+2348010001122|10 Test Road/, 'customer details are not sent to AI sizing extraction');
     const surveyReviewReply = outboundTexts.find(text => text.includes(`${url}/workspace#whatsapp-draft=${automaticMessageId}`));
     assert.ok(surveyReviewReply);
@@ -733,6 +733,11 @@ test('WhatsApp webhook verifies Meta callbacks, saves only verified senders once
     await readInboxUntil('wamid.guided-quotation-11', item => item.autoSurveyDraft?.status === 'complete');
     assert.equal(providerGenerationCount, callsBeforeAnswer + 1);
     assert.match(JSON.stringify(providerRequest.body.input), /pendingQuestion.*backupHours/);
+    assert.match(outboundTexts.at(-1), /Which Nigerian state/);
+    assert.equal((await quoteMessage(12, 'Change')).status, 200);
+    assert.match(outboundTexts.at(-1), /What would you like to change/);
+    assert.equal((await quoteMessage(13, 'Lagos')).status, 200);
+    assert.equal(providerGenerationCount, callsBeforeAnswer + 1, 'bare Change and a recognized state do not call the AI provider');
     const sizedReply = outboundTexts.at(-1);
     assert.match(sizedReply, /Preliminary sizing:/);
     assert.match(sizedReply, /installer review required/i);

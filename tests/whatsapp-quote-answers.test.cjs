@@ -2,7 +2,15 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { fillSingleBackupAnswer, handleQuoteReply } = require('../server/whatsapp-quote');
+const { fillSingleBackupAnswer, handleQuoteReply, quoteStateFromReply } = require('../server/whatsapp-quote');
+const { states } = require('../peak-sun-hours.json');
+
+test('state answers resolve against the solar-resource table without guessing between states', () => {
+  assert.equal(quoteStateFromReply('Lagos', states), 'LAGOS');
+  assert.equal(quoteStateFromReply('Ikeja, Lagos State', states), 'LAGOS');
+  assert.equal(quoteStateFromReply('the site is in Lagos', states), 'LAGOS');
+  assert.equal(quoteStateFromReply('Lagos, Ogun', states), null);
+});
 
 function fans() {
   return { appliances: [{ name: 'fans', qty: 2, watts: 65, hoursPerDay: 8, backupHours: null }], state: 'Lagos' };

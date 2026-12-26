@@ -39,7 +39,7 @@ const {
   createWhatsAppAutoDraftWorker
 } = require('./server/whatsapp-auto-drafts');
 const {
-  createQuoteConversation, quoteRef, quotationText, handleQuoteReply, approvedQuote, parseQuoteSiteDetails, siteDetailsHelp, fillSingleBackupAnswer
+  createQuoteConversation, quoteRef, quotationText, handleQuoteReply, approvedQuote, parseQuoteSiteDetails, siteDetailsHelp, fillSingleBackupAnswer, quoteStateFromReply
 } = require('./server/whatsapp-quote');
 const { renderWhatsAppQuotePdf } = require('./server/whatsapp-quote-pdf');
 const {
@@ -1754,7 +1754,7 @@ function calculateWhatsAppSurveyDesign(draft) {
   return { sizing, design };
 }
 
-async function extractWhatsAppSurveyDraft(entries, installerId, customerDetails = null, projects = [], revision = null, backupAnswer = null) {
+async function extractWhatsAppSurveyDraft(entries, installerId, customerDetails = null, projects = [], revision = null, backupAnswer = null, locationAnswer = null) {
   const rate = await takeAiRateLimit(installerId, 10, `whatsapp-ai:installer:${installerId}`);
   if (!rate.allowed) throw Object.assign(new Error('WhatsApp AI draft rate limit reached.'), { providerStatus: 429 });
   const orderedEntries = [...entries].sort((left, right) => Date.parse(left.receivedAt || '') - Date.parse(right.receivedAt || ''));
@@ -1774,6 +1774,9 @@ async function extractWhatsAppSurveyDraft(entries, installerId, customerDetails 
   });
   const { draft, wattageDefaults } = applyPriorSurveyWattageDefaults(normalizedDraft, projects);
   fillSingleBackupAnswer(draft, backupAnswer);
+  const confirmedState = quoteStateFromReply(locationAnswer, peakSunHoursConfig.states || {});
+  if (confirmedState) draft.state = confirmedState;
+  if (revision && !draft.state) draft.state = revision.priorSurvey.state;
   return { draft, missing: surveyDraftMissingFields(draft), ...calculateWhatsAppSurveyDesign(draft), wattageDefaults };
 }
 const whatsappAutoDraftWorker = createWhatsAppAutoDraftWorker({
@@ -1790,7 +1793,7 @@ const whatsappAutoDraftWorker = createWhatsAppAutoDraftWorker({
     }
     return extractWhatsAppSurveyDraft(job.messages?.length
       ? job.messages : [{ id: job.messageId, receivedAt: job.receivedAt, message: job.message }],
-    job.installerId, job.customerDetails, account?.workspace?.projects || [], null, job.backupAnswer);
+    job.installerId, job.customerDetails, account?.workspace?.projects || [], null, job.backupAnswer, job.locationAnswer);
   },
   sendReply: async ({ installerId, phone, messageId, leaseId, draft, sizing, design, wattageDefaults, quoteIntake, previousQuoteRef, customerDetails, quoteInstallation }) => {
     const reviewUrl = new URL(`/workspace#whatsapp-draft=${encodeURIComponent(messageId)}`, publicOrigin).href;
@@ -1880,8 +1883,16 @@ const whatsappAutoDraftWorker = createWhatsAppAutoDraftWorker({
 function handleWhatsAppQuoteMessage(installer, inboxItem, message, now) {
   const consent = installer.whatsappAiConsent;
   const quote = consent.quotation;
+  if (/^change[.!?]*$/i.test(message.text.trim())) {
+    return { text: 'What would you like to change? For example, “make that three fans” or “the site is in Lagos.”' };
+  }
   if (consent.quoteRequestId) {
     const pending = installer.whatsappInbox.find(item => item.id === consent.quoteRequestId)?.autoSurveyDraft;
+    if (pending && /^change[.!?]*$/i.test(String(pending.quoteCorrection || '').trim())) {
+      pending.status = 'cancelled';
+      delete pending.leaseId;
+      delete pending.leaseUntil;
+    }
     if (['queued', 'extracting', 'replying'].includes(pending?.status)) return { text: 'I’m still preparing your quotation. Please wait for the next message.' };
     delete consent.quoteRequestId;
   }
@@ -1894,7 +1905,12 @@ function handleWhatsAppQuoteMessage(installer, inboxItem, message, now) {
     const url = new URL(whatsappQuotePdfPath(quote.approved.ref), publicOrigin);
     return { text: `Quotation ${quote.approved.ref} is approved. Download it while signed in: ${url.href}\nReply HI to start a new survey.` };
   }
-  const result = handleQuoteReply(quote, installer, message.text, parseWhatsAppCustomerDetails);
+  const states = peakSunHoursConfig.states || {};
+  const currentState = String(quote.draft.state || '').toUpperCase().replace(/[^A-Z]/g, '');
+  const providedState = (!Object.hasOwn(states, currentState) || /^(?:change\s+(?:the\s+)?(?:state|location)\s+to\b|(?:the\s+)?(?:site|location)\s+(?:is\s+)?in\b)/i.test(message.text.trim()))
+    ? quoteStateFromReply(message.text, states) : null;
+  if (providedState) quote.draft.state = providedState;
+  const result = providedState ? { rebuild: true } : handleQuoteReply(quote, installer, message.text, parseWhatsAppCustomerDetails);
   if (result.rebuild) {
     const { design } = calculateWhatsAppSurveyDesign(quote.draft);
     const next = createQuoteConversation(quote.draft, design, installer.workspace?.catalog || [], now,
@@ -2203,6 +2219,7 @@ async function handleWhatsAppWebhook(req, res) {
               inboxItem.autoSurveyDraft.quoteIntake = true;
               inboxItem.autoSurveyDraft.quoteInstallation = intake.installation;
               inboxItem.autoSurveyDraft.backupAnswerId = intake.backupAnswerId;
+              inboxItem.autoSurveyDraft.locationAnswerId = intake.locationAnswerId;
               installer.whatsappAiConsent.quoteRequestId = inboxItem.id;
             }
             delete installer.whatsappAiConsent.surveyIntake;
@@ -2212,6 +2229,7 @@ async function handleWhatsAppWebhook(req, res) {
             intakePrompt = 'Please tell me what appliances you want to power first. You can include quantity, watts, and daily hours if known.';
           } else {
             if (intake.stage === 'backup') intake.backupAnswerId = inboxItem.id;
+            if (intake.stage === 'location') intake.locationAnswerId = inboxItem.id;
             intake.stage = intake.stage === 'loads' ? 'backup' : intake.stage === 'backup' ? 'location' : 'customer';
             installer.whatsappAiConsent.surveyIntake = intake;
             intakePrompt = intake.stage === 'customer'
