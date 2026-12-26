@@ -397,12 +397,6 @@
         selected.push([name,cost,data.get('brand').trim(),kind,data.get('validFrom'),name,'Scanned from '+form.elements['product-'+i].closest('section').querySelector('small').textContent]);
       }
       if (!selected.length) { toast('Check at least one price to preview.',true); return; }
-      // The modal back stack restores markup. Keep corrections when returning from the preview.
-      for (const field of form.elements) {
-        if (field.type === 'checkbox') field.defaultChecked = field.checked;
-        else if (field.options) for (const option of field.options) option.defaultSelected = option.selected;
-        else field.defaultValue = field.value;
-      }
       form.busy = true;
       try {
         const columns = {name:0,price_ngn:1,brand:2,kind:3,valid_from:4,sku:5,review_note:6};
@@ -821,8 +815,9 @@
         finish();
         form.importBusy = false;
         form.elements.importFiles.disabled = false;
-      if (form.elements.consent) form.elements.consent.disabled = false;
-        if (button?.isConnected) button.disabled = false;
+        if (form.elements.consent) form.elements.consent.disabled = false;
+        if (button) button.disabled = false;
+        if (!form.isConnected) report('Preview finished. You can choose another file or prepare this selection again.');
       }
     }
     if (event.target.id === 'catalog-import-review-form') {

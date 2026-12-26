@@ -240,3 +240,25 @@ test('AI imports require a current paid term for Pro and Founding', () => {
   }
   assert.equal(canImportCatalogWithAi({plan:'free',paidThrough:'2099-01-01'}),false);
 });
+
+test('Back from a completed preview restores the file picker and its finished state', () => {
+  const app = fs.readFileSync(path.join(__dirname,'..','app.js'),'utf8');
+  const fn = name => app.split(/\r?\n/).find(line => line.startsWith('function '+name+'('));
+  const original = {files:['catalogue.pdf'], disabled:true, busy:true, page:3};
+  const modal = {querySelector: selector => selector.includes('catalog-import-form') ? original : null};
+  const root = {
+    childNodes:[original],querySelector:()=>modal,
+    set innerHTML(value) { this.childNodes=[{html:value}]; },
+    replaceChildren(...nodes) { this.childNodes=nodes; }
+  };
+  const context={document:{querySelector:()=>root},esc:String,modalHistory:[]};
+  vm.runInNewContext(fn('showModalBase')+'\n'+fn('backModal'),context);
+  context.showModalBase('Check scanned prices','','preview');
+  original.disabled=false;
+  original.busy=false;
+  context.backModal();
+  assert.equal(root.childNodes[0],original);
+  assert.equal(root.childNodes[0].disabled,false);
+  assert.equal(root.childNodes[0].page,3);
+  assert.deepEqual(root.childNodes[0].files,['catalogue.pdf']);
+});
