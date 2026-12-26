@@ -207,7 +207,7 @@
       openSupplierPriceImportModal('Could not check AI availability. You can still use the CSV preview when connected.');
       return;
     }
-    showModal('Import supplier files', 'Select price lists and technical datasheets together. Sunwise prepares one preview. Check for duplicate models across batches before applying changes.', `<form id="catalog-import-form"><label class="form-field"><span>Price lists and datasheets</span><input type="file" name="importFiles" multiple accept=".pdf,.jpg,.jpeg,.png,.webp,.xlsx,.docx,.csv,application/pdf,image/jpeg,image/png,image/webp"><small>Choose up to 8 PDF, JPG, JPEG, PNG, WebP, Excel (.xlsx), Word (.docx), or CSV files at once.</small></label><small class="auth-hint">Up to 64 MB total, with up to 24 MB per image or non-PDF file. Sunwise reads PDFs in page batches. If interrupted, retry in this window to resume or review the completed parts. Each request uses your AI allowance. For a free price preview, select a Sunwise supplier CSV by itself.</small><p role="status" aria-live="polite"></p><button type="button" class="button-secondary" data-review-partial-import hidden>Review completed items</button><label class="ai-data-consent"><input type="checkbox" name="consent" required><span>I approve sending these supplier files and their extracted text to the configured AI provider to prepare an import preview. To avoid duplicate extraction charges, identical requests may be cached for up to 24 hours in this encrypted workspace. Results are not applied to inventory unless I choose Apply. Catalog details such as purchase prices are confidential; review the privacy terms before continuing.</span></label><p class="notice">Review product names, sizes, extracted values, prices, and source documents before applying updates. Possible matches are marked for your confirmation.</p></form>`, '<button class="button-quiet" data-action="close-modal">Cancel</button><button class="button-primary" type="submit" form="catalog-import-form">Prepare import preview</button>', true);
+    showModal('Import supplier files', 'Select price lists and technical datasheets together. Sunwise prepares one preview. Check for duplicate models across batches before applying changes.', `<form id="catalog-import-form"><label class="form-field"><span>Price lists and datasheets</span><input type="file" name="importFiles" multiple accept=".pdf,.jpg,.jpeg,.png,.webp,.xlsx,.docx,.csv,application/pdf,image/jpeg,image/png,image/webp"><small>Choose up to 8 PDF, JPG, JPEG, PNG, WebP, Excel (.xlsx), Word (.docx), or CSV files at once.</small></label><small class="auth-hint">Up to 64 MB total, with up to 24 MB per image or non-PDF file. Sunwise reads PDFs in page batches. If interrupted, retry in this window to resume or review the completed parts. Each request uses your AI allowance. Select only CSV files for free price imports up to 1 MB and 2,000 rows.</small><p role="status" aria-live="polite"></p><div data-csv-map></div><button type="button" class="button-secondary" data-review-partial-import hidden>Review completed items</button><label class="ai-data-consent"><input type="checkbox" name="consent" required><span>I approve sending these supplier files and their extracted text to the configured AI provider to prepare an import preview. To avoid duplicate extraction charges, identical requests may be cached for up to 24 hours in this encrypted workspace. Results are not applied to inventory unless I choose Apply. Catalog details such as purchase prices are confidential; review the privacy terms before continuing.</span></label><p class="notice">Review product names, sizes, extracted values, prices, and source documents before applying updates. Possible matches are marked for your confirmation.</p></form>`, '<button class="button-quiet" data-action="close-modal">Cancel</button><button class="button-primary" type="submit" form="catalog-import-form">Prepare import preview</button>', true);
   }
   function previewSinglePdf(form, state, report) {
     const file = state.file;
@@ -316,29 +316,89 @@
     return completedCatalogPreview(batch);
   }
 
-  async function supplierCsv(file) {
-    if (!file || !/\.csv$/i.test(file.name) || file.size > 1_000_000) return null;
-    const csv = await file.text();
-    const headers = csv.split(/\r?\n/, 1)[0].split(',').map(h => h.trim().replace(/^"|"$/g, '').toLowerCase());
-    return ['sku','name','brand','kind','price_ngn','valid_from'].every(key => headers.includes(key)) ? csv : null;
+  function supplierCsv(files) {
+    return files.length && files.every(file => /\.csv$/i.test(file.name));
+  }
+  const csvLabels = { name: 'Product or model', price_ngn: 'Purchase cost (₦)', brand: 'Brand or supplier', kind: 'Category', valid_from: 'Price effective date', sku: 'SKU' };
+  function mappingMarkup(sheet, n) {
+    if (sheet.standard) return '';
+    return '<fieldset style="min-width:0;overflow-wrap:anywhere;border:0;padding:0;margin:1rem 0"><legend>' + esc(sheet.filename) + '</legend>' + Object.entries(csvLabels).map(([key,label]) => {
+      const id = 'csv-' + n + '-' + key;
+      const fixed = ['brand','kind','valid_from'].includes(key);
+      const options = sheet.headers.map((h,i) => '<option value="' + i + '"' + (i === sheet.columns[key] ? ' selected' : '') + '>' + esc((h || 'Column ' + (i+1)).slice(0,60) + ' · ' + (sheet.rows[0]?.[i] || '').slice(0,40)) + '</option>').join('');
+      const fallback = key === 'sku' ? 'Use product name' : fixed ? 'Set for all rows' : 'Choose column';
+      const input = key === 'kind' ? '<select name="' + id + '-fixed"><option value="">Choose category</option>' + ['Inverter','Battery','Solar panel','Controller','Cable','Breaker','Protection','Accessories','Mounting hardware','Other'].map(c => '<option>' + c + '</option>').join('') + '</select>' : '<input name="' + id + '-fixed" maxlength="120" type="' + (key === 'valid_from' ? 'date' : 'text') + '" placeholder="Enter once for all rows">';
+      return '<label class="form-field"><span>' + label + '</span><select style="max-width:100%;min-width:0" data-column="' + id + '" name="' + id + '"><option value="-1">' + fallback + '</option>' + options + '</select></label>' + (fixed ? '<label class="form-field" data-fixed="' + id + '"><span>' + label + ' for all rows</span>' + input + '</label>' : '');
+    }).join('') + '</fieldset>';
+  }
+  function mappedPrices(form) {
+    if (!form.priceSheets) throw new Error(form.csvError || 'Wait for the CSV columns to load.');
+    return window.SunwiseSupplierCsv.combine(form.priceSheets.map((sheet,n) => {
+      if (sheet.standard) return sheet;
+      const columns = { ...sheet.columns }, defaults = {};
+      for (const [key,label] of Object.entries(csvLabels)) {
+        const id = 'csv-' + n + '-' + key;
+        columns[key] = Number(form.elements[id].value);
+        if (columns[key] < 0 && key !== 'sku') {
+          defaults[key] = form.elements[id + '-fixed']?.value.trim();
+          if (!defaults[key]) throw new Error('Choose ' + label.toLowerCase() + ' for ' + sheet.filename + '.');
+        }
+      }
+      if (columns.review_note >= 0 && Object.keys(csvLabels).some(k => columns[k] === columns.review_note)) throw new Error('Keep the review note separate from product and price fields.');
+      return { ...sheet, columns, defaults };
+    }));
   }
   document.addEventListener('change', async event => {
     const input = event.target;
-    if (input.name !== 'importFiles' || input.form?.id !== 'catalog-import-form') return;
+    if (!['importFiles','csvFile'].includes(input.name) || !['catalog-import-form','supplier-price-import-preview-form'].includes(input.form?.id)) return;
     const form = input.form, consent = form.elements.consent, status = form.querySelector('[role="status"]');
+    const box = form.querySelector('[data-csv-map]');
+    const files = [...input.files];
+    const selection = form.csvSelection = {};
+    form.priceSheets = null;
     form.batchProgress = null;
+    form.csvError = '';
+    box.innerHTML = '';
     const partial = form.querySelector('[data-review-partial-import]');
     if (partial) partial.hidden = true;
-    consent.checked = false;
-    consent.required = true;
-    consent.closest('label').style.display = '';
+    const local = supplierCsv(files);
+    function useAI(enabled) {
+      if (!consent) return;
+      consent.checked = false;
+      consent.required = enabled;
+      consent.closest('label').style.display = enabled ? '' : 'none';
+    }
+    useAI(!local);
     status.textContent = '';
-    const file = input.files.length === 1 ? input.files[0] : null;
-    const csv = await supplierCsv(file).catch(() => null);
-    if (!csv || input.files.length !== 1 || input.files[0] !== file) return;
-    consent.required = false;
-    consent.closest('label').style.display = 'none';
-    status.textContent = 'Supplier CSV detected. Preview private purchase costs without AI. New items stay on order until reviewed.';
+    if (!local) return;
+    if (consent) {
+      box.innerHTML = '<label><input type="checkbox" name="csvAI"> Use AI for technical specifications instead</label><div data-fields></div>';
+      form.elements.csvAI.onchange = () => {
+        useAI(form.elements.csvAI.checked);
+        box.querySelector('[data-fields]').hidden = form.elements.csvAI.checked;
+        status.textContent = form.elements.csvAI.checked ? 'AI uses your allowance.' : form.csvError || 'Review purchase prices without AI.';
+      };
+    }
+    try {
+      if (files.length > 8 || files.reduce((sum,f) => sum + f.size,0) > 1000000) throw new Error('For free price imports, select up to 8 CSV files totalling 1 MB or less.');
+      const sheets = await Promise.all(files.map(async f => ({ ...window.SunwiseSupplierCsv.inspect(await f.text()), filename: f.name })));
+      if (form.csvSelection !== selection) return;
+      const fields = consent ? box.querySelector('[data-fields]') : box;
+      fields.innerHTML = sheets.map(mappingMarkup).join('');
+      for (const select of fields.querySelectorAll('[data-column]')) {
+        const fixed = fields.querySelector('[data-fixed="' + select.dataset.column + '"]');
+        if (fixed) {
+          select.onchange = () => { fixed.style.display = select.value === '-1' ? '' : 'none'; };
+          select.onchange();
+        }
+      }
+      form.priceSheets = sheets;
+      if (!form.elements.csvAI?.checked) status.textContent = sheets.every(s => s.standard) ? 'Review private purchase costs without AI.' : 'Check the columns below. The sample shows the first row. Only use supplier purchase prices in naira.';
+    } catch (error) {
+      if (form.csvSelection !== selection) return;
+      form.csvError = error.message;
+      if (!form.elements.csvAI?.checked) status.textContent = error.message;
+    }
   });
 
   async function previewSupplierCsv(csv, form) {
@@ -355,7 +415,7 @@
   function openSupplierPriceImportModal(notice = '') {
     if (!apiMode) { toast('Supplier price imports require a synced installer workspace.', true); return; }
     const template = 'sku,name,brand,kind,price_ngn,valid_from%0AS-001,Hybrid X 5K,Acme,inverter,250000,2026-12-01';
-    showModal('Import supplier prices', notice || 'Review supplier prices before applying any changes.', `<form id="supplier-price-import-preview-form"><label class="form-field"><span>Supplier CSV file</span><input name="csvFile" type="file" accept=".csv,text/csv" required><small>UTF-8 CSV · maximum 1 MB and 2,000 rows. Required columns: sku, name, brand, kind, price_ngn, valid_from.</small></label><p class="auth-hint">Use the official <a href="data:text/csv;charset=utf-8,${template}" download="sunwise-supplier-price-template.csv">CSV template</a>. Imported amounts update private purchase cost only; selling prices are unchanged.</p><p class="notice">New records remain supplier drafts marked “On order” until you complete and verify their datasheet. They cannot be added to a quote while incomplete.</p></form>`, '<button class="button-quiet" data-action="close-modal">Cancel</button><button class="button-primary" type="submit" form="supplier-price-import-preview-form">Preview price changes</button>', true);
+    showModal('Import supplier prices', notice || 'Review supplier prices before applying any changes.', `<form id="supplier-price-import-preview-form"><label class="form-field"><span>Supplier CSV file</span><input name="csvFile" type="file" accept=".csv,text/csv" required><small>UTF-8 CSV · maximum 1 MB and 2,000 rows. Match your columns below.</small></label><p role="status"></p><div data-csv-map></div><p class="auth-hint">Use the official <a href="data:text/csv;charset=utf-8,${template}" download="sunwise-supplier-price-template.csv">CSV template</a>. Imported amounts update private purchase cost only; selling prices are unchanged.</p><p class="notice">New records remain supplier drafts marked “On order” until you complete and verify their datasheet. They cannot be added to a quote while incomplete.</p></form>`, '<button class="button-quiet" data-action="close-modal">Cancel</button><button class="button-primary" type="submit" form="supplier-price-import-preview-form">Preview price changes</button>', true);
   }
   function supplierPriceRowsMarkup(result) {
     const formatNgn = value => value == null ? '—' : `₦${Number(value).toLocaleString('en-NG', { maximumFractionDigits: 2 })}`;
@@ -486,7 +546,7 @@
       if (button) button.disabled = true;
       const finish = SunwiseFeedback.beginButton(button, 'Checking rows…');
       try {
-        await previewSupplierCsv(await file.text(), form);
+        await previewSupplierCsv(mappedPrices(form), form);
       } catch (error) { toast(error.message || 'Could not prepare supplier price preview.', true); }
       finally { finish(); if (button?.isConnected) button.disabled = false; }
       return;
@@ -595,7 +655,7 @@
       const report = message => { progress.textContent = message; };
       const finish = SunwiseFeedback.beginButton(button, 'Preparing preview…');
       try {
-        const csv = selectedFiles.length === 1 ? await supplierCsv(selectedFiles[0]) : null;
+        const csv = supplierCsv(selectedFiles) && !form.elements.csvAI?.checked ? mappedPrices(form) : null;
         if (csv) { await previewSupplierCsv(csv, form); return; }
         if (!form.elements.consent.checked) { report('Confirm the AI data notice to continue.'); return; }
         const result = await previewCatalogSelection(form, selectedFiles, report);

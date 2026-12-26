@@ -12,7 +12,7 @@ async function openImport(status, ok = true) {
   const calls = [];
   vm.runInNewContext(source, {
     apiMode: true, setInterval() {},
-    window: { SunwiseAppHandlers: { extend() {} } },
+    window: { SunwiseSupplierCsv: require("../shared/supplier-csv"), SunwiseAppHandlers: { extend() {} } },
     document: { addEventListener(name, handler) { if (name === 'sunwise:open-catalog-import') open = handler; } },
     fetch: async url => { calls.push(url); return { ok, json: async () => status }; },
     showModal: (...args) => { modal = args; }
@@ -43,7 +43,7 @@ function importHarness(failures = [], items = []) {
     apiMode: true, setInterval() {}, clearTimeout, setTimeout, allEquipmentCategories: () => [],
     syncQueue: Promise.resolve(), activeInstaller: { id: 'owner' },
     SunwiseFeedback: { beginButton: () => () => {} },
-    window: { SunwiseAppHandlers: { extend() {} } }, esc: String,
+    window: { SunwiseSupplierCsv: require("../shared/supplier-csv"), SunwiseAppHandlers: { extend() {} } }, esc: String,
     document: { querySelector() {}, addEventListener(name, handler) {
       if (name === 'submit') submits.push(handler);
       if (name === 'change') changes.push(handler);
@@ -71,9 +71,9 @@ function importHarness(failures = [], items = []) {
     showModal: (...args) => forms.push(args)
   };
   vm.runInNewContext(source, context);
-  const status = {}, partial = {}, label = { style: {} };
+  const status = { querySelector() { return this; }, querySelectorAll() { return []; } }, partial = {}, label = { style: {} };
   const form = { id: 'catalog-import-form', isConnected: true, querySelector: selector => selector === '[data-review-partial-import]' ? partial : status,
-    elements: { importFiles: { name: 'importFiles' }, consent: { closest: () => label } } };
+    elements: { csvAI: {}, importFiles: { name: 'importFiles' }, consent: { closest: () => label } } };
   const select = async files => {
     const target = Object.assign(form.elements.importFiles, { files, form });
     const handler = changes.find(fn => fn.toString().includes('supplierCsv('));
@@ -113,14 +113,14 @@ test('an incomplete combined preview splits the group and keeps completed files 
 
 test('supplier CSV uses the private preview without AI and flagged rows start unchecked', async () => {
   const h = importHarness();
-  await h.select([{ name: 'prices.csv', size: 100, text: async () => 'sku,name,brand,kind,price_ngn,valid_from,review_note\n' }]);
+  await h.select([{ name: 'prices.csv', size: 100, text: async () => 'sku,name,brand,kind,price_ngn,valid_from,review_note\nA,Panel,B,panel,10,2026-01-01,Check label' }]);
   assert.equal(h.form.elements.consent.required, false);
   await h.submit();
   assert.deepEqual(h.calls, [['/api/catalog/prices/import-preview',undefined]]);
   assert.match(h.forms[0][2], /Check label/);
   assert.doesNotMatch(h.forms[0][2], / checked/);
   await h.select([{ name: 'random.csv', size: 25, text: async () => 'name,model' }]);
-  assert.equal(h.form.elements.consent.required, true);
+  assert.equal(h.form.elements.consent.required, false);
   await h.submit();
   assert.equal(h.calls.length, 1);
 });
@@ -136,4 +136,30 @@ test('an interrupted batch lets the installer review completed rows without appl
   assert.match(h.forms[0][2], /Only completed parts are shown/);
   assert.match(h.forms[0][2], /Import paused at second.jpg/);
   assert.equal(h.calls.length, 2);
+});
+
+test('Table 1 and a second supplier sheet map to one private preview without AI', async () => {
+  const h = importHarness();
+  await h.select(['Table 1.csv', 'Table 2.csv'].map((name,i) => ({name, size: 100,
+    text: async () => 'Product Type;Price (NGN/pc)\nPanel ' + i + ';₦25,000'})));
+  for (const i of [0,1]) {
+    for (const [field,value] of Object.entries({name:0,price_ngn:1,brand:-1,kind:-1,valid_from:-1,sku:-1})) {
+      h.form.elements['csv-' + i + '-' + field] = {value:String(value)};
+    }
+    for (const [field,value] of Object.entries({brand:'Sample',kind:'Solar panel',valid_from:'2025-01-01'})) {
+      h.form.elements['csv-' + i + '-' + field + '-fixed'] = {value};
+    }
+  }
+  await h.submit();
+  assert.deepEqual(h.calls, [['/api/catalog/prices/import-preview',undefined]]);
+  assert.equal(h.form.elements.consent.required, false);
+});
+
+test('malformed CSV stays local even if AI consent was checked', async () => {
+  const h = importHarness();
+  await h.select([{name:'Table 1.csv', size: 42, text: async () => 'name,price\n"unfinished'}]);
+  h.form.elements.consent.checked = true;
+  await h.submit();
+  assert.match(h.status.textContent,/unclosed/);
+  assert.equal(h.calls.length,0);
 });

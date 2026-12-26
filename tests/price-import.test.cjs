@@ -90,3 +90,19 @@ test('supplier CSV has bounded size, row count, and rejects malformed quoting', 
   assert.throws(() => parseSupplierPriceCsv(`${header}\nS,"Unclosed,Brand,Inverter,2,2026-12-01`), /unclosed quoted field/);
   assert.throws(() => parseSupplierPriceCsv(`${header}\nS,Model,Brand,Inverter,"2"oops,2026-12-01`), /unexpected text/);
 });
+
+test('supplier exports preserve quoted product names, naira costs and review notes across delimiters', () => {
+  const {inspect, combine} = require('../shared/supplier-csv');
+  const sheets = [';', '\t', ','].map((sep,i) => inspect(
+    ['Product Type','Price (NGN/pc)','Manufacturer','Category','Effective Date','Notes'].join(sep) + '\n' +
+    ['"Panel, ' + i + '"','"₦20,000.50"','Acme','panel','25/12/2025','Check power'].join(sep)));
+  const rows = parseSupplierPriceCsv(combine(sheets), {today:'2026-01-01'});
+  assert.equal(rows.length,3);
+  rows.forEach((row,i) => {
+    assert.equal(row.name, 'Panel, ' + i);
+    assert.equal(row.costKobo,2000050);
+    assert.equal(row.reviewNote,'Check power');
+    assert.equal(row.validFrom,'2025-12-25');
+  });
+  assert.equal(inspect('Name,Price,Cost\nPanel,10,8').columns.price_ngn,-1);
+});
