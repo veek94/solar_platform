@@ -31,7 +31,7 @@ const {
 } = require('./server/whatsapp-cloud');
 const {
   WHATSAPP_AI_CONSENT_VERSION, surveyDraftSchema,
-  normalizeSurveyDraft, surveyDraftMissingFields
+  readGuidedLoads, normalizeSurveyDraft, surveyDraftMissingFields
 } = require('./server/whatsapp-survey');
 const {
   verifiedPhone: verifiedWhatsAppPhone, automaticDraftPhone, setAutomaticDraftPreference,
@@ -1793,6 +1793,12 @@ async function extractWhatsAppSurveyDraft(entries, installerId, customerDetails 
 }
 const whatsappAutoDraftWorker = createWhatsAppAutoDraftWorker({
   readStore, updateStore, consentVersion: WHATSAPP_AI_CONSENT_VERSION, normalizePhone,
+  localDraft: job => {
+    const state = quoteStateFromReply(job.locationAnswer, peakSunHoursConfig.states || {});
+    const draft = readGuidedLoads(job, state);
+    if (!draft) return null;
+    return { draft, missing: surveyDraftMissingFields(draft), ...calculateWhatsAppSurveyDesign(draft), wattageDefaults: [] };
+  },
   extractDraft: async job => {
     const snapshot = await readStore();
     const account = (snapshot.installers || []).find(item => item.id === job.installerId);
@@ -1850,7 +1856,7 @@ const whatsappAutoDraftWorker = createWhatsAppAutoDraftWorker({
     });
     return sent;
   },
-  sendFailureReply: async ({ installerId, phone, messageId }) => {
+  sendFailureReply: async ({ installerId, phone, messageId, localReview }) => {
     const canReply = await updateStore(data => {
       const installer = findVerifiedInstallerByWhatsAppPhone(data.installers, phone);
       if (installer?.id !== installerId || automaticDraftPhone(installer, WHATSAPP_AI_CONSENT_VERSION, normalizePhone) !== phone) return false;
@@ -1860,13 +1866,20 @@ const whatsappAutoDraftWorker = createWhatsAppAutoDraftWorker({
       if (!item.autoSurveyDraft.quoteIntake) return true;
       if (consent.quoteRequestId !== messageId) return false;
       delete consent.quoteRequestId;
+      const job = item.autoSurveyDraft;
+      if (localReview && job.backupAnswerId && job.locationAnswerId && !job.quoteCorrection) {
+        consent.surveyIntake = { stage:'loads', startedAt:new Date().toISOString(), messageIds:[],
+          backupAnswerId:job.backupAnswerId, locationAnswerId:job.locationAnswerId,
+          installation:job.quoteInstallation, resumeFrom:messageId };
+        return 'loads';
+      }
       return true;
     });
     if (!canReply) return null;
     const sent = await sendTextMessage({
       phoneNumberId: whatsappPhoneNumberId, accessToken: whatsappAccessToken,
       graphApiVersion: whatsappGraphApiVersion, to: phone, fetchImpl: whatsappFetchImpl,
-      text: 'I could not prepare the survey just now. Your messages are saved in Sunwise. Please try again from Today. No quote or invoice was created.'
+      text: canReply === 'loads' ? 'I saved your backup, location and customer answers. Please resend only the appliances, one per line, like “2 fans 65 W 8 hrs”.' : 'I could not prepare the survey just now. Your messages are saved in Sunwise. Please try again from Today. No quote or invoice was created.'
     });
     await updateStore(data => {
       const installer = (data.installers || []).find(account => account.id === installerId);
@@ -2241,13 +2254,23 @@ async function handleWhatsAppWebhook(req, res) {
             }
           } else if (!done) intake.messageIds.push(message.messageId);
           sourceMessageIds = [...new Set(intake.messageIds)].slice(-10);
-          const finish = done || intake.stage === 'customer';
+          if (intake.resumeFrom && !done) {
+            const prior = installer.whatsappInbox.find(item => item.id === intake.resumeFrom)?.autoSurveyDraft;
+            if (prior?.status === 'failed' && prior.backupAnswerId === intake.backupAnswerId && prior.locationAnswerId === intake.locationAnswerId) {
+              sourceMessageIds.push(intake.backupAnswerId, intake.locationAnswerId);
+              customerDetails = prior.customerDetails;
+            } else {
+              delete intake.resumeFrom;
+            }
+          }
+          const finish = done || intake.stage === 'customer' || Boolean(intake.resumeFrom);
           if (finish && sourceMessageIds.length) {
             autoDraftQueued = enqueueAutomaticDraft(installer, inboxItem, message.from, WHATSAPP_AI_CONSENT_VERSION, normalizePhone, now);
             if (autoDraftQueued) {
               inboxItem.autoSurveyDraft.sourceMessageIds = sourceMessageIds;
               inboxItem.autoSurveyDraft.customerDetails = customerDetails;
               inboxItem.autoSurveyDraft.quoteIntake = true;
+              if (intake.resumeFrom) inboxItem.autoSurveyDraft.localOnly = true;
               inboxItem.autoSurveyDraft.quoteInstallation = intake.installation;
               inboxItem.autoSurveyDraft.backupAnswerId = intake.backupAnswerId;
               inboxItem.autoSurveyDraft.locationAnswerId = intake.locationAnswerId;

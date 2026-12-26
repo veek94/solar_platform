@@ -132,3 +132,39 @@ test('revocation cancels pending automatic drafts and clears the separate auto-d
   assert.equal(automaticDraftPhone(account, CONSENT, normalizePhone), '');
   assert.equal(account.whatsappInbox[0].autoSurveyDraft.status, 'cancelled');
 });
+
+test('guided rate limits and long queued retries preserve the survey and ask for the missing duration once', async () => {
+  const {readGuidedLoads} = require('../server/whatsapp-survey');
+  const {createQuoteConversation,quotationText,handleQuoteReply} = require('../server/whatsapp-quote');
+  for (const pending of [false,true]) {
+    const now = Date.now(), account = installer();
+    setAutomaticDraftPreference(account,true,PHONE,CONSENT,now);
+    const item = {id:'request',receivedAt:new Date(now).toISOString(),message:'Private customer details'};
+    account.whatsappInbox.push({id:'a',message:'2 fans 65 W, 8 hours'},{id:'b',message:'2 fans'},{id:'c',message:'Lagos'},item);
+    account.whatsappAiConsent.quoteRequestId=item.id;
+    enqueueAutomaticDraft(account,item,PHONE,CONSENT,normalizePhone,now);
+    Object.assign(item.autoSurveyDraft,{quoteIntake:true,sourceMessageIds:['a','b','c'],backupAnswerId:'b',locationAnswerId:'c',
+      customerDetails:{customerName:'Test'},...(pending?{attempts:1,nextAt:now+3600000}:{})});
+    const store={installers:[account]};
+    let calls=0, replies=0;
+    const worker=createWhatsAppAutoDraftWorker({
+      readStore:async()=>store,updateStore:async fn=>fn(store),consentVersion:CONSENT,normalizePhone,clock:()=>now,
+      extractDraft:async()=>{calls++;throw Object.assign(new Error('limited'),{providerStatus:429,providerCode:'rate_limit_exceeded',providerRetryAfter:86400});},
+      localDraft:job=>({draft:readGuidedLoads(job,'LAGOS'),missing:[]}),
+      sendReply:async({draft})=>{
+        replies++;
+        assert.equal(draft.customerName,'Test');
+        const q=createQuoteConversation(draft,null,[],now);
+        assert.match(quotationText(q,account),/backup hours/);
+        assert.equal(handleQuoteReply(q,account,'8hrs').rebuild,true);
+        assert.deepEqual(q.draft.appliances,[{name:'fans',qty:2,watts:65,hoursPerDay:8,backupHours:8}]);
+        return {messageId:'reply'};
+      }
+    });
+    await worker.kick();
+    await worker.kick();
+    assert.equal(item.autoSurveyDraft.replyStatus,'accepted');
+    assert.equal(replies,1);
+    assert.equal(calls,pending?0:1);
+  }
+});

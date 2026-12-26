@@ -108,7 +108,51 @@ function surveyDraftMissingFields(draft) {
   return missing;
 }
 
+// Strict local fallback for guided surveys. Only explicitly stated numbers are used.
+function readGuidedLoads(job, state) {
+  if (!job.quoteIntake || job.quoteCorrection || !job.backupAnswerId || !job.locationAnswerId ||
+      job.messages.length !== job.sourceMessageIds.length || !job.backupAnswer || !job.locationAnswer) return null;
+  const entries = job.messages.filter(entry => entry.id !== job.backupAnswerId && entry.id !== job.locationAnswerId);
+  const appliances = [];
+  const key = name => name.toLowerCase().replace(/s$/, '');
+  for (const entry of entries) {
+    const lines = entry.message.split(/[\n;]+|,\s*(?=\d+\s+[a-z])(?!\d+\s*(?:w|kw|watts?|hrs?|hours?|h)\b)/i).map(s=>s.trim()).filter(Boolean);
+    for (const line of lines) {
+      const shared = /^(\d+(?:\.\d+)?)\s*(?:hours?|hrs?|h)\s+each[.!]?$/i.exec(line);
+      if (shared && appliances.length && appliances.every(row=>row.hoursPerDay === null)) {
+        for (const row of appliances) row.hoursPerDay = Number(shared[1]);
+        continue;
+      }
+      const load = /^(\d{1,5})\s*(?:x\s+|×\s*)?([a-z][a-z -]{0,45}?)(?:[\s,:-]+(?:at\s+)?(\d+(?:\.\d+)?)\s*(kw|watts?|w)(?:\s+each)?)?(?:[\s,:-]+(?:for\s+)?(\d+(?:\.\d+)?)\s*(?:hours?|hrs?|h)(?:\s*(?:each|daily|per day|\/day))?)?[.!]?$/i.exec(line);
+      if (!load || /\b(?:and|plus|or|except|remove|change|backup|hours?|hrs?)\b/i.test(load[2])) return null;
+      appliances.push({name:load[2].trim(),qty:Number(load[1]),watts:load[3] ? Number(load[3]) * (load[4].toLowerCase()==='kw'?1000:1) : null,
+        hoursPerDay:load[5] ? Number(load[5]) : null,backupHours:null});
+    }
+  }
+  if (!appliances.length || appliances.length > 40) return null;
+  const answer = job.backupAnswer.trim();
+  const duration = /^(.*?)(?:\s+for\s+|[,\s]+|^)(\d+(?:\.\d+)?)\s*(?:hours?|hrs?|h)[.!]?$/i.exec(answer);
+  const subject = (duration ? duration[1] : answer).trim();
+  const hours = duration ? Number(duration[2]) : null;
+  if (/^(none|nothing|no backup)$/i.test(answer)) {
+    for (const row of appliances) row.backupHours = 0;
+  } else if (hours !== null && (/^(all|everything|all appliances)$/i.test(subject) || (!subject && appliances.length === 1))) {
+    for (const row of appliances) row.backupHours = hours;
+  } else {
+    const named = /^(?:(\d+)\s+)?([a-z][a-z -]*)$/i.exec(subject);
+    const matches = named ? appliances.filter(row=>key(row.name)===key(named[2]) && (!named[1] || row.qty===Number(named[1]))) : [];
+    if (matches.length === 1) {
+      matches[0].backupHours = hours;
+      appliances.sort((a,b)=>Number(b===matches[0])-Number(a===matches[0]));
+    }
+  }
+  const customer = job.customerDetails || {};
+  return normalizeSurveyDraft({customerName:customer.customerName || null, customerPhone:customer.customerPhone || null,
+    address:customer.address || null,city:null,state:state || null,projectName:null,backupWindow:{start:null,end:null},appliances});
+}
+
 module.exports = {
+  readGuidedLoads,
   WHATSAPP_AI_CONSENT_VERSION,
   surveyDraftSchema,
   normalizeSurveyDraft,

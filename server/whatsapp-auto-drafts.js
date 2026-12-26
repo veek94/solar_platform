@@ -83,7 +83,7 @@ function retryable(error) {
 }
 
 function createWhatsAppAutoDraftWorker({
-  readStore, updateStore, consentVersion, normalizePhone, extractDraft, sendReply, sendFailureReply,
+  readStore, updateStore, consentVersion, normalizePhone, extractDraft, localDraft, sendReply, sendFailureReply,
   onError = () => {}, clock = Date.now
 }) {
   if (typeof readStore !== 'function' || typeof updateStore !== 'function' || typeof normalizePhone !== 'function'
@@ -129,7 +129,11 @@ function createWhatsAppAutoDraftWorker({
             }
             continue;
           }
-          const due = job.status === 'queued' && Number(job.nextAt) <= now;
+          const guided = Boolean(localDraft && job.quoteIntake && !job.quoteCorrection);
+          if (now < providerBackoffUntil && !guided) continue;
+          // Recover guided jobs waiting on long retries from earlier deployments.
+          const localOnly = guided && (job.localOnly || now < providerBackoffUntil || (job.attempts > 0 && job.nextAt - now > 60000));
+          const due = job.status === 'queued' && (Number(job.nextAt) <= now || localOnly);
           const expiredLease = job.status === 'extracting' && Number(job.leaseUntil) <= now;
           if (!due && !expiredLease) continue;
           if (Number(job.attempts) >= MAX_ATTEMPTS) {
@@ -147,6 +151,7 @@ function createWhatsAppAutoDraftWorker({
           return {
             installerId: installer.id, messageId: item.id, message: item.message,
             receivedAt: item.receivedAt, phone, attempt: job.attempts, leaseId: job.leaseId,
+            localOnly, backupAnswerId:job.backupAnswerId, locationAnswerId:job.locationAnswerId,
             sourceMessageIds, customerDetails: job.customerDetails || null,
             quoteIntake: job.quoteIntake === true, quoteCorrection: job.quoteCorrection || null,
             previousQuoteRef: job.previousQuoteRef || null, quoteInstallation: job.quoteInstallation,
@@ -174,12 +179,26 @@ function createWhatsAppAutoDraftWorker({
   }
 
   async function processOne() {
-    if (clock() < providerBackoffUntil) return false;
+    if (!localDraft && clock() < providerBackoffUntil) return false;
     const job = await claimNext();
     if (!job) return false;
     let extracted;
     try {
-      extracted = await extractDraft(job);
+      if (!job.localOnly) {
+        try { extracted = await extractDraft(job); }
+        catch (error) {
+          if (error?.providerStatus !== 429 || !localDraft || !job.quoteIntake || job.quoteCorrection) throw error;
+          if (error.providerCode === 'rate_limit_exceeded') {
+            const seconds = Math.min(86400, Math.max(60, Number(error.providerRetryAfter) || 60));
+            providerBackoffUntil = Math.max(providerBackoffUntil, clock() + seconds * 1000);
+          }
+          onError({ phase: 'local-fallback', error: error.name || 'Error', cause: error });
+        }
+      }
+      if (!extracted) {
+        extracted = await localDraft(job);
+        if (!extracted) throw Object.assign(new Error('Local survey needs review.'), {localReview:true});
+      }
     } catch (error) {
       const retry = retryable(error) && job.attempt < MAX_ATTEMPTS;
       const retryAfterSeconds = Number(error?.providerRetryAfter);
@@ -203,7 +222,7 @@ function createWhatsAppAutoDraftWorker({
       onError({ phase: 'extract', error: error.name || 'Error', cause: error });
       const receivedAt = Date.parse(job.receivedAt || '');
       if (!retry && typeof sendFailureReply === 'function' && Number.isFinite(receivedAt) && clock() < receivedAt + REPLY_WINDOW_MS) {
-        try { await sendFailureReply({ installerId: job.installerId, phone: job.phone, messageId: job.messageId }); }
+        try { await sendFailureReply({ installerId: job.installerId, phone: job.phone, messageId: job.messageId, ...(error.localReview ? {localReview:true} : {}) }); }
         catch (replyError) { onError({ phase: 'send-failure-reply', error: replyError.name || 'Error', cause: replyError }); }
       }
       return true;
