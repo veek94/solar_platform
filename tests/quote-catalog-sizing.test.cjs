@@ -142,3 +142,29 @@ test('price-only inventory matches produce panel multiples and WhatsApp review w
   items[2].unit = 'W';
   assert.equal(planCatalogEquipment(request,items).estimates['Solar panel'].quantity,2);
 });
+
+test('WhatsApp separates input and output protection, priced cable runs and SPDs', () => {
+  const {createQuoteConversation, handleQuoteReply, quotationText} = require('../server/whatsapp-quote');
+  const stock = [...catalog,
+    { id:'wire', name:'AC cable', category:'Cable', unit:'m', technicalSpecs:{csa:10,ampacity:50} },
+    ...[16,32].map(ratedA=>({ id:'b'+ratedA, name:'AC breaker', category:'Breaker',
+      technicalSpecs:{circuit:1,ratedA,ratedVoltageV:250,interruptingKa:10,poles:2} })),
+    { id:'spd', name:'AC surge', category:'SPD', technicalSpecs:{circuit:1,mode:2,layout:1,uc:275,up:1.2,discharge:20,fault:10} }
+  ].map(item=>({...item,stock:'In stock',price:1000}));
+  const site = {acInputVoltageV:230,acInputPhaseCount:1,acOutputVoltageV:230,acPhaseCount:1,
+    protection:{input:{maxLoad:24,limit:32,poles:2,fault:6,mode:2,layout:1,points:1,uc:275,up:1.5,discharge:20},
+      ac:{maxLoad:10,limit:16,poles:2,fault:6}}};
+  const quote = createQuoteConversation({appliances:[]},design,stock,Date.now(),null,site);
+  const answer = handleQuoteReply(quote,{},'Battery 2m, solar 15m, AC output 8m, AC input 5m');
+  assert.equal(answer.installation.acInputCableRunM,5);
+  assert.deepEqual(handleQuoteReply(quote,{},'2m 15m 5m 8m').installation,answer.installation);
+  assert.deepEqual(handleQuoteReply(quote,{},'battery is 2m solar 15m ac input 5m and ac output 8m').installation,answer.installation);
+  const next = createQuoteConversation(quote.draft,design,stock,Date.now(),quote,answer.installation);
+  assert.deepEqual(next.lines.filter(l=>l.role==='input').map(l=>[l.catalogId,l.qty]),[['b32',1],['wire',11],['spd',1]]);
+  assert.deepEqual(next.lines.filter(l=>l.role==='ac').map(l=>[l.catalogId,l.qty]),[['b16',1],['wire',18]]);
+  assert.match(quotationText(next,{}),/Excluded pending/);
+  const lengths = handleQuoteReply({...quote,installation:{}},{},'2,15,5,8').installation;
+  assert.equal(createQuoteConversation(quote.draft,design,stock,Date.now(),quote,lengths).lines.filter(l=>l.role).length,0);
+  assert.match(handleQuoteReply(quote,{},'cables 2,15,501,8').text,/0.1 to 500/);
+  assert.equal(handleQuoteReply(quote,{},'skip').installation.routesSkipped,true);
+});

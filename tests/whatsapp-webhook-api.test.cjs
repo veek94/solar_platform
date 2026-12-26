@@ -755,6 +755,9 @@ test('WhatsApp webhook verifies Meta callbacks, saves only verified senders once
     assert.equal((await quoteMessage(1, 'Approve quote')).status, 200);
     assert.equal(outboundDocuments.length, 0, 'an incomplete price cannot be approved');
     assert.equal((await quoteMessage(2, '₦85,000')).status, 200);
+    assert.match(outboundTexts.at(-1), /One-way cable lengths/);
+    assert.equal((await quoteMessage(14, '2m, 15m, 5m, 8m')).status, 200);
+    assert.match(outboundTexts.at(-1), /AC input 5 m.*AC output 8 m/);
     assert.match(outboundTexts.at(-1), /EQUIPMENT ONLY/);
     assert.equal((await quoteMessage(3, 'Equipment only')).status, 200);
     const staleRef = outboundTexts.at(-1).match(/APPROVE QUOTE (Q-[A-F0-9]{10}-\d+)/)[1];
@@ -766,7 +769,7 @@ test('WhatsApp webhook verifies Meta callbacks, saves only verified senders once
     assert.match(outboundTexts.at(-1), /2\.8 kWh\/day/);
     assert.match(outboundTexts.at(-1), /EQUIPMENT ONLY/, 'the missing price was retained for the same panel on revision');
     assert.equal((await quoteMessage(7, 'SITE DETAILS ac voltage=230; ac phases=1; ac max load=16; ac fault=3; ac max breaker=25; ac poles=2')).status, 200);
-    assert.match(outboundTexts.at(-1), /What is the selling price per unit for item 4, AC Breaker 20 A/);
+    assert.match(outboundTexts.at(-1), /What is the selling price per unit for item 4, AC output · AC Breaker 20 A/);
     assert.equal((await quoteMessage(9, '25,000')).status, 200);
     assert.equal((await quoteMessage(10, 'Confirm scope')).status, 200);
     const ref = outboundTexts.at(-1).match(/APPROVE QUOTE (Q-[A-F0-9]{10}-\d+)/)[1];
@@ -798,6 +801,8 @@ test('WhatsApp webhook verifies Meta callbacks, saves only verified senders once
     assert.equal(saved.design.energy, 2.8);
     assert.equal(saved.items.find(item => item.category === 'Solar panel').price, 85000);
     assert.equal(saved.status, 'Quote ready');
+    assert.equal(saved.design.installation.acInputCableRunM, 5);
+    assert.equal(saved.design.installation.acCableRunM, 8);
     assert.equal(quoteWorkspace.workspace.invoices.length, 0);
 
     failNextSurveyReply = true;

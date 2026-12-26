@@ -889,6 +889,9 @@ function recalculateWorkspaceDesigns(workspace) {
             batteryCableRunM: route('batteryCableRunM'),
             pvCableRunM: route('pvCableRunM'),
             acCableRunM: route('acCableRunM'),
+            acInputCableRunM: route('acInputCableRunM'),
+            acInputVoltageV: Number(suppliedInstallation.acInputVoltageV) >= 50 && Number(suppliedInstallation.acInputVoltageV) <= 1000 ? Number(suppliedInstallation.acInputVoltageV) : null,
+            acInputPhaseCount: [1,3].includes(Number(suppliedInstallation.acInputPhaseCount)) ? Number(suppliedInstallation.acInputPhaseCount) : null,
             acOutputVoltageV: Number.isFinite(voltage) && voltage >= 50 && voltage <= 1000 ? voltage : null,
             acPhaseCount: [1, 3].includes(Number(suppliedInstallation.acPhaseCount)) ? Number(suppliedInstallation.acPhaseCount) : null
           };
@@ -1924,7 +1927,7 @@ function saveChatProject(data, installer, quote, pricing) {
   const items = quote.lines.map(line => {
     const item = workspace.catalog.find(entry => entry.id === line.catalogId);
     return { catalogId: line.catalogId || '', category: line.category, label: line.label,
-      qty: line.qty, price: (line.unitKobo || 0) / 100, cost: Number(item?.cost) || 0,
+      qty: line.qty, ...(line.sizingBasis ? { sizingBasis: line.sizingBasis, automaticAccessory: true, reviewRequired: true } : {}), price: (line.unitKobo || 0) / 100, cost: Number(item?.cost) || 0,
       warrantyYears: item?.warrantyYears ?? null, pricePending: line.unitKobo == null };
   });
   const now = new Date().toISOString();

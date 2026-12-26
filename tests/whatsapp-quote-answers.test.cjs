@@ -16,6 +16,24 @@ function fans() {
   return { appliances: [{ name: 'fans', qty: 2, watts: 65, hoursPerDay: 8, backupHours: null }], state: 'Lagos' };
 }
 
+test('numbered WhatsApp parts use the displayed stock and selling price only', () => {
+  const item = {id:'clip',name:'MC4 pair',category:'Connector',price:3000,cost:1250,stock:'In stock'};
+  const owner = { workspace:{ catalog:[item,{...item,id:'other',name:'Pending',supplierImportOnly:true}] } };
+  const quote = {draft:fans(),sizing:{},missingModels:[],lines:[],revision:1,installation:{routesSkipped:true}};
+  const send = msg => handleQuoteReply(quote, owner, msg).text;
+  const menu = send('parts');
+  assert.match(menu,/MC4 pair.*3,000/);
+  assert.doesNotMatch(menu,/Pending|1,250/);
+  item.price = 3500;
+  assert.match(send('part 1 x 2'),/current list/);
+  send('PARTS');
+  send('part 1 x 2');
+  send('part 1 x 2');
+  assert.equal(quote.lines.length,1);
+  assert.equal(quote.lines[0].qty,2);
+  assert.equal(quote.lines[0].unitKobo,350000);
+});
+
 test('standalone backup answers bind to the question, including zero', () => {
   for (const [reply, hours] of [['0', 0], ['8', 8], ['8 hours', 8]]) {
     const quote = { draft: fans(), sizing: null };
