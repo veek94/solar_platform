@@ -191,12 +191,14 @@
 
   async function openCatalogImportModal() {
     if (!apiMode) { toast('Catalog imports require a synced installer workspace.', true); return; }
-    let aiAvailable = false;
+    let aiAvailable = false, paidRequired = false;
     try {
       const response = await fetch('/api/copilot/status', { credentials: 'same-origin', cache: 'no-store' });
-      aiAvailable = response.ok && (await response.json()).configured === true;
+      const status = response.ok ? await response.json() : {};
+      paidRequired = status.catalogAiAllowed === false;
+      aiAvailable = status.catalogAiAllowed === true && status.configured === true;
     } catch { /* The local reader and CSV preview remain available. */ }
-    showModal('Import supplier files', 'Read price lists on this device or use AI for technical specifications.', `<form id="catalog-import-form" data-ai="${aiAvailable}"><label class="form-field"><span>Price lists and datasheets</span><input type="file" name="importFiles" multiple accept=".pdf,.jpg,.jpeg,.png,.webp,.xlsx,.docx,.csv,application/pdf,image/jpeg,image/png,image/webp"><small>Choose up to 8 PDF, JPG, JPEG, PNG, WebP, Excel (.xlsx), Word (.docx), or CSV files at once.</small></label><small class="auth-hint">Up to 64 MB total, with up to 24 MB per image or non-PDF file. Select images and PDFs together for free text recognition. Excel, Word and mixed formats require AI. Select only CSV files for free price imports up to 1 MB and 2,000 rows.</small><p role="status" aria-live="polite"></p><div data-csv-map></div><div hidden data-review-partial-import><button type="button" class="button-secondary">Review completed items</button></div><label class="ai-data-consent"><input type="checkbox" name="consent" required><span>I approve sending these supplier files and their extracted text to the configured AI provider to prepare an import preview. To avoid duplicate extraction charges, identical requests may be cached for up to 24 hours in this encrypted workspace. Results are not applied to inventory unless I choose Apply. Catalog details such as purchase prices are confidential; review the privacy terms before continuing.</span></label><p class="notice">Review product names, sizes, extracted values, prices, and source documents before applying updates. Possible matches are marked for your confirmation.</p></form>`, '<button class="button-quiet" data-action="close-modal">Cancel</button><button class="button-primary" type="submit" form="catalog-import-form">Prepare import preview</button>', true);
+    showModal('Import supplier files', paidRequired ? 'Price lists are free. Upgrade to a paid plan for AI technical data and price extraction.' : 'Read price lists on this device or use AI for technical specifications.', `<form id="catalog-import-form" data-ai="${aiAvailable}" data-paid-required="${paidRequired}"><label class="form-field"><span>Price lists and datasheets</span><input type="file" name="importFiles" multiple accept=".pdf,.jpg,.jpeg,.png,.webp,.xlsx,.docx,.csv,application/pdf,image/jpeg,image/png,image/webp"><small>Choose up to 8 PDF, JPG, JPEG, PNG, WebP, Excel (.xlsx), Word (.docx), or CSV files at once.</small></label><small class="auth-hint">Up to 64 MB total, with up to 24 MB per image or non-PDF file. Select images and PDFs together for free text recognition. Excel, Word and mixed formats require AI. Select only CSV files for free price imports up to 1 MB and 2,000 rows.</small><p role="status" aria-live="polite"></p><div data-csv-map></div><div hidden data-review-partial-import><button type="button" class="button-secondary">Review completed items</button></div>${aiAvailable ? '<label class="ai-data-consent"><input type="checkbox" name="consent" required><span>I approve sending these supplier files and their extracted text to the configured AI provider to prepare an import preview. To avoid duplicate extraction charges, identical requests may be cached for up to 24 hours in this encrypted workspace. Results are not applied to inventory unless I choose Apply. Catalog details such as purchase prices are confidential; review the privacy terms before continuing.</span></label>' : ''}<p class="notice">Review product names, sizes, extracted values, prices, and source documents before applying updates. Possible matches are marked for your confirmation.</p></form>`, '<button class="button-quiet" data-action="close-modal">Cancel</button><button class="button-primary" type="submit" form="catalog-import-form">Prepare import preview</button>', true);
   }
   function previewSinglePdf(form, state, report) {
     const file = state.file;
@@ -462,7 +464,7 @@
       consent.required = enabled;
       consent.closest('label').style.display = enabled ? '' : 'none';
     }
-    const available = form.dataset?.ai !== 'false';
+    const available = form.dataset?.ai === 'true';
     useAI(!local && available);
     status.textContent = '';
     if (partial) partial.onclick = null;
@@ -477,7 +479,7 @@
       mode.onchange();
       return;
     }
-    if (!available && !local && files.length) status.textContent = 'AI is unavailable. Choose only images and PDFs or only CSV files.';
+    if (!available && !local && files.length) status.textContent = form.dataset?.paidRequired === 'true' ? 'This file selection requires a paid plan. Choose images and PDFs together or CSV files separately for free.' : 'AI is unavailable. Choose only images and PDFs or only CSV files.';
     if (!local) return;
     if (consent && available) {
       box.innerHTML = '<label><input type="checkbox" name="csvAI"> Use AI for technical specifications instead</label><div data-fields></div>';
@@ -757,7 +759,8 @@
       if (form.importBusy) return;
       form.importBusy = true;
       if (button) button.disabled = true;
-      form.elements.importFiles.disabled = form.elements.consent.disabled = true;
+      form.elements.importFiles.disabled = true;
+      if (form.elements.consent) form.elements.consent.disabled = true;
       const progress = form.querySelector('[role="status"]');
       const partialButton = form.querySelector('[data-review-partial-import]');
       if (partialButton) { partialButton.hidden = true; partialButton.onclick = null; }
@@ -790,7 +793,7 @@
         }
         const csv = supplierCsv(selectedFiles) && !form.elements.csvAI?.checked ? mappedPrices(form) : null;
         if (csv) { await previewSupplierCsv(csv, form); return; }
-        if (form.dataset?.ai === 'false') throw new Error('Choose only images and PDFs or only CSV files to import without AI.');
+        if (form.dataset?.ai !== 'true') throw new Error('Choose only images and PDFs or only CSV files to import without AI.');
         if (!form.elements.consent.checked) { report('Confirm the AI data notice to continue.'); return; }
         const result = await previewCatalogSelection(form, selectedFiles, report);
         if (!form.isConnected) return;
@@ -817,7 +820,8 @@
       } finally {
         finish();
         form.importBusy = false;
-        form.elements.importFiles.disabled = form.elements.consent.disabled = false;
+        form.elements.importFiles.disabled = false;
+      if (form.elements.consent) form.elements.consent.disabled = false;
         if (button?.isConnected) button.disabled = false;
       }
     }

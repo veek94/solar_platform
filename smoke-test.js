@@ -1315,7 +1315,7 @@ test('AI features fail closed when no provider key is configured and load only i
   response = await api(server, '/api/copilot/status', { cookie });
   assert.equal(response.data.consentAccepted, false, 'withdrawing consent clears the account chat and agreement state');
   response = await api(server, '/api/catalog/import-preview', { method: 'POST', cookie, body: { consent: true, name: 'supplier.xlsx', contentType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', data: 'UEsDBA==' } });
-  assert.equal(response.response.status, 503);
+  assert.equal(response.response.status, 403);
   const html = await (await fetch(`${server.base}/workspace`)).text();
   assert.match(html, /src="\/workspace-features\.js\?v=\d+"/);
   for (const route of ['/workspace-features.js', '/api/copilot/status']) {
@@ -1348,7 +1348,8 @@ test('catalog image import sends a Responses API vision request and gives a usab
   provider.listen(0, '127.0.0.1');
   await once(provider, 'listening');
   const providerUrl = `http://127.0.0.1:${provider.address().port}/v1/responses`;
-  const server = await startServer({ NODE_ENV: 'test', OPENAI_API_KEY: 'test-only-key', OPENAI_TEST_ENDPOINT: providerUrl });
+  const billingToken = crypto.randomBytes(32).toString('hex');
+  const server = await startServer({ SUNWISE_ADMIN_TOKEN: billingToken, NODE_ENV: 'test', OPENAI_API_KEY: 'test-only-key', OPENAI_TEST_ENDPOINT: providerUrl });
   t.after(async () => {
     await stopServer(server);
     await new Promise(resolve => provider.close(resolve));
@@ -1356,6 +1357,10 @@ test('catalog image import sends a Responses API vision request and gives a usab
 
   const registration = await api(server, '/api/register', { method: 'POST', body: { name: 'Catalog Test', email: 'catalog-image@example.test', password: 'Catalog-image-123' } });
   const cookie = registration.response.headers.get('set-cookie').split(';')[0];
+  const upgrade = await api(server, '/api/admin/installers/' + registration.data.installer.id + '/plan', {
+    method:'PUT', headers:{ Authorization:'Bearer ' + billingToken }, body:{ plan:'pro', paidThrough:'2099-01-01' }
+  });
+  assert.equal(upgrade.response.status,200);
   const jpeg = Buffer.from([0xff, 0xd8, 0xff, 0x00, 0x01, 0x02, 0xff, 0xd9]);
   const body = { consent: true, name: 'supplier.jpeg', contentType: 'image/jpeg', data: jpeg.toString('base64') };
   const bodyWithImageVariant = marker => ({ ...body, data: Buffer.concat([jpeg, Buffer.from([marker])]).toString('base64') });

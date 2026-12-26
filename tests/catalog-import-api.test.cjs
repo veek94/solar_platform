@@ -34,6 +34,7 @@ test('catalog import reports a retryable timeout without saving and succeeds whe
   const port = await freePort();
   const timeoutMs = 1000;
   const encryptionKey = randomBytes(32);
+  const admin = randomBytes(32).toString("hex");
   const token = randomBytes(32).toString('base64url');
   const installerId = 'ad707297-846d-4eae-b926-181762cbfd91';
   let slowNextGeneration = true;
@@ -91,7 +92,7 @@ test('catalog import reports a retryable timeout without saving and succeeds whe
   const child = spawn(process.execPath, [path.join(__dirname, '..', 'server.js')], {
     cwd: path.join(__dirname, '..'),
     env: {
-      ...process.env, NODE_ENV: 'test', HOST: '127.0.0.1', PORT: String(port),
+      ...process.env, SUNWISE_ADMIN_TOKEN: admin, NODE_ENV: 'test', HOST: '127.0.0.1', PORT: String(port),
       STORAGE_BACKEND: 'file', DATA_DIR: dataDir, DATABASE_URL: '', TEST_POSTGRES_URL: '',
       DATA_ENCRYPTION_KEY: encryptionKey.toString('base64'), PUBLIC_ORIGIN: '',
       CATALOG_IMPORT_TIMEOUT_MS: String(timeoutMs),
@@ -120,7 +121,19 @@ test('catalog import reports a retryable timeout without saving and succeeds whe
     const status = await (await fetch(`${url}/api/copilot/status`, { headers })).json();
     assert.equal(status.monthlySpendConfigured, true);
     assert.equal(status.configured, true);
-    let response = await fetch(`${url}/api/catalog/import-preview`, { method: 'POST', headers, body });
+    assert.equal(status.catalogAiAllowed, false);
+    const submitImport = () => fetch(url + '/api/catalog/import-preview', { method: 'POST', headers, body });
+    const assign = async (plan, paidThrough) => {
+      const result = await fetch(url + '/api/admin/installers/' + installerId + '/plan', {
+        method: 'PUT', headers: {...headers, Authorization:'Bearer '+admin}, body: JSON.stringify({plan,paidThrough})
+      });
+      assert.equal(result.status,200);
+      return (await (await fetch(url + '/api/copilot/status',{ headers })).json()).catalogAiAllowed;
+    };
+    assert.equal((await submitImport()).status,403);
+    assert.equal(generationCount,0);
+    assert.equal(await assign('pro','2099-01-01'),true);
+    let response = await submitImport();
     assert.equal(response.status, 504);
     const timeout = await response.json();
     assert.equal(timeout.code, 'catalog_preview_timeout');
@@ -171,6 +184,10 @@ test('catalog import reports a retryable timeout without saving and succeeds whe
     response = await submit(installerId);
     assert.equal((await response.json()).code, 'provider_quota');
     assert.equal(response.headers.get('retry-after'), null);
+    assert.equal(await assign('free',null),false);
+    const denied = await submitImport();
+    assert.equal(denied.status,403);
+    assert.equal((await denied.json()).code,'catalog_ai_paid_plan_required');
   } finally {
     child.kill();
     fs.rmSync(dataDir, { recursive: true, force: true });

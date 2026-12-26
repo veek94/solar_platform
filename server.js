@@ -15,7 +15,7 @@ const { matchTransfer, normalizeNgPhone } = require('./shared/utils');
 const { planCatalogEquipment, cleanProtection } = require('./quote-review');
 const { isActiveWorkspaceProject, checkWorkspaceProjectLimit } = require('./server/workspace-plan');
 const {
-  DEFAULT_PRICING, adminBearerToken, adminTokenMatches, effectivePlan, monthlyPlanPrice,
+  DEFAULT_PRICING, adminBearerToken, adminTokenMatches, canImportCatalogWithAi, effectivePlan, monthlyPlanPrice,
   parsePlanAssignment, pricingConfigOrDefault, validatePricingConfig
 } = require('./server/plan-billing');
 const { foundingSlotsRemaining, publicBusinessOrNull, validateProofEntries, validatePublicBusiness, validatePublicEvent, verifiedProofEntries } = require('./server/landing-config');
@@ -3679,6 +3679,7 @@ async function handleApi(req, res) {
       const monthlySpendConfigured = monthlySpendPolicy.configured;
       return json(res, 200, {
         configured: Boolean(openAiApiKey) && spendReady && (monthlySpendConfigured || !production),
+        catalogAiAllowed: canImportCatalogWithAi(installer),
         providerConfigured: Boolean(openAiApiKey), spendProtectionConfigured: spendPolicy.configured,
         monthlySpendConfigured,
         datasheetLookupConfigured: Boolean(openAiApiKey) && (searchSpendPolicy.configured || !production) && (monthlySearchPolicy.configured || !production),
@@ -4212,6 +4213,10 @@ async function handleApi(req, res) {
       });
     }
     if (method === 'POST' && pathname === '/api/catalog/import-preview') {
+      if (!canImportCatalogWithAi(installer)) return json(res, 403, {
+        code: 'catalog_ai_paid_plan_required',
+        error: 'AI inventory imports require an active paid plan. Use on-device price reading or CSV import for free.'
+      });
       if (!openAiApiKey) return json(res, 503, { error: 'AI catalog import is not configured yet. Set OPENAI_API_KEY in the hosting environment.' });
       const body = await requestJson(req, 35_000_000);
       if (body.installerId !== undefined && body.installerId !== installer.id) return json(res, 409, { error: 'The signed-in workspace changed. Reopen inventory to continue.' });

@@ -76,6 +76,15 @@ function effectivePlan(plan, paidThrough, today = new Date().toISOString().slice
   return ['free', 'pro', 'founding'].includes(plan) ? plan : 'free';
 }
 
+function canImportCatalogWithAi(installer, today = new Date().toISOString().slice(0, 10)) {
+  if (!['pro', 'founding'].includes(installer?.plan)) return false;
+  try {
+    return validateIsoDate(installer.paidThrough, 'paidThrough') >= today;
+  } catch {
+    return false;
+  }
+}
+
 function monthlyPlanPrice(installer, pricing, today = new Date().toISOString().slice(0, 10)) {
   const config = pricingConfigOrDefault(pricing);
   if (installer?.plan === 'founding'
@@ -100,6 +109,7 @@ module.exports = {
   adminTokenMatches,
   parsePlanAssignment,
   effectivePlan,
+  canImportCatalogWithAi,
   monthlyPlanPrice,
   adminBearerToken
 };

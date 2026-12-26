@@ -30,7 +30,7 @@ test('missing monthly limits offer the reviewed supplier CSV flow without an AI 
 });
 
 test('configured AI keeps the multi-file picker and consent', async () => {
-  const [, , form] = await openImport({ configured: true });
+  const [, , form] = await openImport({ configured: true, catalogAiAllowed: true });
   assert.match(form, /name="importFiles" multiple/);
   assert.match(form, /name="consent" required/);
 });
@@ -71,7 +71,7 @@ function importHarness(failures = [], items = []) {
   };
   vm.runInNewContext(source, context);
   const status = { querySelector() { return this; }, querySelectorAll() { return []; } }, partial = {}, label = { style: {} };
-  const form = { id: 'catalog-import-form', isConnected: true, querySelector: selector => selector === '[data-review-partial-import]' ? partial : status,
+  const form = { id: 'catalog-import-form', dataset: {ai:'true'}, isConnected: true, querySelector: selector => selector === '[data-review-partial-import]' ? partial : status,
     elements: { readerMode: {value:'ai'}, csvAI: {}, importFiles: { name: 'importFiles' }, consent: { closest: () => label } } };
   const select = async files => {
     const target = Object.assign(form.elements.importFiles, { files, form });
@@ -212,4 +212,31 @@ test('bulk import selects eligible rows, leaves exceptions editable and clears w
     assert.equal(boxes[1].checked,false);
     assert.equal(status.textContent,'0 selected');
   }
+});
+
+test('free import hides AI consent even when the provider is ready', async () => {
+  const [,notice,form] = await openImport({configured:true,catalogAiAllowed:false});
+  assert.match(notice,/Upgrade to a paid plan/);
+  assert.doesNotMatch(form,/name="consent"/);
+  assert.match(form,/data-ai="false"/);
+  const h = importHarness();
+  h.form.dataset = {ai:'false',paidRequired:'true'};
+  delete h.form.elements.consent;
+  await h.select([{name:'prices.csv',size:120,text:async()=> 'sku,name,brand,kind,price_ngn,valid_from\nA,Panel,B,panel,10,2025-01-01'}]);
+  await h.submit();
+  assert.deepEqual(h.calls,[['/api/catalog/prices/import-preview',undefined]]);
+  await h.select([{name:'list.xlsx',size:120}]);
+  await h.submit();
+  assert.equal(h.calls.length,1);
+});
+
+test('AI imports require a current paid term for Pro and Founding', () => {
+  const {canImportCatalogWithAi} = require('../server/plan-billing');
+  for (const plan of ['pro','founding']) {
+    for (const paidThrough of [null,'2026-01-01','2026-02-31']) {
+      assert.equal(canImportCatalogWithAi({plan,paidThrough},'2026-02-01'),false);
+    }
+    assert.equal(canImportCatalogWithAi({plan,paidThrough:'2026-02-01'},'2026-02-01'),true);
+  }
+  assert.equal(canImportCatalogWithAi({plan:'free',paidThrough:'2099-01-01'}),false);
 });
