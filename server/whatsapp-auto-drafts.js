@@ -36,17 +36,7 @@ function setAutomaticDraftPreference(installer, enabled, phone, consentVersion, 
   if (enabled) {
     consent.autoDraft = { enabledAt: new Date(now).toISOString(), phone };
   } else {
-    delete consent.autoDraft;
-    delete consent.surveyIntake;
-    for (const item of installer.whatsappInbox || []) {
-      const job = item.autoSurveyDraft;
-      if (job && ACTIVE_STATES.has(job.status)) {
-        job.status = 'cancelled';
-        job.replyStatus = 'not_sent';
-        delete job.leaseId;
-        delete job.leaseUntil;
-      }
-    }
+    cancelAutomaticDrafts(installer);
   }
   return true;
 }
@@ -66,6 +56,8 @@ function enqueueAutomaticDraft(installer, item, senderPhone, consentVersion, nor
 function cancelAutomaticDrafts(installer) {
   delete installer.whatsappAiConsent?.autoDraft;
   delete installer.whatsappAiConsent?.surveyIntake;
+  delete installer.whatsappAiConsent?.quotation;
+  delete installer.whatsappAiConsent?.quoteRequestId;
   for (const item of installer.whatsappInbox || []) {
     const job = item.autoSurveyDraft;
     if (job && ACTIVE_STATES.has(job.status)) {
@@ -112,7 +104,8 @@ function createWhatsAppAutoDraftWorker({
         for (const item of inbox) {
           const job = item.autoSurveyDraft;
           if (!job || !ACTIVE_STATES.has(job.status)) continue;
-          if (owner?.id !== installer.id) {
+          if (owner?.id !== installer.id || (job.quoteIntake && job.status !== 'replying'
+            && installer.whatsappAiConsent?.quoteRequestId !== item.id)) {
             job.status = 'cancelled';
             job.replyStatus = 'not_sent';
             delete job.leaseId;
@@ -155,6 +148,8 @@ function createWhatsAppAutoDraftWorker({
             installerId: installer.id, messageId: item.id, message: item.message,
             receivedAt: item.receivedAt, phone, attempt: job.attempts, leaseId: job.leaseId,
             sourceMessageIds, customerDetails: job.customerDetails || null,
+            quoteIntake: job.quoteIntake === true, quoteCorrection: job.quoteCorrection || null,
+            previousQuoteRef: job.previousQuoteRef || null, quoteInstallation: job.quoteInstallation,
             messages: sourceItems.map(entry => ({ id: entry.id, receivedAt: entry.receivedAt, message: entry.message }))
           };
         }
@@ -228,7 +223,9 @@ function createWhatsAppAutoDraftWorker({
     if (!replyClaim) return true;
 
     try {
-      const sent = await sendReply({ ...replyClaim, draft: extracted.draft, sizing: extracted.sizing || null,
+      const sent = await sendReply({ ...replyClaim, draft: extracted.draft, sizing: extracted.sizing || null, design: extracted.design,
+        quoteIntake: job.quoteIntake, previousQuoteRef: job.previousQuoteRef, customerDetails: job.customerDetails,
+        quoteInstallation: job.quoteInstallation,
         wattageDefaults: Array.isArray(extracted.wattageDefaults) ? extracted.wattageDefaults : [] });
       await updateClaim({ ...job, leaseId: replyClaim.leaseId }, (_installer, _item, state) => {
         state.status = 'complete';

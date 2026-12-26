@@ -127,7 +127,7 @@ test('Today render adds accepted-quote and invoice actions with reviewable Whats
   assert.match(inboxSlot.innerHTML, /Backup window stated: 18:00–06:00/);
   assert.match(inboxSlot.innerHTML, /Backup window not stated/);
   assert.match(inboxSlot.innerHTML, /AI survey drafts and command suggestions/);
-  assert.match(inboxSlot.innerHTML, /No project, quote, or invoice is created or sent automatically/);
+  assert.match(inboxSlot.innerHTML, /supply missing prices, and approve the quote to receive a PDF on that phone/);
   assert.match(inboxSlot.innerHTML, /Sunwise response · review required/);
   assert.match(inboxSlot.innerHTML, /Ask Sunwise about this message/);
 

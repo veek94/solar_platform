@@ -185,14 +185,19 @@ function templateMessagePayload(to, { name, languageCode, bodyParameters = [] } 
   };
 }
 
-async function postWhatsAppMessage({ phoneNumberId, accessToken, graphApiVersion, payload, fetchImpl = fetch }) {
+function graphPhoneUrl({ phoneNumberId, accessToken, graphApiVersion, fetchImpl }) {
   if (typeof phoneNumberId !== 'string' || !/^\d{5,30}$/.test(phoneNumberId)) throw new Error('WhatsApp phone number ID is not configured.');
   if (typeof accessToken !== 'string' || !accessToken.trim()) throw new Error('WhatsApp access token is not configured.');
   if (typeof graphApiVersion !== 'string' || !/^v\d{1,3}\.\d{1,2}$/.test(graphApiVersion)) throw new Error('WhatsApp Graph API version is invalid.');
   if (typeof fetchImpl !== 'function') throw new Error('WhatsApp delivery is unavailable.');
+  return `https://graph.facebook.com/${graphApiVersion}/${phoneNumberId}`;
+}
+
+async function postWhatsAppMessage({ phoneNumberId, accessToken, graphApiVersion, payload, fetchImpl = fetch }) {
+  const base = graphPhoneUrl({ phoneNumberId, accessToken, graphApiVersion, fetchImpl });
   let response;
   try {
-    response = await fetchImpl(`https://graph.facebook.com/${graphApiVersion}/${phoneNumberId}/messages`, {
+    response = await fetchImpl(`${base}/messages`, {
       method: 'POST',
       headers: { Authorization: `Bearer ${accessToken}`, 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
@@ -224,6 +229,28 @@ async function sendTextMessage({ phoneNumberId, accessToken, graphApiVersion, to
   return postWhatsAppMessage({ phoneNumberId, accessToken, graphApiVersion, payload: textMessagePayload(to, text), fetchImpl });
 }
 
+async function sendPdfMessage({ phoneNumberId, accessToken, graphApiVersion, to, filename, pdf, beforeSend, fetchImpl = fetch }) {
+  const base = graphPhoneUrl({ phoneNumberId, accessToken, graphApiVersion, fetchImpl });
+  const recipient = normalizeWhatsAppPhone(to);
+  if (!recipient || !/^[a-z0-9-]{1,64}\.pdf$/i.test(filename)
+    || !Buffer.isBuffer(pdf) || !pdf.length || pdf.length > 2_000_000) throw new Error('Invalid WhatsApp document.');
+  const form = new FormData();
+  form.set('messaging_product', 'whatsapp');
+  form.set('type', 'application/pdf');
+  form.set('file', new Blob([pdf], { type: 'application/pdf' }), filename);
+  const response = await fetchImpl(`${base}/media`, {
+    method: 'POST', headers: { Authorization: `Bearer ${accessToken}` },
+    body: form, signal: AbortSignal.timeout(10000)
+  });
+  const media = response.ok ? await response.json().catch(() => null) : null;
+  if (typeof media?.id !== 'string' || !/^\d{5,30}$/.test(media.id)) throw new Error('WhatsApp did not accept the quotation document.');
+  if (beforeSend && !await beforeSend()) throw new Error('WhatsApp quote delivery is no longer authorized.');
+  return postWhatsAppMessage({
+    phoneNumberId, accessToken, graphApiVersion, fetchImpl,
+    payload: { messaging_product: 'whatsapp', recipient_type: 'individual', to: recipient.slice(1), type: 'document', document: { id: media.id, filename } }
+  });
+}
+
 async function sendTemplateMessage({ phoneNumberId, accessToken, graphApiVersion, to, name, languageCode, bodyParameters = [], fetchImpl = fetch }) {
   return postWhatsAppMessage({
     phoneNumberId, accessToken, graphApiVersion,
@@ -244,6 +271,7 @@ module.exports = {
   advanceWhatsAppDeliveryStatus,
   textMessagePayload,
   sendTextMessage,
+  sendPdfMessage,
   templateMessagePayload,
   sendTemplateMessage
 };

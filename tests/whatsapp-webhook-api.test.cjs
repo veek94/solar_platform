@@ -9,6 +9,7 @@ const net = require('node:net');
 const os = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
+const { PDFDocument } = require('pdf-lib');
 const { encodeStore } = require('../store-crypto');
 
 const serverPath = path.join(__dirname, '..', 'server.js');
@@ -88,6 +89,8 @@ test('WhatsApp webhook verifies Meta callbacks, saves only verified senders once
   let outboundReplyId = '';
   let outboundReplyCount = 0;
   const outboundTexts = [];
+  const outboundDocuments = [];
+  let mediaUploads = 0;
   let sendEarlyDeliveryCallback = false;
   let sendEarlySurveyDeliveryCallback = false;
   let sendEarlyFailureCallback = false;
@@ -130,8 +133,12 @@ test('WhatsApp webhook verifies Meta callbacks, saves only verified senders once
       providerGenerationCount++;
       res.writeHead(200, { 'Content-Type': 'application/json' });
       const formatName = providerRequest.body.text?.format?.name;
-      const sizingConversation = JSON.stringify(providerRequest.body.input).includes('Two freezers rated 200 W each, used 8 hours daily');
-      const output = formatName === 'sunwise_whatsapp_command' ? generatedCommand : sizingConversation ? generatedSizingDraft : generatedDraft;
+      const input = JSON.stringify(providerRequest.body.input);
+      const sizingConversation = input.includes('Two freezers rated 200 W each, used 8 hours daily');
+      const correction = input.includes('use the freezers for 7 hours a day');
+      const output = formatName === 'sunwise_whatsapp_command' ? generatedCommand : correction
+        ? { ...generatedSizingDraft, appliances: [{ ...generatedSizingDraft.appliances[0], hoursPerDay: 7 }] }
+        : sizingConversation ? generatedSizingDraft : generatedDraft;
       res.end(JSON.stringify({ status: 'completed', output_text: JSON.stringify(output) }));
     });
   });
@@ -142,6 +149,14 @@ test('WhatsApp webhook verifies Meta callbacks, saves only verified senders once
     req.on('data', chunk => { requestBody += chunk; });
     req.on('end', () => {
       void (async () => {
+        if (req.url === '/media') {
+          assert.match(req.headers['content-type'], /^multipart\/form-data;/);
+          assert.match(requestBody, /Content-Type: application\/pdf/);
+          assert.match(requestBody, /%PDF-/);
+          mediaUploads++;
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          return res.end(JSON.stringify({ id: '12345678901' }));
+        }
         outboundReplyCount++;
         outboundReplyId = `wamid.outbound-receipt-${outboundReplyCount}`;
         if (sendEarlyDeliveryCallback) {
@@ -154,7 +169,13 @@ test('WhatsApp webhook verifies Meta callbacks, saves only verified senders once
           const callback = await postWebhook(makeStatusPayload(outboundReplyId, 'failed'));
           assert.equal(callback.status, 200, 'Meta failure status can arrive before the send API response is persisted');
         }
-        const outboundText = JSON.parse(requestBody).text.body;
+        const message = JSON.parse(requestBody);
+        if (message.type === 'document') {
+          outboundDocuments.push(message);
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          return res.end(JSON.stringify({ messages: [{ id: outboundReplyId }] }));
+        }
+        const outboundText = message.text.body;
         outboundTexts.push(outboundText);
         if (outboundText.includes('/workspace#whatsapp-draft=') && sendEarlySurveyDeliveryCallback) {
           sendEarlySurveyDeliveryCallback = false;
@@ -197,7 +218,21 @@ test('WhatsApp webhook verifies Meta callbacks, saves only verified senders once
           design: {}, appliances: [{ name: 'Freezer', qty: 1, watts: 180, hours: 8, backupHours: 4 }],
           items: [{ catalogId: 'catalog-inverter-001', category: 'Inverter', label: 'Test 1 kVA inverter', qty: 1, price: 100000, cost: 70000 }]
         }],
-        catalog: [{ id: 'catalog-inverter-001', category: 'Inverter', brand: 'Test Brand', name: '1 kVA inverter', spec: '48 V', capacity: 1, unit: 'kVA', warrantyYears: 3, stock: 'In stock', price: 100000, cost: 70000 }],
+        catalog: [
+          { id: 'catalog-inverter-001', category: 'Inverter', brand: 'Test Brand', name: '1 kVA inverter', spec: '48 V', capacity: 1, unit: 'kVA', warrantyYears: 3, stock: 'In stock', price: 100000, cost: 70000 },
+          { id: 'catalog-whatsapp-inverter', category: 'Inverter', name: 'Verified Hybrid', capacity: 2, unit: 'kVA', stock: 'In stock', price: 250000, technicalSpecs: {
+            ratedVa: 2000, surgeVa: 3500, systemV: 48, vdcMax: 500, mpptMin: 120, mpptMax: 450, nMppt: 2, maxIscPerMppt: 30, maxPvInputW: 4000
+          } },
+          { id: 'catalog-whatsapp-battery', category: 'Battery', name: 'LFP 5 kWh', capacity: 5, stock: 'In stock', price: 500000, technicalSpecs: {
+            chemistry: 'lifepo4', moduleV: 48, moduleAh: 105, maxDischargeA: 100
+          } },
+          { id: 'catalog-whatsapp-panel', category: 'Solar panel', name: 'Panel 550 W', capacity: 550, unit: 'W', stock: 'In stock', price: 0, cost: 78000, technicalSpecs: {
+            wp: 550, voc: 49.5, vmp: 41.5, isc: 14, tcVoc: -0.0025, tcVmp: -0.0029
+          } },
+          { id: 'catalog-whatsapp-breaker', category: 'Breaker', name: 'AC Breaker 20 A', stock: 'In stock', price: 0, technicalSpecs: {
+            circuit: 1, ratedA: 20, ratedVoltageV: 240, interruptingKa: 6, poles: 2
+          } }
+        ],
         invoices: []
       }
     }],
@@ -677,7 +712,7 @@ test('WhatsApp webhook verifies Meta callbacks, saves only verified senders once
     assert.equal(incompleteCustomerDetails.message.autoSurveyDraft, null, 'an incomplete customer detail reply must not queue a survey draft');
     assert.match(outboundTexts.at(-1), /customer.?s name, phone number, and area together in one message/i);
 
-    assert.equal((await postWebhook(makePayload(customerDetailsMessageId, verifiedPhone.slice(1), '1234567890', 'Amina Yusuf, +2348031234567, 10 Test Road'))).status, 200);
+    assert.equal((await postWebhook(makePayload(customerDetailsMessageId, verifiedPhone.slice(1), '1234567890', 'Amina Yusuf, +2348010001122, 10 Test Road'))).status, 200);
     const automaticResult = await readInboxUntil(customerDetailsMessageId, item => ['complete', 'failed'].includes(item.autoSurveyDraft?.status));
     assert.equal(automaticResult.message.autoSurveyDraft.status, 'complete', JSON.stringify(automaticResult.message.autoSurveyDraft));
     assert.equal(automaticResult.message.surveyDraft.sourceMessageCount, 3);
@@ -687,20 +722,69 @@ test('WhatsApp webhook verifies Meta callbacks, saves only verified senders once
     assert.match(extractedConversation, /Two freezers rated 200 W each, used 8 hours daily/);
     assert.match(extractedConversation, /Keep the freezers and TV on for 6 hours/);
     assert.match(extractedConversation, /Ikeja, Lagos/);
-    assert.doesNotMatch(extractedConversation, /Amina Yusuf|\+2348031234567|10 Test Road/, 'customer details are not sent to AI sizing extraction');
+    assert.doesNotMatch(extractedConversation, /Amina Yusuf|\+2348010001122|10 Test Road/, 'customer details are not sent to AI sizing extraction');
     const surveyReviewReply = outboundTexts.find(text => text.includes(`${url}/workspace#whatsapp-draft=${automaticMessageId}`));
     assert.ok(surveyReviewReply);
     assert.ok(surveyReviewReply.includes(`${url}/workspace#whatsapp-draft=${automaticMessageId}`));
     assert.match(surveyReviewReply, /Preliminary sizing:/);
-    assert.match(surveyReviewReply, /installer review required/);
-    assert.match(surveyReviewReply, /An invoice can be drafted after the customer accepts the quote/);
+    assert.match(surveyReviewReply, /installer review required/i);
+    assert.match(surveyReviewReply, /kWp solar/);
+    assert.match(surveyReviewReply, /Selected panels: 2\.2 kWp/);
+    assert.match(surveyReviewReply, /What is the selling price per unit for item 3, Panel 550 W/);
+    assert.doesNotMatch(surveyReviewReply, /78,000|APPROVE QUOTE/, 'missing sell prices must not be filled from purchase costs');
+    const quoteMessage = (number, body) => postWebhook(makePayload(`wamid.guided-quotation-${number}`, verifiedPhone.slice(1), '1234567890', body));
+    assert.equal((await quoteMessage(1, 'Approve quote')).status, 200);
+    assert.equal(outboundDocuments.length, 0, 'an incomplete price cannot be approved');
+    assert.equal((await quoteMessage(2, '₦85,000')).status, 200);
+    assert.match(outboundTexts.at(-1), /EQUIPMENT ONLY/);
+    assert.equal((await quoteMessage(3, 'Equipment only')).status, 200);
+    const staleRef = outboundTexts.at(-1).match(/APPROVE QUOTE (Q-[A-F0-9]{10}-\d+)/)[1];
+    assert.match(outboundTexts.at(-1), /Total: NGN /, 'signed-off scope opens review of the priced lines');
+    assert.equal((await quoteMessage(4, 'Change use the freezers for 7 hours a day')).status, 200);
+    const changed = await readInboxUntil('wamid.guided-quotation-4', item => item.autoSurveyDraft?.status === 'complete');
+    assert.equal(changed.message.surveyDraft.sizing.energy, 2.8);
+    assert.doesNotMatch(JSON.stringify(providerRequest.body.input), /Amina Yusuf|10 Test Road/, 'customer details are excluded from correction requests');
+    assert.match(outboundTexts.at(-1), /2\.8 kWh\/day/);
+    assert.match(outboundTexts.at(-1), /EQUIPMENT ONLY/, 'the missing price was retained for the same panel on revision');
+    assert.equal((await quoteMessage(7, 'SITE DETAILS ac voltage=230; ac phases=1; ac max load=16; ac fault=3; ac max breaker=25; ac poles=2')).status, 200);
+    assert.match(outboundTexts.at(-1), /What is the selling price per unit for item 4, AC Breaker 20 A/);
+    assert.equal((await quoteMessage(9, '25,000')).status, 200);
+    assert.equal((await quoteMessage(10, 'Confirm scope')).status, 200);
+    const ref = outboundTexts.at(-1).match(/APPROVE QUOTE (Q-[A-F0-9]{10}-\d+)/)[1];
+    assert.notEqual(ref, staleRef);
+    assert.equal((await fetch(`${url}/api/whatsapp/quotation/${ref}.pdf`, { headers: cookie })).status, 404, 'PDF is unavailable before approval');
+    assert.equal((await quoteMessage(8, `Approve quote ${staleRef}`)).status, 200);
+    assert.equal(outboundDocuments.length, 0, 'approval must identify the exact review revision');
+    assert.equal((await quoteMessage(5, `Approve quote ${ref}`)).status, 200);
+    assert.equal(mediaUploads, 1);
+    assert.equal(outboundDocuments.length, 1);
+    assert.equal(outboundDocuments[0].to, verifiedPhone.slice(1));
+    assert.notEqual(outboundDocuments[0].to, '2348010001122');
+    assert.equal(outboundDocuments[0].document.filename, `Sunwise-${ref}.pdf`);
+    const pdfPath = `${url}/api/whatsapp/quotation/${ref}.pdf`;
+    const pdfResponse = await fetch(pdfPath, { headers: cookie });
+    assert.equal(pdfResponse.status, 200);
+    const pdf = await PDFDocument.load(await pdfResponse.arrayBuffer());
+    assert.equal(pdf.getTitle(), `Quotation ${ref}`);
+    assert.equal((await fetch(pdfPath)).status, 401);
+    assert.equal((await quoteMessage(5, `Approve quote ${ref}`)).status, 200);
+    assert.equal((await quoteMessage(6, `Approve quote ${ref}`)).status, 200);
+    assert.equal(outboundDocuments.length, 1, 'an approved revision cannot be sent a second time');
+    const quoteWorkspace = await fetch(`${url}/api/workspace`, { headers: cookie }).then(response => response.json());
+    assert.equal(quoteWorkspace.workspace.catalog.find(item => item.id === 'catalog-whatsapp-panel').price, 0);
+    assert.equal(quoteWorkspace.workspace.catalog.find(item => item.id === 'catalog-whatsapp-breaker').price, 0);
+    assert.equal(quoteWorkspace.workspace.projects.length, 1);
+    assert.equal(quoteWorkspace.workspace.invoices.length, 0);
 
     failNextSurveyReply = true;
+    const freshMessage = await postWebhook(makePayload('wamid.second-guided-quote-greeting', verifiedPhone.slice(1), '1234567890', 'Hi'));
+    assert.equal(freshMessage.status, 200);
+    assert.equal((await postWebhook(makePayload('wamid.second-guided-quote-load', verifiedPhone.slice(1), '1234567890', 'One freezer'))).status, 200);
     const ambiguousMessageId = 'wamid.auto-survey-ambiguous-002';
-    assert.equal((await postWebhook(makePayload(ambiguousMessageId, verifiedPhone.slice(1), '1234567890', 'One freezer'))).status, 200);
+    assert.equal((await postWebhook(makePayload(ambiguousMessageId, verifiedPhone.slice(1), '1234567890', 'Done'))).status, 200);
     const ambiguousResult = await readInboxUntil(ambiguousMessageId, item => item.autoSurveyDraft?.status === 'complete');
     assert.equal(ambiguousResult.message.autoSurveyDraft.replyStatus, 'unknown');
-    assert.equal(outboundTexts.filter(text => text.includes('/workspace#whatsapp-draft=')).length, 2,
+    assert.equal(outboundTexts.filter(text => text.includes('/workspace#whatsapp-draft=')).length, 3,
       'an ambiguous outbound result is recorded and is not automatically retried');
 
     const disableAutomaticDrafts = await fetch(`${url}/api/whatsapp/auto-draft`, {
