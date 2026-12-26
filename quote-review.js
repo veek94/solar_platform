@@ -171,6 +171,72 @@
     return lines;
   }
 
+  // Used for pricing only, after the electrical planner has finished.
+  function nameEstimate(category, name) {
+    const label = String(name || '').toLowerCase().replace(/kilowatt[\s-]*hours?/g,'kwh').replace(/kilowatts?/g,'kw').replace(/watts?/g,'w');
+    if (/surge|peak power|[0-9]\s*[-–/]\s*\d/.test(label)) return null;
+    const ratings = [...label.matchAll(/(?:^|[^\d.,])(\d+(?:[.,]\d+)?)\s*(kwp|kwh|kva|kw|wp|va|wh|w)(?![a-z])/g)]
+      .filter(([, , unit]) => (category === 'Battery' ? ['kwh','wh'] : category === 'Inverter' ? ['kva','va','kw','w'] : ['wp','kwp','w','kw']).includes(unit));
+    if (ratings.length !== 1 || /,\d{3}$/.test(ratings[0][1])) return null;
+    const [, raw, unit] = ratings[0];
+    const amount = Number(raw.replace(',','.')) * (unit.startsWith('k') ? 1000 : 1);
+    return amount > 0 && Number.isFinite(amount) ? {amount, unit} : null;
+  }
+
+  function priceCandidates(candidates, selected, preferredIds, design, requiredVA, requiredSurgeVA, warnings) {
+    const estimates = {};
+    const bus = item => {
+      const recorded = Number(item?.technicalSpecs?.systemV || item?.technicalSpecs?.moduleV);
+      const volts = String(item?.name || '').match(/\b(12|12\.8|24|25\.6|48|51\.2|96)\s*v(?:dc)?\b/i);
+      return recorded || Number(volts?.[1]) || 0;
+    };
+    for (const category of ['Inverter','Battery','Solar panel']) {
+      if (selected[category]) continue;
+      const inverter = (selected.Inverter || estimates.Inverter)?.item;
+      const target = category === 'Inverter' ? requiredVA : Number(category === 'Battery' ? design.battery : design.pv) * 1000;
+      if (!(target > 0)) continue;
+      const options = [];
+      for (const {product:item, ready, specs} of candidates(category)) {
+        if (ready && (category === 'Inverter' || selected.Inverter)) continue;
+        if (catalogSpecs.normalize(category,item.technicalSpecs || {}).invalid.length) continue;
+        const rating = category === 'Solar panel' && specs.wp > 0
+          ? {amount:specs.wp, unit:'wp'} : nameEstimate(category,item.name);
+        if (!rating) continue;
+        const {amount,unit} = rating;
+        const unitLabel = String(item.unit || '').toLowerCase().trim();
+        if (Number(item.capacity) > 0 && unitLabel === unit &&
+            Math.abs(Number(item.capacity) * (unit.startsWith('k') ? 1000 : 1) - amount) > 0.001) continue;
+        if (category === 'Inverter' && (amount < target || specs.ratedVa < target || specs.surgeVa < requiredSurgeVA ||
+            (unit.endsWith('va') && specs.ratedVa && specs.ratedVa !== amount))) continue;
+        if (category === 'Battery' && bus(item) && bus(inverter) && bus(item) !== bus(inverter)) continue;
+        if (category === 'Solar panel' && (item.technicalSpecs?.voc > inverter?.technicalSpecs?.vdcMax ||
+            item.technicalSpecs?.isc > inverter?.technicalSpecs?.maxIscPerMppt)) continue;
+        const quantity = Math.max(1, Math.ceil(target / amount - 1e-10));
+        if (quantity > 1000 || (category === 'Solar panel' && amount * quantity > inverter?.technicalSpecs?.maxPvInputW && inverter.technicalSpecs.maxPvInputW > 0)) continue;
+        const sizingBasis = 'Price estimate from inventory rating only. Confirm ratings and compatibility before installation.';
+        options.push({item, quantity, amount, sizingBasis});
+      }
+      const ids = [preferredIds[category]].flat();
+      options.sort((a,b) => Number(ids.includes(b.item.id))-Number(ids.includes(a.item.id)) ||
+        a.amount*a.quantity-b.amount*b.quantity || a.quantity-b.quantity);
+      if (options.length) {
+        const best = options[0];
+        estimates[category] = best;
+        if (category === 'Solar panel' && best.quantity > 1) {
+          const lower = (best.quantity - 1) * best.amount;
+          const upper = best.quantity * best.amount;
+          if (target - lower < upper - target) {
+            best.alternative = {lower, upper, shortfall:Math.round(target - lower), excess:Math.round(upper - target)};
+            warnings.push('Panel quantity: ' + (best.quantity - 1) + ' × ' + best.amount + ' W gives ' + lower / 1000 +
+              ' kWp (' + best.alternative.shortfall + ' W short). ' + best.quantity + ' gives ' + upper / 1000 +
+              ' kWp (' + best.alternative.excess + ' W above target). Review the quote quantity.');
+          }
+        }
+      }
+    }
+    return estimates;
+  }
+
   function planCatalogEquipment(design = {}, catalog = [], preferredIds = {}) {
     const warnings = [];
     const selected = {};
@@ -322,7 +388,9 @@
     }
 
     const accessories = planAutomaticAccessories({ catalog: available, design, selected, systemPlan, inverterCandidate, warnings });
-    return { version: 'catalog-plan-1', selected, accessories, pvProtection: systemPlan?.pvProtection ?? null, warnings: [...new Set(warnings)] };
+    const estimates = priceCandidates(candidates, selected, preferredIds, design, requiredVA, requiredSurgeVA, warnings);
+    for (const [category, estimate] of Object.entries(estimates)) warnings.push(category + ' · ' + estimate.item.name + ': ' + estimate.sizingBasis);
+    return { version: 'catalog-plan-1', selected, estimates, accessories, pvProtection: systemPlan?.pvProtection ?? null, warnings: [...new Set(warnings)] };
   }
 
   function selectQuoteDefaults(defaults = [], catalog = [], design = {}, panelArrayKw = Number(design.pv) || 0, pvProtection = null) {

@@ -50,8 +50,8 @@ test('Today dashboard modules are shipped, publicly served, and ordered after pr
   assert.match(serviceWorker, /const CACHE_NAME = 'sunwise-shell-v\d+'/);
   assert.match(serviceWorker, /shared\/sizing\.js\?v=4/);
   assert.match(html, /shared\/sizing\.js\?v=4/);
-  assert.match(serviceWorker, /quote-review\.js\?v=6/);
-  assert.match(html, /quote-review\.js\?v=6/);
+  assert.match(serviceWorker, /quote-review\.js\?v=7/);
+  assert.match(html, /quote-review\.js\?v=7/);
   assert.match(serviceWorker, /survey-engineering\.js\?v=6/);
   assert.match(html, /survey-engineering\.js\?v=6/);
   assert.ok(html.indexOf('workspace-features.js') < html.indexOf('payment-match.js') && html.indexOf('payment-match.js') < html.indexOf('workspace-today.js'), 'payment matching extends the invoice screen after base features load');
@@ -521,10 +521,10 @@ test('quote electrical review compares panel and inverter nameplate limits and f
   assert.match(app, /recommendPanelQuantity\(panel,\s*inverter,\s*design\.pv\)/, 'adjust the suggested panel count only when recorded specs and inverter limits permit it');
   assert.match(app, /planCatalogEquipment\(design,\s*db\.catalog\)/, 'use the shared catalog sizing plan when building quotation inventory lines');
   assert.match(app, /Electrical design review/);
-  assert.match(app, /Complete nameplate specifications are missing for/);
-  assert.match(app, /open-inventory-review/);
+  assert.match(app, /<details><summary>\$\{uniqueWarnings.length\}/);
+  assert.match(app, /data-check-target/);
   assert.match(app, /\.modal \.detail-cards.*\.modal \.portal-hero/);
-  assert.match(app, /if\(portalMode\|\|!project/ , 'do not expose installer-only technical review notes to customers');
+  assert.match(app, /if \(portalMode \|\| detailTab !== 'overview' \|\| !project/ , 'do not expose installer-only technical review notes to customers');
   const server = fs.readFileSync(path.join(root, 'server.js'), 'utf8');
   assert.match(server, /planCatalogEquipment\(project\.design,\s*result\.catalog\)/, 'recompute the same catalog recommendation while saving workspace designs');
 });

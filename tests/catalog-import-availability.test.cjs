@@ -266,7 +266,7 @@ test('Back from a completed preview restores the file picker and its finished st
 test('price review suggests 30% markup and leaves existing price changes unchecked', () => {
   const start = source.indexOf('function supplierPriceRowsMarkup(');
   const fn = source.slice(start,source.indexOf('\n  }',start)+4);
-  const render = vm.runInNewContext('('+fn+')',{bulkControls:'',esc:String});
+  const render = vm.runInNewContext('('+fn+')',{bulkControls:'',markupControls:'',esc:String});
   const html = render({rows:[
     {rowNumber:2,status:'added',priceNgn:100000},
     {rowNumber:3,status:'changed',priceNgn:100000,sellingPriceNgn:145000},
@@ -277,4 +277,21 @@ test('price review suggests 30% markup and leaves existing price changes uncheck
   assert.match(html,/Current selling price ₦145,000/);
   assert.doesNotMatch(html,/value="3" checked|name="sell-4"/);
   assert.match(html,/value="5" disabled/);
+});
+
+test('batch markup recalculates from purchase cost, including zero markup, without changing selections',()=>{
+  const start = source.indexOf('function applyMarkup(');
+  const fn = source.slice(start,source.indexOf('\n  }',start)+4);
+  const apply = vm.runInNewContext('('+fn+')',{updateImportSelection:()=>{}});
+  const rows = [100000,200000,0].map(cost=>({dataset:{purchaseCost:String(cost)},closest:()=>null,value:'9'}));
+  const batchMarkup = {value:'12.5',checkValidity:()=>true,focus:()=>{}};
+  const form = {elements:{batchMarkup},querySelector:()=>({}),querySelectorAll:()=>rows};
+  apply(form);
+  assert.deepEqual(rows.map(r=>r.value),['112500','225000','9']);
+  batchMarkup.value='0';
+  apply(form);
+  assert.equal(rows[0].value,'100000');
+  batchMarkup.value='-1';
+  apply(form);
+  assert.equal(rows[0].value,'100000');
 });

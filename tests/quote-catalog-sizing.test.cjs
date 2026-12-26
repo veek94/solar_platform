@@ -104,3 +104,41 @@ test('quote defaults omit a DC breaker when inventory ratings do not meet the pa
   assert.equal(plan.lines.length, 0);
   assert.ok(plan.warnings.some(warning => warning.includes('No configured DC breaker')));
 });
+
+test('price-only inventory matches produce panel multiples and WhatsApp review without declaring compatibility', () => {
+  const { createQuoteConversation, quotationText } = require('../server/whatsapp-quote');
+  const items = ['Hybrid 2.5kW (12V)','Lithium 2 kWh 12V','Mono 600W'].map((name,i)=>({
+    name, category:['Inverter','Battery','Solar panel'][i], id:String(i), stock:'In stock', price:100000, cost:80000
+  }));
+  const request = {inverter:2.5, peak:1.5, battery:2, pv:1.2, energy:3};
+  const plan = planCatalogEquipment(request,items);
+  assert.deepEqual(plan.selected,{});
+  assert.equal(plan.estimates['Solar panel'].quantity,2);
+  assert.equal(planCatalogEquipment({...request,pv:1.21},items).estimates['Solar panel'].quantity,3);
+  const {handleQuoteReply,approvedQuote} = require('../server/whatsapp-quote');
+  const above = createQuoteConversation({appliances:[]},{...request,pv:1.21},items,Date.now());
+  assert.match(quotationText(above,{}),/2 panels for 1.2 kWp \(10 W short\).*3 panels for 1.8 kWp \(590 W above/);
+  assert.match(handleQuoteReply(above,{},'2 panels').text,/Below solar target by 10 W/);
+  assert.equal(above.lines[2].qty,2);
+  assert.match(approvedQuote(above,{businessProfile:{}},Date.now()).scope,/10 W below/);
+  handleQuoteReply(above,{},'3 panels');
+  assert.equal(above.sizing.arrayKwp,1.8);
+  const closer = planCatalogEquipment({...request,pv:1.21},[...items,{...items[2],id:'other',name:'Mono 410 W'}]);
+  assert.equal(closer.estimates['Solar panel'].amount,410);
+  const quote = createQuoteConversation({appliances:[]},request,items,Date.now());
+  assert.deepEqual(quote.missingModels,[]);
+  assert.equal(quote.sizing.arrayKwp,1.2);
+  assert.equal(quote.lines[2].qty,2);
+  const review = quotationText(quote,{});
+  assert.match(review,/Check kVA separately/);
+  assert.match(review,/NGN 200,000/);
+  assert.doesNotMatch(review,/80,000/);
+  items[0].technicalSpecs = {ratedVa:1200};
+  items[1].supplierImportOnly = true;
+  items[2].name = 'Panel 550W/600W';
+  assert.deepEqual(planCatalogEquipment(request,items).estimates,{});
+  items[2].name = 'Mono';
+  items[2].capacity = 600;
+  items[2].unit = 'W';
+  assert.equal(planCatalogEquipment(request,items).estimates['Solar panel'].quantity,2);
+});

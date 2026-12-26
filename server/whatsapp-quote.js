@@ -88,9 +88,11 @@ function inventoryVersion(item) {
 
 function createQuoteConversation(draft, design, catalog, now, prior = null, installation = prior?.installation) {
   const planned = design ? planCatalogEquipment({ ...design, installation }, catalog, prior?.preferred || {}) : null;
+  const choices = { ...planned?.estimates, ...planned?.selected };
+  const estimated = Object.keys(planned?.estimates || {});
   const lines = [
-    ...core.filter(category => planned?.selected[category]).map(category => {
-      const { item, quantity } = planned.selected[category];
+    ...core.filter(category => choices[category]).map(category => {
+      const { item, quantity } = choices[category];
       return lineFromItem(item, quantity, true);
     }),
     ...(planned?.accessories || []).map(({ item, quantity }) => lineFromItem(item, quantity, true))
@@ -111,11 +113,12 @@ function createQuoteConversation(draft, design, catalog, now, prior = null, inst
     id: prior?.id || randomBytes(5).toString('hex').toUpperCase(), revision: (prior?.revision || 0) + 1,
     expiresAt: now + timeLimit, draft, lines,
     preferred: prior?.preferred || {}, installation: installation || {}, scope: null, approved: null,
-    missingModels: planned ? core.filter(category => !planned.selected[category]) : [],
+    panelChoice: planned?.estimates?.['Solar panel']?.alternative || null,
+    estimated, missingModels: planned ? core.filter(category => !choices[category]) : [],
     sizing: design ? {
       energy: design.energy, backupEnergy: design.backupEnergy, peak: design.peak,
       inverter: design.inverter, battery: design.battery, pv: design.pv,
-      arrayKwp: arrayNameplate(planned.selected['Solar panel'])
+      arrayKwp: planned.estimates?.['Solar panel'] ? choices['Solar panel'].amount * choices['Solar panel'].quantity / 1000 : arrayNameplate(planned.selected['Solar panel'])
     } : null
   };
 }
@@ -179,7 +182,13 @@ function quoteStateFromReply(reply, states) {
 
 function blockReason(quote, installer) {
   if (!quote.sizing) return `${nextMissingSurveyDetail(quote.draft)} Reply with the detail, or start your correction with “Change”.`;
-  if (quote.missingModels.length) return `I still need a compatible, in-stock ${quote.missingModels.join(', ')} with complete specifications. Add it to your Sunwise inventory, then reply REFRESH QUOTE.`;
+  if (quote.missingModels.length) return `Check inventory for ${quote.missingModels.join(', ')}. Use in-stock items with matching specifications or a clear size in the name. Then reply REFRESH QUOTE.`;
+  if (quote.panelChoice && !quote.panelChoice.chosen) {
+    const {lower,upper,shortfall,excess} = quote.panelChoice;
+    const qty = quote.lines.find(line => line.category === 'Solar panel').qty;
+    return 'Choose the panel count. Reply ' + (qty-1) + ' panels for ' + lower/1000 + ' kWp (' + shortfall +
+      ' W short) or ' + qty + ' panels for ' + upper/1000 + ' kWp (' + excess + ' W above target).';
+  }
   if (!quote.draft.customerName || !quote.draft.customerPhone || !quote.draft.address) return 'Send the customer’s name, phone and area in one message, starting with CUSTOMER.';
   if (!text(installer.businessProfile?.businessName) || !text(installer.businessProfile?.phone)) {
     return 'Add your business name and phone in Sunwise Account settings, then reply REFRESH QUOTE.';
@@ -211,8 +220,9 @@ function quotationText(quote, installer) {
     `• Inverter: ${inverter} kVA`,
     `• Battery: ${battery} kWh`,
     `• Solar target: ${pv} kWp`,
-    arrayKwp ? `• Selected panels: ${arrayKwp} kWp` : '',
-    'Installer review required.'
+    arrayKwp ? `• Selected panels: ${arrayKwp} kWp (${quote.lines.find(line => line.category === 'Solar panel')?.qty || 1} panels) total` : '',
+    quote.panelChoice && quote.panelChoice.chosen === quote.panelChoice.lower ? 'Below solar target by ' + quote.panelChoice.shortfall + ' W.' : '',
+    quote.estimated?.length ? 'Price estimate only: ' + quote.estimated.join(', ') + '. Verify ratings, voltages and compatibility.' + (quote.estimated.includes('Inverter') ? ' Check kVA separately from kW.' : '') : 'Installer review required.'
   ].filter(Boolean).join('\n');
   const lines = quote.lines.map((line, index) => {
     const cost = line.unitKobo === null ? 'price needed'
@@ -247,7 +257,18 @@ function handleQuoteReply(quote, installer, message, customerParser) {
     const installation = parseQuoteSiteDetails(site[1], quote.installation);
     return installation ? { rebuild: true, installation } : { text: siteDetailsHelp };
   }
-  if (/^customer[\s:,]+/i.test(input)) {
+  const count = /^(?:use\s+)?(\d+)\s*(?:panels?|pcs?)[.!]?$/i.exec(input);
+  if (count && quote.panelChoice) {
+    const line = quote.lines.find(row => row.category === 'Solar panel');
+    const {lower,upper} = quote.panelChoice;
+    const watts = upper - lower;
+    const total = Number(count[1]) * watts;
+    if (total !== lower && total !== upper) return {text:'Choose ' + lower/watts + ' panels or ' + upper/watts + ' panels.'};
+    line.qty = Number(count[1]);
+    quote.panelChoice.chosen = total;
+    quote.sizing.arrayKwp = total/1000;
+    quote.scope = null;
+  } else if (/^customer[\s:,]+/i.test(input)) {
     const customer = customerParser(input.replace(/^customer[\s:,]+/i, ''));
     if (!customer) return { text: 'Send CUSTOMER, then the name, phone number and area, separated by commas.' };
     Object.assign(quote.draft, customer);
@@ -321,7 +342,7 @@ function approvedQuote(quote, installer, now) {
     ref: quoteRef(quote), date: new Date(now).toISOString().slice(0, 10),
     business: { name: text(profile.businessName), phone: text(profile.phone), address: text(profile.address) },
     customer: { name: text(quote.draft.customerName), phone: text(quote.draft.customerPhone), address: text(quote.draft.address) },
-    sizing: quote.sizing, scope: quote.scope, lines: quote.lines.map(({ label, qty, unitKobo }) => ({ label, qty, unitKobo }))
+    sizing: quote.sizing, scope: quote.scope + (quote.panelChoice && quote.panelChoice.chosen === quote.panelChoice.lower ? ' Selected array is ' + quote.panelChoice.shortfall + ' W below target.' : '') + (quote.estimated?.length ? ' Equipment priced from inventory ratings requires compatibility checks before installation.' : ''), lines: quote.lines.map(({ label, qty, unitKobo }) => ({ label, qty, unitKobo }))
   };
 }
 
