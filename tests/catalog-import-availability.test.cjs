@@ -262,3 +262,19 @@ test('Back from a completed preview restores the file picker and its finished st
   assert.equal(root.childNodes[0].page,3);
   assert.deepEqual(root.childNodes[0].files,['catalogue.pdf']);
 });
+
+test('price review suggests 30% markup and leaves existing price changes unchecked', () => {
+  const start = source.indexOf('function supplierPriceRowsMarkup(');
+  const fn = source.slice(start,source.indexOf('\n  }',start)+4);
+  const render = vm.runInNewContext('('+fn+')',{bulkControls:'',esc:String});
+  const html = render({rows:[
+    {rowNumber:2,status:'added',priceNgn:100000},
+    {rowNumber:3,status:'changed',priceNgn:100000,sellingPriceNgn:145000},
+    {rowNumber:4,status:'rejected'},
+    {rowNumber:5,status:'unchanged',priceNgn:100000,sellingPriceNgn:130000}
+  ]});
+  assert.match(html,/name="sell-2"[^>]*value="130000"/);
+  assert.match(html,/Current selling price ₦145,000/);
+  assert.doesNotMatch(html,/value="3" checked|name="sell-4"/);
+  assert.match(html,/value="5" disabled/);
+});

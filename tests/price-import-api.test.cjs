@@ -28,7 +28,7 @@ async function waitForServer(url, child) {
   throw new Error(`Server did not start: ${child.__output}`);
 }
 
-test('supplier price import is authenticated, reviewable, cost-only, single-use, and cannot quote incomplete inventory', async () => {
+test('supplier price import is authenticated, reviewable, separates selling prices from cost, single-use, and cannot quote incomplete inventory', async () => {
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sunwise-price-import-api-'));
   const encryptionKey = randomBytes(32);
   const sessionToken = randomBytes(32).toString('base64url');
@@ -93,11 +93,18 @@ test('supplier price import is authenticated, reviewable, cost-only, single-use,
 
     response = await fetch(`${url}/api/workspace`, { headers: { Cookie: headers.Cookie, Origin: url } });
     const before = await response.json();
+    assert.equal(preview.rows[0].sellingPriceNgn, 1500);
+    for (const sellingPrices of [{3:-1},{3:0.001},{2:100},{3:'50000'}]) {
+      const invalid = await fetch(url+'/api/catalog/prices/import-confirm', {
+        method:'POST',headers,body:JSON.stringify({token:preview.token,selectedRows:[3],sellingPrices})
+      });
+      assert.equal(invalid.status,400);
+    }
     assert.equal(before.version, 1);
     assert.equal(before.workspace.catalog.length, 1, 'preview must not change inventory');
 
     response = await fetch(`${url}/api/catalog/prices/import-confirm`, {
-      method: 'POST', headers, body: JSON.stringify({ token: preview.token, selectedRows: [2, 3] })
+      method: 'POST', headers, body: JSON.stringify({ token: preview.token, selectedRows: [2, 3], sellingPrices: {3:650000} })
     });
     assert.equal(response.status, 200);
     const applied = await response.json();
@@ -110,7 +117,7 @@ test('supplier price import is authenticated, reviewable, cost-only, single-use,
     assert.equal(existing.price, 1500, 'a distributor cost must not change the installer selling price');
     assert.ok(draft);
     assert.equal(draft.stock, 'On order');
-    assert.equal(draft.price, 0);
+    assert.equal(draft.price, 650000);
 
     response = await fetch(`${url}/api/catalog/prices/history?catalogItemId=inv-1`, { headers: { Cookie: headers.Cookie, Origin: url } });
     const history = await response.json();
@@ -219,6 +226,21 @@ test('supplier price import is authenticated, reviewable, cost-only, single-use,
     assert.equal(saved.installers[0].priceHistory.filter(entry => entry.source === 'installer').length, 1);
     assert.equal(saved.installers[0].dataUseConsent, false);
     assert.equal(saved.installers[0].dataUseConsentAt, null);
+    const repeat = await (await fetch(url+'/api/catalog/prices/import-preview', {
+      method:'POST',headers,body:JSON.stringify({csv})
+    })).json();
+    assert.equal(repeat.rows[0].status,'unchanged');
+    const revised = await fetch(url+'/api/catalog/prices/import-confirm', {
+      method:'POST',headers,body:JSON.stringify({token:repeat.token,selectedRows:[2],sellingPrices:{2:157500.25}})
+    });
+    assert.equal(revised.status,200);
+    const product = (await revised.json()).catalog.find(item=>item.id==='inv-1');
+    assert.equal(product.cost,120000);
+    assert.equal(product.price,157500.25);
+    const quote = fs.readFileSync(path.join(__dirname,'..','app.js'),'utf8').split('\n').find(line=>line.startsWith('function quoteItemsBase('));
+    const [line] = require('node:vm').runInNewContext(quote+'\nquoteItemsBase({})',{db:{catalog:[product]},selectedEquipment:kind=>kind==='Inverter'?product:null});
+    assert.equal(line.price,157500.25);
+    assert.equal(line.cost,120000);
   } finally {
     child.kill('SIGTERM');
     await new Promise(resolve => child.once('exit', resolve));

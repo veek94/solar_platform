@@ -4076,14 +4076,15 @@ async function handleApi(req, res) {
         ...(row.brand ? { brand: row.brand } : {}), ...(row.category ? { category: row.category } : {}),
         ...(row.priceNgn != null ? { priceNgn: row.priceNgn } : {}),
         ...(row.reviewNote ? { reviewNote: row.reviewNote } : {}),
+        ...(row.sellingPrice > 0 ? { sellingPriceNgn: row.sellingPrice } : {}),
         ...(row.previousCost != null ? { previousCostNgn: row.previousCost / 100 } : {}),
         ...(row.validFrom ? { validFrom: row.validFrom } : {})
       }));
       return json(res, 200, { token, expiresAt, summary: preview.summary, rows, priceField: 'purchase_cost' });
     }
     if (method === 'POST' && pathname === '/api/catalog/prices/import-confirm') {
-      const body = await requestJson(req, 12000);
-      if (!body || Object.keys(body).some(key => !['token', 'selectedRows'].includes(key))
+      const body = await requestJson(req, 96000);
+      if (!body || Object.keys(body).some(key => !['token', 'selectedRows', 'sellingPrices'].includes(key))
         || typeof body.token !== 'string' || body.token.length < 32 || body.token.length > 100
         || !Array.isArray(body.selectedRows) || body.selectedRows.length < 1 || body.selectedRows.length > 2000
         || body.selectedRows.some(row => !Number.isInteger(row) || row < 2 || row > 2001)
@@ -4091,6 +4092,13 @@ async function handleApi(req, res) {
         return json(res, 400, { error: 'Choose valid supplier rows from the current preview.' });
       }
       const selectedRows = new Set(body.selectedRows);
+      const prices = body.sellingPrices === undefined ? {} : body.sellingPrices;
+      if (!prices || typeof prices !== 'object' || Array.isArray(prices)
+        || Object.entries(prices).some(([key, amount]) => String(Number(key)) !== key || !selectedRows.has(Number(key))
+          || typeof amount !== 'number' || amount <= 0 || !Number.isSafeInteger(Math.round(amount * 100))
+          || Math.round(amount * 100) / 100 !== amount)) {
+        return json(res, 400, { error: 'Enter a positive selling price with up to two decimal places for selected items only.' });
+      }
       const result = await updateStore(data => {
         const target = data.installers.find(item => item.id === installer.id);
         if (!target) return { missing: true };
@@ -4103,14 +4111,15 @@ async function handleApi(req, res) {
         const catalog = target.workspace?.catalog;
         if (!Array.isArray(catalog)) return { invalidWorkspace: true };
         const chosen = preview.rows.filter(row => selectedRows.has(row.rowNumber));
-        if (chosen.length !== selectedRows.size || chosen.some(row => !['added', 'changed'].includes(row.status))) return { invalidSelection: true };
+        if (chosen.length !== selectedRows.size || chosen.some(row => !['added', 'changed'].includes(row.status)
+          && !(row.status === 'unchanged' && prices[row.rowNumber] > 0 && prices[row.rowNumber] !== row.sellingPrice))) return { invalidSelection: true };
         if (catalog.length + chosen.filter(row => row.status === 'added').length > 5000) return { tooMany: true };
         const updates = chosen.map(row => {
-          if (row.status !== 'changed') return { row, item: null };
+          if (row.status === 'added') return { row, item: null };
           const item = catalog.find(entry => String(entry.id) === row.existingId);
           return { row, item };
         });
-        if (updates.some(({ row, item }) => row.status === 'changed' && (!item || normalizeProductKey(item.brand, item.name) !== row.productKey))) {
+        if (updates.some(({ row, item }) => row.status !== 'added' && (!item || normalizeProductKey(item.brand, item.name) !== row.productKey))) {
           previews.splice(previewIndex, 1);
           target.priceImportPreviews = previews;
           return { conflict: true, version: target.version };
@@ -4129,11 +4138,14 @@ async function handleApi(req, res) {
             catalog.push(item);
             added += 1;
           } else {
-            item.cost = row.costKobo / 100;
-            if (!item.supplierSku || row.sku !== row.name) item.supplierSku = row.sku;
-            item.supplierValidFrom = row.validFrom;
+            if (row.status === 'changed') {
+              item.cost = row.costKobo / 100;
+              if (!item.supplierSku || row.sku !== row.name) item.supplierSku = row.sku;
+              item.supplierValidFrom = row.validFrom;
+            }
             changed += 1;
           }
+          if (prices[row.rowNumber] > 0) item.price = prices[row.rowNumber];
           appendInstallerPriceHistory(target, item, { source: 'supplier_import', validFrom: row.validFrom, region, recordedAt });
         }
         target.priceImportPreviews = previews.filter(item => item.tokenHash !== sha256(body.token));
