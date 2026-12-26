@@ -24,10 +24,9 @@ async function openImport(status, ok = true) {
 
 test('missing monthly limits offer the reviewed supplier CSV flow without an AI upload', async () => {
   const [, notice, form] = await openImport({ configured: false, providerConfigured: true, spendProtectionConfigured: true, monthlySpendConfigured: false });
-  assert.match(notice, /monthly AI plan limits/);
-  assert.match(form, /supplier-price-import-preview-form/);
-  assert.doesNotMatch(form, /name="consent"/);
-  assert.match((await openImport({}, false))[1], /Could not check/);
+  assert.match(notice, /on this device/);
+  assert.match(form, /data-ai="false"/);
+  assert.match((await openImport({}, false))[2], /data-ai="false"/);
 });
 
 test('configured AI keeps the multi-file picker and consent', async () => {
@@ -73,7 +72,7 @@ function importHarness(failures = [], items = []) {
   vm.runInNewContext(source, context);
   const status = { querySelector() { return this; }, querySelectorAll() { return []; } }, partial = {}, label = { style: {} };
   const form = { id: 'catalog-import-form', isConnected: true, querySelector: selector => selector === '[data-review-partial-import]' ? partial : status,
-    elements: { csvAI: {}, importFiles: { name: 'importFiles' }, consent: { closest: () => label } } };
+    elements: { readerMode: {value:'ai'}, csvAI: {}, importFiles: { name: 'importFiles' }, consent: { closest: () => label } } };
   const select = async files => {
     const target = Object.assign(form.elements.importFiles, { files, form });
     const handler = changes.find(fn => fn.toString().includes('supplierCsv('));
@@ -84,7 +83,7 @@ function importHarness(failures = [], items = []) {
 }
 
 test('mixed import batches both images separately and resumes the PDF without repeating images', async () => {
-  const h = importHarness();
+  const h = importHarness([], [{ name:'Panel', category:'Other' }]);
   await h.select(['sample.pdf','list.jpeg','list2.jpeg'].map(name => ({ name, size: 10 })));
   h.form.elements.consent.checked = true;
   await h.submit();
@@ -99,7 +98,7 @@ test('an incomplete combined preview splits the group and keeps completed files 
     { code: 'catalog_preview_incomplete' },
     null,
     { code: 'catalog_token_limit', error: 'Wait 24 hours.' }
-  ]);
+  ], [{ name:'Panel', category:'Other' }]);
   await h.select(['list.jpeg', 'list2.jpeg'].map(name => ({ name, size: 10 })));
   h.form.elements.consent.checked = true;
   await h.submit();
@@ -162,4 +161,22 @@ test('malformed CSV stays local even if AI consent was checked', async () => {
   await h.submit();
   assert.match(h.status.textContent,/unclosed/);
   assert.equal(h.calls.length,0);
+});
+
+test('a token block with zero rows offers no dead review button or extra requests', async () => {
+  const h = importHarness([{code:'catalog_token_limit',error:'Try later.'}]);
+  await h.select(['a.jpeg','b.jpeg'].map(name=>({name,size:10})));
+  h.form.elements.consent.checked = true;
+  await h.submit();
+  assert.equal(h.calls.length,1);
+  assert.equal(h.partial.hidden,true);
+  assert.equal(h.partial.onclick,null);
+  assert.match(h.status.textContent,/Try later/);
+});
+test('local price reader keeps uncertain lines editable and orders PDF text by position', () => {
+  const {priceRow,pdfLines} = require('../supplier-reader');
+  const lines = pdfLines([{str:'20,000',transform:[1,0,0,1,40,90]}, {str:'1 PANEL RT 60W Mono 15 Years',transform:[1,0,0,1,0,91]}]);
+  assert.deepEqual(priceRow(lines[0]),{name:'PANEL RT 60W Mono',price:'20000',category:'Solar panel'});
+  assert.equal(priceRow('Inverter 1.5KW (24V)').price,'');
+  assert.equal(priceRow('Battery USD 700').price,'');
 });

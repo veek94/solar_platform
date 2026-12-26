@@ -29,9 +29,12 @@
     "node": "^24 || ^26"
   },
   "dependencies": {
+    "@tesseract.js-data/eng": "1.0.0",
     "nodemailer": "10.6.4",
     "pdf-lib": "1.17.1",
-    "pg": "^8.23.1"
+    "pdfjs-dist": "5.6.205",
+    "pg": "^8.23.1",
+    "tesseract.js": "7.0.0"
   },
   "devDependencies": {
     "eslint": "^10.16.0"

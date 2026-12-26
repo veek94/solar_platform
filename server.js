@@ -273,6 +273,19 @@ const mime = {
 };
 const publicFiles = new Set(['privacy.html', 'terms.html', 'landing.html', 'landing.js', 'platform-metrics.html', 'platform-metrics.js', 'platform-metrics.css', 'public-installer.html', 'public-installer.js', 'index.html', 'styles.css', 'journal-public-photos.css', 'action-feedback.css', 'action-feedback.js', 'payment-match.css', 'app.js', 'payment-match.js', 'sizing-core.js', 'shared/sizing.js', 'shared/sample-project.js', 'shared/utils.js', 'shared/supplier-csv.js', 'shared/today-queue.js', 'shared/catalog-validation.js', 'catalog-specs.js', 'quote-review.js', 'account-settings.js', 'startup.js', 'dashboard-greeting.js', 'catalog-restore.js', 'workspace-today.js', 'workspace-features.js', 'survey-engineering.js', 'survey-outbox.js', 'survey-outbox-core.js', 'peak-sun-hours.json', 'manifest.webmanifest', 'sunwise-icon.svg', 'service-worker.js', 'robots.txt']);
 publicFiles.add('catalog-pdf-worker.js');
+publicFiles.add('supplier-reader.js');
+const readerAssets = new Map([
+  ['reader/ocr.js', 'tesseract.js/dist/tesseract.esm.min.js'],
+  ['reader/worker.js', 'tesseract.js/dist/worker.min.js'],
+  ['reader/tesseract-core-lstm.wasm.js', 'tesseract.js-core/tesseract-core-lstm.wasm.js'],
+  ['reader/tesseract-core-simd-lstm.wasm.js', 'tesseract.js-core/tesseract-core-simd-lstm.wasm.js'],
+  ['reader/tesseract-core-relaxedsimd-lstm.wasm.js', 'tesseract.js-core/tesseract-core-relaxedsimd-lstm.wasm.js'],
+  ['reader/eng.traineddata.gz', '@tesseract.js-data/eng/4.0.0_best_int/eng.traineddata.gz'],
+  ['reader/openjpeg_nowasm_fallback.js', 'pdfjs-dist/wasm/openjpeg_nowasm_fallback.js'],
+  ['reader/pdf.js', 'pdfjs-dist/build/pdf.min.mjs'],
+  ['reader/pdf.worker.js', 'pdfjs-dist/build/pdf.worker.min.mjs']
+]);
+for (const asset of readerAssets.keys()) publicFiles.add(asset);
 publicFiles.add('vendor/pdf-lib.min.js');
 const dataDir = process.env.DATA_DIR ? path.resolve(process.env.DATA_DIR) : path.join(root, 'data');
 const storeFile = path.join(dataDir, 'store.json');
@@ -4317,12 +4330,16 @@ async function handleApi(req, res) {
           }
           const tokens = error.providerCode === 'rate_limit_exceeded' && error.providerType === 'tokens';
           const retry = error.providerRetryAfter;
-          const delay = retry >= 3600 ? `${Math.ceil(retry / 3600)} hour${retry > 3600 ? 's' : ''}`
-            : retry >= 60 ? `${Math.ceil(retry / 60)} minute${retry > 60 ? 's' : ''}` : `${retry} seconds`;
+          const minutes = Math.ceil(retry / 60);
+          const hours = Math.floor(minutes / 60);
+          const delay = retry < 60 ? `${retry} seconds` : [
+            hours && `${hours} hour${hours === 1 ? '' : 's'}`,
+            minutes % 60 && `${minutes % 60} minute${minutes % 60 === 1 ? '' : 's'}`
+          ].filter(Boolean).join(' ');
           const wait = retry ? `Try again in ${delay}.` : 'Wait before trying again.';
           return json(res, 503, {
             code: tokens ? 'catalog_token_limit' : 'provider_throttled',
-            error: tokens ? `The AI provider reached its token limit. ${wait} You can import a Sunwise supplier CSV on its own without AI.` : `The AI provider is limiting requests. ${wait}`,
+            error: tokens ? `The AI provider reached its token limit. ${wait} Use on-device reading for price lists or select only CSV files to continue without AI.` : `The AI provider is limiting requests. ${wait}`,
             ...(retry ? { retryAfterSeconds: retry } : {})
           }, retry ? { 'Retry-After': String(retry) } : {});
         }
@@ -4895,7 +4912,7 @@ const server = http.createServer((req, res) => {
   const publicPage = { '/': 'landing.html', '/workspace': 'index.html', '/workspace/': 'index.html', '/privacy': 'privacy.html', '/terms': 'terms.html' };
   const requested = /^\/i\/[a-z0-9]+(?:-[a-z0-9]+)*$/.test(pathname) ? 'public-installer.html' : pathname.startsWith('/customer/') ? 'index.html' : publicPage[pathname] || pathname.replace(/^\/+/, '');
   if (!publicFiles.has(requested)) { res.writeHead(404).end('Not found'); return; }
-  const file = path.resolve(root, requested === 'vendor/pdf-lib.min.js' ? 'node_modules/pdf-lib/dist/pdf-lib.min.js' : requested);
+  const file = path.resolve(root, readerAssets.has(requested) ? 'node_modules/' + readerAssets.get(requested) : requested === 'vendor/pdf-lib.min.js' ? 'node_modules/pdf-lib/dist/pdf-lib.min.js' : requested);
   const relative = path.relative(root, file);
   if (relative.startsWith('..') || path.isAbsolute(relative)) {
     res.writeHead(403).end('Forbidden');
@@ -4903,7 +4920,7 @@ const server = http.createServer((req, res) => {
   }
   fs.stat(file, (statError, stat) => {
     if (statError || !stat.isFile()) { res.writeHead(404).end('Not found'); return; }
-    const contentType = mime[path.extname(file)] || 'application/octet-stream';
+    const contentType = mime[path.extname(requested)] || 'application/octet-stream';
     const compressible = /^(text\/|application\/(?:javascript|manifest\+json))/.test(contentType) || contentType === 'image/svg+xml';
     const useGzip = compressible && /(?:^|,)\s*gzip\s*(?:,|$)/i.test(req.headers['accept-encoding'] || '');
     res.writeHead(200, {
@@ -4915,7 +4932,7 @@ const server = http.createServer((req, res) => {
       ...(compressible ? { 'Vary': 'Accept-Encoding' } : {}),
       ...(useGzip ? { 'Content-Encoding': 'gzip' } : {}),
       ...(pathname.startsWith('/customer/') || pathname === '/workspace' || pathname === '/workspace/' ? { 'X-Robots-Tag': 'noindex, nofollow, noarchive' } : {}),
-      'Content-Security-Policy': `default-src 'self'; script-src 'self' ${inlineJsonLdHashes()}; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com data:; img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'`,
+      'Content-Security-Policy': `default-src 'self'; script-src 'self' ${requested === 'reader/worker.js' ? "'wasm-unsafe-eval'" : ''} ${inlineJsonLdHashes()}; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com data:; img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'`,
       ...(production ? { 'Strict-Transport-Security': 'max-age=31536000; includeSubDomains' } : {}),
       'Cache-Control': path.basename(file) === 'service-worker.js' ? 'no-cache' : 'no-store'
     });

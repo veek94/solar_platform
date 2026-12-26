@@ -159,6 +159,9 @@ test('catalog import reports a retryable timeout without saving and succeeds whe
     assert.equal(throttled.code, 'catalog_token_limit');
     assert.equal(throttled.retryAfterSeconds, 17);
     assert.doesNotMatch(throttled.error, /quota|private/);
+    providerError.retry = '7460';
+    response = await submit(installerId);
+    assert.match((await response.json()).error, /2 hours 5 minutes/);
     providerError.retry = '86400';
     response = await submit(installerId);
     const daily = await response.json();

@@ -191,23 +191,12 @@
 
   async function openCatalogImportModal() {
     if (!apiMode) { toast('Catalog imports require a synced installer workspace.', true); return; }
+    let aiAvailable = false;
     try {
       const response = await fetch('/api/copilot/status', { credentials: 'same-origin', cache: 'no-store' });
-      if (!response.ok) throw new Error('Status request failed.');
-      const status = await response.json();
-      if (!status.configured) {
-        const reason = status.providerConfigured === false ? 'the AI provider'
-          : status.spendProtectionConfigured === false ? 'the daily AI budget and model rates'
-            : status.monthlySpendConfigured === false ? 'the monthly AI plan limits and model prices'
-              : 'the AI import settings';
-        openSupplierPriceImportModal(`For PDFs, images, Excel and Word files, the platform owner needs to check ${reason}. You can still import supplier prices from a CSV without AI.`);
-        return;
-      }
-    } catch {
-      openSupplierPriceImportModal('Could not check AI availability. You can still use the CSV preview when connected.');
-      return;
-    }
-    showModal('Import supplier files', 'Select price lists and technical datasheets together. Sunwise prepares one preview. Check for duplicate models across batches before applying changes.', `<form id="catalog-import-form"><label class="form-field"><span>Price lists and datasheets</span><input type="file" name="importFiles" multiple accept=".pdf,.jpg,.jpeg,.png,.webp,.xlsx,.docx,.csv,application/pdf,image/jpeg,image/png,image/webp"><small>Choose up to 8 PDF, JPG, JPEG, PNG, WebP, Excel (.xlsx), Word (.docx), or CSV files at once.</small></label><small class="auth-hint">Up to 64 MB total, with up to 24 MB per image or non-PDF file. Sunwise reads PDFs in page batches. If interrupted, retry in this window to resume or review the completed parts. Each request uses your AI allowance. Select only CSV files for free price imports up to 1 MB and 2,000 rows.</small><p role="status" aria-live="polite"></p><div data-csv-map></div><button type="button" class="button-secondary" data-review-partial-import hidden>Review completed items</button><label class="ai-data-consent"><input type="checkbox" name="consent" required><span>I approve sending these supplier files and their extracted text to the configured AI provider to prepare an import preview. To avoid duplicate extraction charges, identical requests may be cached for up to 24 hours in this encrypted workspace. Results are not applied to inventory unless I choose Apply. Catalog details such as purchase prices are confidential; review the privacy terms before continuing.</span></label><p class="notice">Review product names, sizes, extracted values, prices, and source documents before applying updates. Possible matches are marked for your confirmation.</p></form>`, '<button class="button-quiet" data-action="close-modal">Cancel</button><button class="button-primary" type="submit" form="catalog-import-form">Prepare import preview</button>', true);
+      aiAvailable = response.ok && (await response.json()).configured === true;
+    } catch { /* The local reader and CSV preview remain available. */ }
+    showModal('Import supplier files', 'Read price lists on this device or use AI for technical specifications.', `<form id="catalog-import-form" data-ai="${aiAvailable}"><label class="form-field"><span>Price lists and datasheets</span><input type="file" name="importFiles" multiple accept=".pdf,.jpg,.jpeg,.png,.webp,.xlsx,.docx,.csv,application/pdf,image/jpeg,image/png,image/webp"><small>Choose up to 8 PDF, JPG, JPEG, PNG, WebP, Excel (.xlsx), Word (.docx), or CSV files at once.</small></label><small class="auth-hint">Up to 64 MB total, with up to 24 MB per image or non-PDF file. Select images and PDFs together for free text recognition. Excel, Word and mixed formats require AI. Select only CSV files for free price imports up to 1 MB and 2,000 rows.</small><p role="status" aria-live="polite"></p><div data-csv-map></div><div hidden data-review-partial-import><button type="button" class="button-secondary">Review completed items</button></div><label class="ai-data-consent"><input type="checkbox" name="consent" required><span>I approve sending these supplier files and their extracted text to the configured AI provider to prepare an import preview. To avoid duplicate extraction charges, identical requests may be cached for up to 24 hours in this encrypted workspace. Results are not applied to inventory unless I choose Apply. Catalog details such as purchase prices are confidential; review the privacy terms before continuing.</span></label><p class="notice">Review product names, sizes, extracted values, prices, and source documents before applying updates. Possible matches are marked for your confirmation.</p></form>`, '<button class="button-quiet" data-action="close-modal">Cancel</button><button class="button-primary" type="submit" form="catalog-import-form">Prepare import preview</button>', true);
   }
   function previewSinglePdf(form, state, report) {
     const file = state.file;
@@ -293,7 +282,7 @@
       const response = await fetch('/api/catalog/import-preview', { method: 'POST', credentials: 'same-origin',
         headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ installerId, files: uploads, consent: true }) });
       const result = await response.json().catch(() => ({}));
-      if (!response.ok && group.length > 1 && (['catalog_preview_incomplete', 'catalog_preview_timeout', 'catalog_token_limit'].includes(result.code)
+      if (!response.ok && group.length > 1 && (['catalog_preview_incomplete', 'catalog_preview_timeout'].includes(result.code)
         || [400, 413, 422, 504].includes(response.status))) {
         const middle = Math.ceil(group.length / 2);
         batch.groups.splice(index, 1, group.slice(0, middle), group.slice(middle));
@@ -315,6 +304,64 @@
     checkForm();
     return completedCatalogPreview(batch);
   }
+
+  function readerOptions(files, aiAvailable) {
+    const pdf = files.some(f => /\.pdf$/i.test(f.name));
+    return `<label class="form-field"><span>How should Sunwise read these files?</span>
+      <select name="readerMode"><option value="local">Price list · on this device (free)</option>
+      ${aiAvailable ? '<option value="ai">Technical data and prices · AI</option>' : ''}</select></label>
+      <div data-reader-help><p>Check the text and prices before saving. Your files stay on this device. The first use downloads the reader.</p>
+      ${pdf ? '<label class="form-field">First PDF page<input name="readerStart" type="number" min="1" value="1"></label><label class="form-field">Last page (up to 10 pages per PDF)<input name="readerEnd" type="number" min="1" placeholder="Up to 10 pages"></label>' : ''}</div>`;
+  }
+
+  function showReadPrices({rows,skipped}, installerId) {
+    const categories = ['Inverter','Battery','Solar panel','Controller','Cable','Breaker','Protection','Accessories','Mounting hardware','Other'];
+    const line = (row,i) => `<section class="notice" style="background:white;color:inherit;border:1px solid #dde6df;overflow-wrap:anywhere">
+      <small>${esc(row.source)} · ${esc(row.raw)}</small>
+      <label class="form-field">Model or item<input name="product-${i}" maxlength="120" value="${esc(row.name)}"></label>
+      <label class="form-field">Purchase cost (₦)<input name="cost-${i}" inputmode="decimal" value="${esc(row.price)}"></label>
+      <label class="form-field">Category<select name="kind-${i}"><option value="">Choose category</option>${categories.map(c => '<option' + (c===row.category?' selected':'') + '>'+c+'</option>').join('')}</select></label>
+      <label><input type="checkbox" name="verified" value="${i}"> Include this checked price</label></section>`;
+    const priced = [], other = [];
+    rows.forEach((row,i) => (row.price ? priced : other).push(line(row,i)));
+    showModal('Check scanned prices', `${priced.length} possible prices in ${rows.length} lines. Check model numbers and amounts against the original.`,
+      `<form id="reader-review" data-owner="${esc(installerId)}">${skipped.map(s=>'<p class="notice">'+esc(s)+'</p>').join('')}
+       <label class="form-field">Brand or supplier for these items<input required name="brand" maxlength="120"></label>
+       <label class="form-field">Price effective date<input required type="date" name="validFrom"></label>
+       <p>Only checked rows go to Sunwise for a purchase cost preview. New items stay on order.</p>
+       ${priced.join('')}${other.length ? '<details'+(priced.length?'':' open')+'><summary>Other lines · '+other.length+' (enter any missing prices)</summary>'+other.join('')+'</details>' : ''}
+       </form>`, '<button class="button-quiet" data-action="back-modal">Back</button><button class="button-primary" type="submit" form="reader-review">Preview checked prices</button>', true);
+  }
+  document.addEventListener('submit', async event => {
+      const form = event.target;
+      if (form.id !== 'reader-review') return;
+      event.preventDefault();
+      if (form.busy || String(activeInstaller?.id) !== form.dataset.owner) return;
+      const data = new FormData(form), selected = [];
+      for (const i of data.getAll('verified')) {
+        const name = data.get('product-'+i).trim(), cost = data.get('cost-'+i).trim(), kind = data.get('kind-'+i);
+        if (!name || !cost || !kind) {
+          form.elements[(!name?'product-':!cost?'cost-':'kind-')+i].focus();
+          toast('Check the item name, price and category for each selected row.',true);
+          return;
+        }
+        selected.push([name,cost,data.get('brand').trim(),kind,data.get('validFrom'),name,'Scanned from '+form.elements['product-'+i].closest('section').querySelector('small').textContent]);
+      }
+      if (!selected.length) { toast('Check at least one price to preview.',true); return; }
+      // The modal back stack restores markup. Keep corrections when returning from the preview.
+      for (const field of form.elements) {
+        if (field.type === 'checkbox') field.defaultChecked = field.checked;
+        else if (field.options) for (const option of field.options) option.defaultSelected = option.selected;
+        else field.defaultValue = field.value;
+      }
+      form.busy = true;
+      try {
+        const columns = {name:0,price_ngn:1,brand:2,kind:3,valid_from:4,sku:5,review_note:6};
+        await previewSupplierCsv(window.SunwiseSupplierCsv.combine([{headers:Object.keys(columns),columns,rows:selected}]), form);
+      } catch (error) { toast(error.message,true); }
+      finally { form.busy = false; }
+  });
+
 
   function supplierCsv(files) {
     return files.length && files.every(file => /\.csv$/i.test(file.name));
@@ -368,10 +415,24 @@
       consent.required = enabled;
       consent.closest('label').style.display = enabled ? '' : 'none';
     }
-    useAI(!local);
+    const available = form.dataset?.ai !== 'false';
+    useAI(!local && available);
     status.textContent = '';
+    if (partial) partial.onclick = null;
+    if (files.length && files.every(f=>/\.(jpe?g|png|webp|pdf)$/i.test(f.name))) {
+      box.innerHTML = readerOptions(files,available);
+      const mode = form.elements.readerMode;
+      mode.onchange = () => {
+        useAI(mode.value === 'ai');
+        box.querySelector('[data-reader-help]').hidden = mode.value === 'ai';
+        status.textContent = '';
+      };
+      mode.onchange();
+      return;
+    }
+    if (!available && !local && files.length) status.textContent = 'AI is unavailable. Choose only images and PDFs or only CSV files.';
     if (!local) return;
-    if (consent) {
+    if (consent && available) {
       box.innerHTML = '<label><input type="checkbox" name="csvAI"> Use AI for technical specifications instead</label><div data-fields></div>';
       form.elements.csvAI.onchange = () => {
         useAI(form.elements.csvAI.checked);
@@ -383,7 +444,7 @@
       if (files.length > 8 || files.reduce((sum,f) => sum + f.size,0) > 1000000) throw new Error('For free price imports, select up to 8 CSV files totalling 1 MB or less.');
       const sheets = await Promise.all(files.map(async f => ({ ...window.SunwiseSupplierCsv.inspect(await f.text()), filename: f.name })));
       if (form.csvSelection !== selection) return;
-      const fields = consent ? box.querySelector('[data-fields]') : box;
+      const fields = consent && available ? box.querySelector('[data-fields]') : box;
       fields.innerHTML = sheets.map(mappingMarkup).join('');
       for (const select of fields.querySelectorAll('[data-column]')) {
         const fixed = fields.querySelector('[data-fixed="' + select.dataset.column + '"]');
@@ -404,6 +465,7 @@
   async function previewSupplierCsv(csv, form) {
     await syncQueue;
     if (!form.isConnected) return;
+    if (form.id === 'reader-review' && String(activeInstaller?.id) !== form.dataset.owner) throw new Error('Reopen the inventory in your account.');
     const response = await fetch('/api/catalog/prices/import-preview', { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ csv }) });
     const result = await response.json();
     if (!response.ok) throw new Error(result.error || 'Could not read the supplier CSV.');
@@ -651,15 +713,41 @@
       form.elements.importFiles.disabled = form.elements.consent.disabled = true;
       const progress = form.querySelector('[role="status"]');
       const partialButton = form.querySelector('[data-review-partial-import]');
-      if (partialButton) partialButton.hidden = true;
+      if (partialButton) { partialButton.hidden = true; partialButton.onclick = null; }
       const report = message => { progress.textContent = message; };
       const finish = SunwiseFeedback.beginButton(button, 'Preparing preview…');
       try {
+        if (form.elements.readerMode?.value === 'local') {
+          const installerId = activeInstaller.id;
+          const first = Number(form.elements.readerStart?.value || 1), last = Number(form.elements.readerEnd?.value || 0);
+          if (!Number.isInteger(first) || first < 1 || !Number.isInteger(last) || (last && (last < first || last-first >= 10))) throw new Error('Select up to 10 consecutive pages.');
+          const current = () => form.isConnected && installerId === activeInstaller?.id;
+          let stop = false;
+          const pause = document.createElement('button');
+          pause.type = 'button';
+          pause.className = 'button-secondary';
+          pause.textContent = 'Review after this page';
+          pause.onclick = () => { stop = true; pause.disabled = true; pause.textContent = 'Finishing this page…'; };
+          if (selectedFiles.length > 1 || form.elements.readerStart) progress.after(pause);
+          const controls = [...form.querySelectorAll('[data-csv-map] input, [data-csv-map] select')];
+          controls.forEach(field => { field.disabled = true; });
+          let scan;
+          try {
+            scan = await window.SunwiseReader.read(selectedFiles, report, current, first, last, () => stop);
+          } finally {
+            pause.remove();
+            controls.forEach(field => { field.disabled = false; });
+          }
+          if (current()) showReadPrices(scan,installerId);
+          return;
+        }
         const csv = supplierCsv(selectedFiles) && !form.elements.csvAI?.checked ? mappedPrices(form) : null;
         if (csv) { await previewSupplierCsv(csv, form); return; }
+        if (form.dataset?.ai === 'false') throw new Error('Choose only images and PDFs or only CSV files to import without AI.');
         if (!form.elements.consent.checked) { report('Confirm the AI data notice to continue.'); return; }
         const result = await previewCatalogSelection(form, selectedFiles, report);
         if (!form.isConnected) return;
+        if (!result.items.length) throw new Error(result.skipped.join(' ') || 'No items were extracted. Try on-device reading for price lists.');
         showCatalogPreview(result);
       } catch (error) {
         if (!form.isConnected) return;
@@ -674,6 +762,7 @@
           partialButton.hidden = false;
           partialButton.onclick = () => {
             if (form.isConnected && !form.importBusy && batch.installerId === activeInstaller?.id) {
+              partialButton.hidden = true;
               showCatalogPreview(completed, `Import paused at ${target || 'the next unread file'}.`);
             }
           };
