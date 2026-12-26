@@ -138,7 +138,7 @@ test('WhatsApp webhook verifies Meta callbacks, saves only verified senders once
       const correction = input.includes('use the freezers for 7 hours a day');
       const output = formatName === 'sunwise_whatsapp_command' ? generatedCommand : correction
         ? { ...generatedSizingDraft, appliances: [{ ...generatedSizingDraft.appliances[0], hoursPerDay: 7 }] }
-        : sizingConversation ? generatedSizingDraft : generatedDraft;
+        : sizingConversation ? { ...generatedSizingDraft, appliances: [{ ...generatedSizingDraft.appliances[0], backupHours: null }] } : generatedDraft;
       res.end(JSON.stringify({ status: 'completed', output_text: JSON.stringify(output) }));
     });
   });
@@ -725,14 +725,18 @@ test('WhatsApp webhook verifies Meta callbacks, saves only verified senders once
     assert.doesNotMatch(extractedConversation, /Amina Yusuf|\+2348010001122|10 Test Road/, 'customer details are not sent to AI sizing extraction');
     const surveyReviewReply = outboundTexts.find(text => text.includes(`${url}/workspace#whatsapp-draft=${automaticMessageId}`));
     assert.ok(surveyReviewReply);
-    assert.ok(surveyReviewReply.includes(`${url}/workspace#whatsapp-draft=${automaticMessageId}`));
-    assert.match(surveyReviewReply, /Preliminary sizing:/);
-    assert.match(surveyReviewReply, /installer review required/i);
-    assert.match(surveyReviewReply, /kWp solar/);
-    assert.match(surveyReviewReply, /Selected panels: 2\.2 kWp/);
-    assert.match(surveyReviewReply, /What is the selling price per unit for item 3, Panel 550 W/);
-    assert.doesNotMatch(surveyReviewReply, /78,000|APPROVE QUOTE/, 'missing sell prices must not be filled from purchase costs');
+    assert.match(surveyReviewReply, /backup hours/);
     const quoteMessage = (number, body) => postWebhook(makePayload(`wamid.guided-quotation-${number}`, verifiedPhone.slice(1), '1234567890', body));
+    const callsBeforeAnswer = providerGenerationCount;
+    assert.equal((await quoteMessage(11, '6 hours')).status, 200);
+    assert.equal(providerGenerationCount, callsBeforeAnswer, 'short backup-hours replies are applied without another AI extraction');
+    const sizedReply = outboundTexts.at(-1);
+    assert.match(sizedReply, /Preliminary sizing:/);
+    assert.match(sizedReply, /installer review required/i);
+    assert.match(sizedReply, /kWp solar/);
+    assert.match(sizedReply, /Selected panels: 2\.2 kWp/);
+    assert.match(sizedReply, /What is the selling price per unit for item 3, Panel 550 W/);
+    assert.doesNotMatch(sizedReply, /78,000|APPROVE QUOTE/, 'missing sell prices must not be filled from purchase costs');
     assert.equal((await quoteMessage(1, 'Approve quote')).status, 200);
     assert.equal(outboundDocuments.length, 0, 'an incomplete price cannot be approved');
     assert.equal((await quoteMessage(2, '₦85,000')).status, 200);

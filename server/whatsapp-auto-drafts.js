@@ -150,6 +150,7 @@ function createWhatsAppAutoDraftWorker({
             sourceMessageIds, customerDetails: job.customerDetails || null,
             quoteIntake: job.quoteIntake === true, quoteCorrection: job.quoteCorrection || null,
             previousQuoteRef: job.previousQuoteRef || null, quoteInstallation: job.quoteInstallation,
+            backupAnswer: sourceItems.find(entry => entry.id === job.backupAnswerId)?.message,
             messages: sourceItems.map(entry => ({ id: entry.id, receivedAt: entry.receivedAt, message: entry.message }))
           };
         }

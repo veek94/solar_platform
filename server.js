@@ -39,7 +39,7 @@ const {
   createWhatsAppAutoDraftWorker
 } = require('./server/whatsapp-auto-drafts');
 const {
-  createQuoteConversation, quoteRef, quotationText, handleQuoteReply, approvedQuote, parseQuoteSiteDetails, siteDetailsHelp
+  createQuoteConversation, quoteRef, quotationText, handleQuoteReply, approvedQuote, parseQuoteSiteDetails, siteDetailsHelp, fillSingleBackupAnswer
 } = require('./server/whatsapp-quote');
 const { renderWhatsAppQuotePdf } = require('./server/whatsapp-quote-pdf');
 const {
@@ -1754,7 +1754,7 @@ function calculateWhatsAppSurveyDesign(draft) {
   return { sizing, design };
 }
 
-async function extractWhatsAppSurveyDraft(entries, installerId, customerDetails = null, projects = [], revision = null) {
+async function extractWhatsAppSurveyDraft(entries, installerId, customerDetails = null, projects = [], revision = null, backupAnswer = null) {
   const rate = await takeAiRateLimit(installerId, 10, `whatsapp-ai:installer:${installerId}`);
   if (!rate.allowed) throw Object.assign(new Error('WhatsApp AI draft rate limit reached.'), { providerStatus: 429 });
   const orderedEntries = [...entries].sort((left, right) => Date.parse(left.receivedAt || '') - Date.parse(right.receivedAt || ''));
@@ -1770,6 +1770,7 @@ async function extractWhatsAppSurveyDraft(entries, installerId, customerDetails 
     address: revision ? customerDetails.address : customerDetails?.address || generated.address
   });
   const { draft, wattageDefaults } = applyPriorSurveyWattageDefaults(normalizedDraft, projects);
+  fillSingleBackupAnswer(draft, backupAnswer);
   return { draft, missing: surveyDraftMissingFields(draft), ...calculateWhatsAppSurveyDesign(draft), wattageDefaults };
 }
 const whatsappAutoDraftWorker = createWhatsAppAutoDraftWorker({
@@ -1786,7 +1787,7 @@ const whatsappAutoDraftWorker = createWhatsAppAutoDraftWorker({
     }
     return extractWhatsAppSurveyDraft(job.messages?.length
       ? job.messages : [{ id: job.messageId, receivedAt: job.receivedAt, message: job.message }],
-    job.installerId, job.customerDetails, account?.workspace?.projects || []);
+    job.installerId, job.customerDetails, account?.workspace?.projects || [], null, job.backupAnswer);
   },
   sendReply: async ({ installerId, phone, messageId, leaseId, draft, sizing, design, wattageDefaults, quoteIntake, previousQuoteRef, customerDetails, quoteInstallation }) => {
     const reviewUrl = new URL(`/workspace#whatsapp-draft=${encodeURIComponent(messageId)}`, publicOrigin).href;
@@ -2197,6 +2198,7 @@ async function handleWhatsAppWebhook(req, res) {
               inboxItem.autoSurveyDraft.customerDetails = customerDetails;
               inboxItem.autoSurveyDraft.quoteIntake = true;
               inboxItem.autoSurveyDraft.quoteInstallation = intake.installation;
+              inboxItem.autoSurveyDraft.backupAnswerId = intake.backupAnswerId;
               installer.whatsappAiConsent.quoteRequestId = inboxItem.id;
             }
             delete installer.whatsappAiConsent.surveyIntake;
@@ -2205,6 +2207,7 @@ async function handleWhatsAppWebhook(req, res) {
             installer.whatsappAiConsent.surveyIntake = intake;
             intakePrompt = 'Please tell me what appliances you want to power first. You can include quantity, watts, and daily hours if known.';
           } else {
+            if (intake.stage === 'backup') intake.backupAnswerId = inboxItem.id;
             intake.stage = intake.stage === 'loads' ? 'backup' : intake.stage === 'backup' ? 'location' : 'customer';
             installer.whatsappAiConsent.surveyIntake = intake;
             intakePrompt = intake.stage === 'customer'

@@ -127,13 +127,39 @@ function modelKey(value) {
   return text(value).toLowerCase();
 }
 
-function nextMissingSurveyDetail(draft) {
-  if (!draft.appliances.length) return 'What appliances should the system power?';
-  for (const row of draft.appliances) {
+function missingApplianceField(draft) {
+  for (const [index, row] of draft.appliances.entries()) {
     for (const [key, label] of [['qty', 'quantity'], ['watts', 'wattage per unit'], ['hoursPerDay', 'daily hours'], ['backupHours', 'backup hours (0 if it stays off)']]) {
-      if (row[key] == null) return `What is the ${label} for ${text(row.name, 80)}?`;
+      if (row[key] == null) return { index, key, label };
     }
   }
+  return null;
+}
+
+function applianceAnswer(key, input) {
+  const unit = key === 'watts' ? 'w|watts?' : key === 'qty' ? 'units?' : 'h|hrs?|hours?';
+  const match = new RegExp(`^(\\d+(?:\\.\\d+)?)\\s*(?:${unit})?\\s*[.!]?$`, 'i').exec(input.trim());
+  if (!match) return null;
+  const value = Number(match[1]);
+  if (key === 'qty') return Number.isInteger(value) && value >= 1 && value <= 10_000 ? value : null;
+  if (key === 'watts') return value >= 1 && value <= 1_000_000 ? value : null;
+  return value >= 0 && value <= 24 ? value : null;
+}
+
+function fillSingleBackupAnswer(draft, input) {
+  if (!input || draft.appliances.length !== 1) return;
+  const [row] = draft.appliances;
+  if (row.backupHours != null) return;
+  const answer = /^(\d{1,5})\s+([\p{L}][\p{L} -]*?)(?:\s*,\s*|\s+for\s+|\s+)(\d.*)$/iu.exec(input.trim());
+  const loadName = value => value.trim().toLowerCase().replace(/s$/, '');
+  if (!answer || Number(answer[1]) !== row.qty || loadName(answer[2]) !== loadName(row.name)) return;
+  row.backupHours = applianceAnswer('backupHours', answer[3]);
+}
+
+function nextMissingSurveyDetail(draft) {
+  if (!draft.appliances.length) return 'What appliances should the system power?';
+  const missing = missingApplianceField(draft);
+  if (missing) return `What should I use for ${text(draft.appliances[missing.index].name, 80)} — ${missing.label}?`;
   if (!draft.state) return 'Which Nigerian state is the site in?';
   return 'Please confirm the site state and the appliance details so I can calculate the sizes.';
 }
@@ -203,6 +229,17 @@ function handleQuoteReply(quote, installer, message, customerParser) {
     if (!quote.lines.some(line => !core.includes(line.category))) return { text: 'Add the installation items you reviewed, or reply EQUIPMENT ONLY to quote the listed equipment.' };
     quote.scope = 'Supply and services as itemized. Work and equipment not listed are excluded.';
   } else if (/^change\s+\S/i.test(input) || (!quote.sizing && !/^approve\b/i.test(input))) {
+    const missing = !quote.sizing && missingApplianceField(quote.draft);
+    if (missing) {
+      const value = applianceAnswer(missing.key, input);
+      if (value !== null) {
+        quote.draft.appliances[missing.index][missing.key] = value;
+        return { rebuild: true };
+      }
+      if (/^\d+(?:\.\d+)?\s*(?:[a-z]+)?[.!]?$/i.test(input)) {
+        return { text: `That value is outside the supported range or uses the wrong unit. ${nextMissingSurveyDetail(quote.draft)}` };
+      }
+    }
     return { revise: input.replace(/^change\s+/i, '') };
   } else {
     const swap = /^swap\s+(\d{1,2})\s+to\s+(.+)$/i.exec(input);
@@ -259,5 +296,5 @@ function approvedQuote(quote, installer, now) {
 
 module.exports = {
   naira, createQuoteConversation, quoteRef, quotationText, handleQuoteReply, approvedQuote,
-  parseQuoteSiteDetails, siteDetailsHelp
+  parseQuoteSiteDetails, siteDetailsHelp, fillSingleBackupAnswer
 };
