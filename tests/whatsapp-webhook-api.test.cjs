@@ -805,6 +805,41 @@ test('WhatsApp webhook verifies Meta callbacks, saves only verified senders once
     assert.equal(saved.design.installation.acCableRunM, 8);
     assert.equal(quoteWorkspace.workspace.invoices.length, 0);
 
+    assert.equal(saved.backupWindow, null);
+    // The command-review fixture predates sizing and has no peak sun-hours value.
+    // Supply one so the workspace save can exercise the WhatsApp project regression.
+    for (const project of quoteWorkspace.workspace.projects) {
+      if (project !== saved) project.psh = saved.psh;
+    }
+    const saveWorkspace = baseVersion => fetch(`${url}/api/workspace`, {
+      method: 'PUT', headers: requestHeaders,
+      body: JSON.stringify({ workspace: quoteWorkspace.workspace, baseVersion })
+    });
+    // Reproduce a quote edit made against a project saved by the older WhatsApp flow.
+    saved.backupWindow = { start: null, end: null };
+    saved.items[0].price += 1000;
+    let response = await saveWorkspace(quoteWorkspace.version);
+    assert.equal(response.status, 200, await response.text());
+    const updatedWorkspace = await fetch(`${url}/api/workspace`, { headers: cookie }).then(result => result.json());
+    const updatedProject = updatedWorkspace.workspace.projects.find(p => p.id === saved.id);
+    assert.equal(updatedProject.items[0].price, saved.items[0].price);
+    assert.equal(updatedProject.backupWindow, null);
+    assert.deepEqual(updatedProject.designAssumptions.backupWindow, { start: 0, end: 24 });
+    assert.equal(updatedProject.appliances[0].backupHours, saved.appliances[0].backupHours);
+
+    saved.backupWindow = { start: 22, end: 6 };
+    response = await saveWorkspace(updatedWorkspace.version);
+    assert.equal(response.status, 200, await response.text());
+    const overnightWorkspace = await fetch(`${url}/api/workspace`, { headers: cookie }).then(result => result.json());
+    assert.deepEqual(overnightWorkspace.workspace.projects.find(p => p.id === saved.id).designAssumptions.backupWindow,
+      { start: 22, end: 6 });
+
+    saved.backupWindow = { start: 25, end: 6 };
+    response = await saveWorkspace(overnightWorkspace.version);
+    assert.equal(response.status, 422);
+    assert.match((await response.json()).error, /window.start/);
+
+
     failNextSurveyReply = true;
     const freshMessage = await postWebhook(makePayload('wamid.second-guided-quote-greeting', verifiedPhone.slice(1), '1234567890', 'Hi'));
     assert.equal(freshMessage.status, 200);

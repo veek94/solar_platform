@@ -859,6 +859,14 @@ function validateSupplierDraftQuoteLines(workspace) {
   }
   return '';
 }
+// WhatsApp drafts use null endpoints when the installer did not give a complete schedule.
+function projectBackupWindow(window) {
+  if (!window || typeof window !== 'object' || Array.isArray(window)) return window;
+  const { start, end } = window;
+  const validHour = (hour, max) => hour === null || (Number.isInteger(hour) && hour >= 0 && hour <= max);
+  return (start === null || end === null) && validHour(start, 23) && validHour(end, 24) ? null : window;
+}
+
 function recalculateWorkspaceDesigns(workspace) {
   const result = structuredClone(workspace);
   for (const project of result.projects) {
@@ -866,16 +874,21 @@ function recalculateWorkspaceDesigns(workspace) {
     const suppliedInstallation = project.design?.installation;
     const params = { ...DEFAULT_SIZING_PARAMS, ...(project.designParams || {}) };
     const psh = Number(project.psh);
+    if (project.backupWindow != null) project.backupWindow = projectBackupWindow(project.backupWindow);
+    const window = project.backupWindow || {
+      start: 0,
+      end: project.surveyMode === 'aggregate' ? Number(project.aggregateLoad?.backupHours) || 24 : 24
+    };
     try {
       if (project.surveyMode === 'aggregate' && project.aggregateLoad) {
         project.design = calculateSharedAggregateDesign(project.aggregateLoad, psh, params, {
-          window: project.backupWindow || { start: 0, end: Number(project.aggregateLoad.backupHours) || 24 },
+          window,
           profile: project.loadProfile,
           offGrid: true
         });
       } else if (Array.isArray(project.appliances) && project.appliances.length) {
         project.design = calculateSharedDesign(project.appliances, psh, params, {
-          window: project.backupWindow || { start: 0, end: 24 },
+          window,
           profile: project.loadProfile,
           offGrid: true
         });
@@ -909,7 +922,7 @@ function recalculateWorkspaceDesigns(workspace) {
           pshSource: project.pshSource,
           pshVerified: project.pshVerified,
           designParams: params,
-          backupWindow: project.backupWindow || { start: 0, end: 24 },
+          backupWindow: window,
           loadProfile: project.loadProfile || { night: 0.25, day: 0.5, evening: 0.25 }
         };
         project.design.assumptionsSnapshot = structuredClone(project.designAssumptions);
@@ -1758,8 +1771,7 @@ function calculateWhatsAppSurveyDesign(draft) {
           backupHours: item.backupHours, isMotor: surgeMult > 1, surgeMult: surgeMult > 1 ? surgeMult : 1 };
       });
       design = calculateSharedDesign(appliances, Number(solarResource.design), DEFAULT_SIZING_PARAMS, {
-        window: Number.isInteger(draft.backupWindow?.start) && Number.isInteger(draft.backupWindow?.end)
-          ? draft.backupWindow : { start: 0, end: 24 }, offGrid: true
+        window: projectBackupWindow(draft.backupWindow) || { start: 0, end: 24 }, offGrid: true
       });
       sizing = { energy: design.energy, backupEnergy: design.backupEnergy, peak: design.peak,
         inverter: design.inverter, battery: design.battery, pv: design.pv,
@@ -1939,7 +1951,7 @@ function saveChatProject(data, installer, quote, pricing) {
     status: quote.scope && !quote.missingModels.length && !items.some(item => item.pricePending)
       && (!quote.panelChoice || quote.panelChoice.chosen) ? 'Quote ready' : 'Quote draft',
     quoteRevision: quote.revision, quoteScope: quote.scope, items, psh: sizing.psh,
-    designParams: { ...DEFAULT_SIZING_PARAMS }, backupWindow: draft.backupWindow || { start: 0, end: 24 },
+    designParams: { ...DEFAULT_SIZING_PARAMS }, backupWindow: projectBackupWindow(draft.backupWindow) ?? null,
     appliances: draft.appliances.map(row => {
       const surgeMult = Math.max(1, inferredSurgeMultiplier(row.name) || 1);
       return { name: row.name, qty: row.qty, watts: row.watts, hours: row.hoursPerDay,
