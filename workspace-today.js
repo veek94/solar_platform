@@ -337,39 +337,99 @@
     }
   }
 
-  function openWhatsAppPhoneLink() {
+  function renderWhatsAppSetup(slot, data) {
+    const { state, smsAvailable, phoneHint, displayNumber } = data;
+    const number = displayNumber === '+2349113391992' ? '+234 911 339 1992' : displayNumber;
+    const chat = /^\+[1-9]\d{7,14}$/.test(displayNumber || '')
+      ? 'https://wa.me/' + displayNumber.slice(1) + '?text=' + encodeURIComponent('Hi Sunwise') : '';
+    const openChat = chat
+      ? `<a class="button-primary" href="${esc(chat)}" target="_blank" rel="noopener noreferrer">Open WhatsApp</a>` : '';
+    const refresh = '<button type="button" class="button-secondary" data-action="refresh-whatsapp-setup">Check connection</button>';
+    const settings = '<button type="button" class="button-secondary" data-action="account-settings">Open account settings</button>';
+    const details = {
+      'verify-account': ['Finish account verification to connect WhatsApp.', settings],
+      'verify-phone': ['Verify the number you use to send WhatsApp messages. Sunwise will send you an SMS code.',
+        smsAvailable ? '<button type="button" class="button-primary" data-action="verify-whatsapp-phone">Verify my number</button>' : settings],
+      relink: ['Confirm by SMS that messages from your verified number should go to this workspace.',
+        smsAvailable ? '<button type="button" class="button-primary" data-action="link-whatsapp-phone">Link WhatsApp here</button>' : settings],
+      'send-message': [`Open the chat with ${esc(number)} and send “Hi Sunwise” from your verified number ending in ${esc(phoneHint)}. This card updates when Sunwise receives it.`, openChat + refresh],
+      connected: [`Sunwise received a message from your verified number ending in ${esc(phoneHint)}. Open WhatsApp to start a survey.`, openChat + '<button type="button" class="button-secondary" data-view="today">View messages</button>'],
+      unavailable: ['The WhatsApp connection is temporarily unavailable. Try again later.', refresh]
+    }[state];
+    if (!details) return;
+    const [description, actions] = details;
+    slot.innerHTML = `<h2 id="whatsapp-setup-title">${state === 'connected' ? 'WhatsApp connected' : 'Set up WhatsApp'}</h2>
+      <p>${state === 'verify-phone' && !smsAvailable ? 'SMS verification is temporarily unavailable. You can check your phone settings.' : description}</p>
+      <div class="inline-actions whatsapp-setup-actions">${actions}</div>`;
+  }
+
+  let whatsappSetupRequest = null;
+  async function refreshWhatsAppSetup() {
+    const slot = document.querySelector('#whatsapp-setup');
+    if (!slot || currentView !== 'home' || !activeInstaller || !apiMode || portalMode || document.hidden) return;
+    if (whatsappSetupRequest === slot) return;
+    whatsappSetupRequest = slot;
+    const installerId = activeInstaller.id;
+    const current = () => activeInstaller?.id === installerId && document.querySelector('#whatsapp-setup') === slot;
+    try {
+      const response = await fetch('/api/whatsapp/setup', { credentials: 'same-origin', cache: 'no-store' });
+      if (!response.ok) throw new Error('Setup status unavailable');
+      const data = await response.json();
+      if (!current()) return;
+      const signature = JSON.stringify(data);
+      if (slot.dataset.setupStatus !== signature) {
+        renderWhatsAppSetup(slot, data);
+        slot.dataset.setupStatus = signature;
+      }
+      slot.dataset.awaitingMessage = String(data.state === 'send-message');
+    } catch {
+      if (current() && !slot.dataset.setupStatus) renderWhatsAppSetup(slot, { state: 'unavailable' });
+    } finally {
+      if (whatsappSetupRequest === slot) whatsappSetupRequest = null;
+    }
+  }
+
+  function openWhatsAppPhoneLink(verify = false) {
     if (!activeInstaller) return;
     const installerId = activeInstaller.id;
-    showModal('Link WhatsApp here', 'Confirm by SMS to send new WhatsApp messages to this workspace.', `
-      <p>Sunwise texts a code to the verified business phone on this account. Messages already saved in another workspace stay there.</p>
+    const kind = verify ? 'phone' : 'whatsapp-link';
+    const prompt = verify ? 'Enter the number you use to send WhatsApp messages.'
+      : 'Sunwise texts a code to your verified business phone. Previous messages remain in their original workspace.';
+    showModal(verify ? 'Verify your WhatsApp number' : 'Link WhatsApp here', prompt, `
       <form id="whatsapp-phone-link-form">
+        ${verify ? `<label class="form-field"><span>WhatsApp phone number</span>
+          <input name="phone" type="tel" autocomplete="tel" required placeholder="+234..." value="${esc(activeInstaller.businessProfile?.phone || '')}"></label>` : ''}
         <button type="button" class="button-secondary" name="sendCode">Send SMS code</button>
         <div class="whatsapp-phone-link-code" hidden>
           <label class="form-field"><span>Six-digit code</span><input name="code" type="text" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" required disabled></label>
-          <button type="submit" class="button-primary">Confirm WhatsApp link</button>
+          <button type="submit" class="button-primary">${verify ? 'Verify number' : 'Confirm WhatsApp link'}</button>
         </div>
         <p role="status" aria-live="polite"></p>
       </form>`);
     const form = document.querySelector('#whatsapp-phone-link-form');
-    const send = form.elements.sendCode, code = form.elements.code;
+    const { sendCode: send, code, phone } = form.elements;
     const confirm = form.querySelector('button[type="submit"]');
     const status = form.querySelector('[role="status"]');
     const isCurrent = () => form.isConnected && activeInstaller?.id === installerId;
-    async function link(operation, body) {
+    async function link(operation) {
       if (!isCurrent() || send.disabled) return;
+      if (phone && !phone.reportValidity()) return;
+      const body = { ...(phone ? { phone: phone.value } : {}), ...(operation === 'confirm' ? { code: code.value } : {}) };
       send.disabled = confirm.disabled = true;
-      status.textContent = operation === 'request' ? 'Sending code…' : 'Confirming link…';
+      if (phone) phone.readOnly = true;
+      status.textContent = operation === 'request' ? 'Sending code…' : 'Confirming number…';
       try {
-        const response = await fetch(`/api/account/verification/whatsapp-link/${operation}`, {
+        const response = await fetch(`/api/account/verification/${kind}/${operation}`, {
           method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body)
         });
         const result = await response.json().catch(() => ({}));
         if (!isCurrent()) return;
-        if (!response.ok) throw new Error(result.error || 'Could not link WhatsApp. Please try again.');
+        if (!response.ok) throw new Error(result.error || 'Could not verify the number. Please try again.');
         if (operation === 'confirm') {
+          if (verify) Object.assign(activeInstaller, { businessProfile: result.businessProfile, contactVerification: result.contactVerification });
           closeModal();
-          toast('WhatsApp is linked to this workspace.');
-          await refreshWhatsAppInbox();
+          toast(verify ? 'Phone verified. Open WhatsApp to send a test message.' : 'Phone linked. Open WhatsApp to send a test message.');
+          await Promise.all([refreshWhatsAppSetup(), refreshWhatsAppInbox()]);
           return;
         }
         status.textContent = result.message;
@@ -381,18 +441,26 @@
       } catch (error) {
         if (isCurrent()) status.textContent = error.message;
       } finally {
-        if (isCurrent()) send.disabled = confirm.disabled = false;
+        if (isCurrent()) {
+          send.disabled = confirm.disabled = false;
+          if (phone) phone.readOnly = false;
+        }
       }
     }
-    send.addEventListener('click', () => link('request', {}));
+    send.addEventListener('click', () => link('request'));
     form.addEventListener('submit', event => {
       event.preventDefault();
-      if (!code.disabled) link('confirm', { code: code.value });
+      if (!code.disabled) link('confirm');
     });
   }
 
   window.SunwiseAppHandlers.extend('render', next => function (...args) {
     const result = next(...args);
+    if (currentView === 'home' && activeInstaller && apiMode && !portalMode) {
+      document.querySelector('#app-content .stats-grid')?.insertAdjacentHTML('beforebegin',
+        '<section id="whatsapp-setup" class="panel whatsapp-setup" aria-labelledby="whatsapp-setup-title" aria-live="polite"><h2 id="whatsapp-setup-title">Set up WhatsApp</h2><p>Checking your connection…</p></section>');
+      refreshWhatsAppSetup();
+    }
     if (currentView === 'today' && !portalMode) {
       const root = document.querySelector('#app-content');
       if (root) root.innerHTML = todayView();
@@ -408,6 +476,14 @@
   });
 
   document.addEventListener('click', async event => {
+    if (event.target.closest('[data-action="refresh-whatsapp-setup"]')) {
+      await refreshWhatsAppSetup();
+      return;
+    }
+    if (event.target.closest('[data-action="verify-whatsapp-phone"]')) {
+      openWhatsAppPhoneLink(true);
+      return;
+    }
     if (event.target.closest('[data-action="link-whatsapp-phone"]')) {
       openWhatsAppPhoneLink();
       return;
@@ -638,6 +714,13 @@
     }
     return next(form, ...args);
   });
+
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) refreshWhatsAppSetup();
+  });
+  setInterval(() => {
+    if (document.querySelector('#whatsapp-setup')?.dataset.awaitingMessage === 'true') refreshWhatsAppSetup();
+  }, 8000);
 
   setInterval(() => {
     if (document.visibilityState === 'visible') { refreshWhatsAppInbox(); refreshLeadOffers(); }

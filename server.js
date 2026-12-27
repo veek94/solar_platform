@@ -120,6 +120,7 @@ const twilioFromNumber = (process.env.TWILIO_FROM_NUMBER || '').trim();
 const whatsappVerifyToken = (process.env.WHATSAPP_VERIFY_TOKEN || '').trim();
 const whatsappAppSecret = (process.env.WHATSAPP_APP_SECRET || '').trim();
 const whatsappAccessToken = (process.env.WHATSAPP_ACCESS_TOKEN || '').trim();
+const whatsappPublicNumber = (process.env.WHATSAPP_PUBLIC_NUMBER || '+2349113391992').trim();
 const whatsappPhoneNumberId = (process.env.WHATSAPP_PHONE_NUMBER_ID || '').trim();
 const whatsappGraphApiVersion = (process.env.WHATSAPP_GRAPH_API_VERSION || '').trim();
 const whatsappTestEndpoint = process.env.NODE_ENV === 'test' ? process.env.WHATSAPP_TEST_ENDPOINT || '' : '';
@@ -2335,6 +2336,11 @@ async function handleWhatsAppWebhook(req, res) {
           : [];
         if (installer.whatsappInbox.some(item => item.id === message.messageId)) return { duplicate: true };
         const inboxItem = { id: message.messageId, message: message.text, receivedAt, status: 'new', senderPhoneHash: sha256(String(message.from || '').replace(/\D/g, '')) };
+        const firstConnectedMessage = installer.whatsappConnection?.phone !== message.from
+          || installer.whatsappConnection?.phoneNumberId !== whatsappPhoneNumberId;
+        if (firstConnectedMessage) {
+          installer.whatsappConnection = { phone: message.from, phoneNumberId: whatsappPhoneNumberId };
+        }
         const greetingOnly = isWhatsAppGreetingOnly(message.text);
         const activeIntake = activeWhatsAppSurveyIntake(installer, now);
         let intakePrompt = null;
@@ -2351,7 +2357,9 @@ async function handleWhatsAppWebhook(req, res) {
           const conversationId = crypto.randomUUID();
           inboxItem.quoteConversationId = conversationId;
           installer.whatsappAiConsent.surveyIntake = { stage: 'loads', startedAt: new Date(now).toISOString(), messageIds: [], conversationId };
-          intakePrompt = whatsappSurveyIntakeQuestion;
+          intakePrompt = firstConnectedMessage
+            ? 'WhatsApp is connected to your Sunwise workspace.\n\n' + whatsappSurveyIntakeQuestion
+            : whatsappSurveyIntakeQuestion;
         } else if (activeIntake && /^site details(?:\s+|$)/i.test(message.text.trim())) {
           const installation = parseQuoteSiteDetails(message.text.trim().replace(/^site details\s*/i, ''), activeIntake.installation);
           if (installation) installer.whatsappAiConsent.surveyIntake.installation = installation;
@@ -3202,6 +3210,26 @@ async function handleApi(req, res) {
         return json(res, 502, { error: 'Could not read the transfer screenshot. Check the image and try again.' });
       }
     }
+    if (method === 'GET' && pathname === '/api/whatsapp/setup') {
+      if (!installer) return json(res, 401, { error: 'Sign in required.' });
+      const data = await readStore();
+      const account = data.installers.find(entry => entry.id === installer.id);
+      if (!account) return json(res, 401, { error: 'Sign in required.' });
+      const phone = verifiedWhatsAppPhone(account, normalizePhone);
+      const owner = phone ? findVerifiedInstallerByWhatsAppPhone(data.installers, phone) : null;
+      const link = account.whatsappConnection;
+      const connected = Boolean(phone && owner?.id === account.id && link?.phone === phone
+        && link.phoneNumberId === whatsappPhoneNumberId);
+      const available = whatsappReceiveConfigured && whatsappReplyConfigured
+        && /^\+[1-9]\d{7,14}$/.test(whatsappPublicNumber);
+      const state = !available ? 'unavailable' : workspaceIdentityAccess(account).workspaceAccessRequired ? 'verify-account'
+        : !phone ? 'verify-phone' : owner?.id !== account.id ? 'relink' : connected ? 'connected' : 'send-message';
+      return json(res, 200, {
+        state, smsAvailable: Boolean(activePhoneVerificationProvider()),
+        phoneHint: phone ? phone.slice(-4) : null,
+        displayNumber: available ? whatsappPublicNumber : null
+      }, { 'Cache-Control': 'private, no-store' });
+    }
     if (method === 'GET' && pathname === '/api/whatsapp/inbox') {
       if (!installer) return json(res, 401, { error: 'Sign in required.' });
       const messages = Array.isArray(installer.whatsappInbox) ? installer.whatsappInbox
@@ -3845,6 +3873,7 @@ async function handleApi(req, res) {
             matchingAccount.whatsappAiConsent ||= {};
             const isCurrent = matchingAccount.id === account.id;
             matchingAccount.whatsappAiConsent.phoneLink = { number: confirmedPhone, status: isCurrent ? 'linked' : 'released' };
+            delete matchingAccount.whatsappConnection;
             if (matchingAccount.contactVerificationChallenges?.[kind]?.target === confirmedPhone) delete matchingAccount.contactVerificationChallenges[kind];
             if (!isCurrent) cancelAutomaticDrafts(matchingAccount);
           }
@@ -3859,6 +3888,7 @@ async function handleApi(req, res) {
           account.contactVerification.email = { address: matchedChallenge.target, verifiedAt: new Date().toISOString() };
         } else {
           account.businessProfile = account.businessProfile || {};
+          if (changed) delete account.whatsappConnection;
           account.businessProfile.phone = matchedChallenge.target;
           account.contactVerification = account.contactVerification || {};
           account.contactVerification.phone = { number: matchedChallenge.target, verifiedAt: new Date().toISOString() };

@@ -752,3 +752,9 @@ a.text-button{text-decoration:none;display:inline-block}
 }
 .overview-pipeline-step .pipeline-fill { display: block; }
 .overview-empty p { margin: 0 0 12px; }
+
+.whatsapp-setup { padding: 18px 20px; margin-bottom: 16px; }
+.whatsapp-setup h2 { margin: 0; font-size: 1.125rem; }
+.whatsapp-setup p { margin: 6px 0 12px; color: var(--muted); }
+.whatsapp-setup-actions { flex-wrap: wrap; }
+.whatsapp-setup-actions > a { display: inline-flex; align-items: center; text-decoration: none; }

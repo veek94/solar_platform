@@ -58,6 +58,7 @@ test('Meta webhook verification needs only the verify token; message intake stay
   child.stderr.on('data', chunk => { child.__output += chunk.toString(); });
   try {
     await waitForServer(url, child);
+    assert.equal((await fetch(`${url}/api/whatsapp/setup`)).status, 401, 'WhatsApp setup is private to the signed-in installer');
     const challengeUrl = new URL(`${url}/api/webhooks/whatsapp`);
     challengeUrl.searchParams.set('hub.mode', 'subscribe');
     challengeUrl.searchParams.set('hub.verify_token', verifyToken);
@@ -277,6 +278,12 @@ test('WhatsApp webhook verifies Meta callbacks, saves only verified senders once
         messages: [{ id: messageId, from, timestamp: String(Math.floor(Date.now() / 1000)), type: 'text', text: { body } }]
       } }] }]
     }));
+    const cookie = { Cookie: `sunwise_session=${sessionToken}` };
+    let setupResponse = await fetch(`${url}/api/whatsapp/setup`, { headers: cookie });
+    assert.equal(setupResponse.status, 200);
+    assert.deepEqual(await setupResponse.json(), {
+      state: 'send-message', smsAvailable: false, phoneHint: verifiedPhone.slice(-4), displayNumber: '+2349113391992'
+    }, 'a verified installer is prompted to open the configured business WhatsApp number');
     const raw = makePayload('wamid.first-message-001');
     assert.equal((await postWebhook(raw, '00'.repeat(32))).status, 401);
     const valid = await postWebhook(raw);
@@ -284,7 +291,6 @@ test('WhatsApp webhook verifies Meta callbacks, saves only verified senders once
     assert.deepEqual(await valid.json(), { received: true });
     assert.equal((await postWebhook(raw)).status, 200);
 
-    const cookie = { Cookie: `sunwise_session=${sessionToken}` };
     const readInboxUntil = async (messageId, predicate, timeoutMs = 10_000) => {
       const deadline = Date.now() + timeoutMs;
       let latestInbox = null;
@@ -310,6 +316,8 @@ test('WhatsApp webhook verifies Meta callbacks, saves only verified senders once
     assert.equal(inbox.messages[0].acknowledgementStatus, 'accepted');
     assert.equal(typeof outboundReplyId, 'string');
     assert.equal(Object.hasOwn(inbox.messages[0], 'from'), false);
+    setupResponse = await fetch(`${url}/api/whatsapp/setup`, { headers: cookie });
+    assert.equal((await setupResponse.json()).state, 'connected', 'the first verified inbound WhatsApp message marks the workspace connected');
 
     const deliveredAt = Math.floor(Date.now() / 1000);
     assert.equal((await postWebhook(makeStatusPayload(outboundReplyId, 'delivered', deliveredAt))).status, 200);
