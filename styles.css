@@ -366,32 +366,45 @@ a.text-button{text-decoration:none;display:inline-block}
   body.printing-quote>:not(.quote-print-document){display:none!important}
   body.printing-quote>#modal-root{display:none!important}
   body.printing-quote>.quote-print-document{display:block!important;position:static!important;inset:auto!important;width:100%!important;max-width:none!important;height:auto!important;min-height:0!important;margin:0!important;padding:0!important;overflow:visible!important;break-inside:auto!important;page-break-inside:auto!important}
-  .quote-print-document { color:#182d25; font-size:10pt; line-height:1.4 }
-  .quotation-heading { display:flex; justify-content:space-between; align-items:flex-start; gap:8mm; padding-bottom:4mm; border-bottom:1pt solid #b9cbc0 }
-  .quotation-heading .document-contact { margin:0; min-width:0 }
-  .quotation-heading .document-contact strong { font-size:13pt }
-  .quotation-brand { display:flex; align-items:center; gap:2mm; font-weight:700; font-size:12pt; white-space:nowrap }
-  .quotation-brand img { width:7mm; height:7mm }
-  .quotation-summary { margin:5mm 0; break-inside:avoid }
-  .quotation-summary h1 { font-size:25pt; line-height:1.1; margin:0 0 1mm; letter-spacing:-.02em }
-  .quotation-summary p { margin:0; overflow-wrap:anywhere }
-  .quotation-summary dl { display:flex; flex-wrap:wrap; gap:2mm 8mm; margin:3mm 0 }
-  .quotation-summary dl div { min-width:22mm }
-  .quotation-summary dt { color:#475c51; font-size:8pt }
-  .quotation-summary dd { margin:0; overflow-wrap:anywhere }
-  .quotation-summary .quotation-system { padding:2mm 0; border-top:1px solid #d7e2da; font-size:9pt; font-weight:600 }
+  .quote-print-document, .quote-print-document * {
+    -webkit-print-color-adjust:exact;
+    print-color-adjust:exact;
+  }
+  .quote-print-document { color:#19382f; font:10pt/1.4 Arial,sans-serif }
+  .quotation-heading { display:flex; justify-content:space-between; gap:8mm; margin-bottom:5mm }
+  .quotation-heading .document-contact { margin:0; min-width:0; gap:1px }
+  .quotation-heading .document-contact strong { font-size:15pt; color:#103f31; margin-bottom:1mm }
+  .quotation-brand { display:flex; align-items:center; gap:2mm; color:#14372c; font-size:17pt; font-weight:700; letter-spacing:-.6pt; align-self:flex-start }
+  .quotation-brand svg { width:11mm; height:11mm }
+  .quotation-summary { background:#123e31; border-radius:3mm; overflow:hidden; margin-bottom:5mm; break-inside:avoid }
+  .quotation-summary > div { padding:5mm 6mm 0; color:white }
+  .quotation-summary h1 { color:#d5ef78; font-size:25pt; line-height:1.1; margin:0 0 1mm; letter-spacing:-.6pt }
+  .quotation-summary p { margin:0; color:white; overflow-wrap:anywhere }
+  .quotation-summary dl,.quotation-bank .invoice-bank-details { display:grid; grid-template-columns:1.2fr 1fr .8fr; gap:4mm; padding:0 6mm; margin:4mm 0 }
+  .quotation-summary dt,.quotation-bank dt { color:#acd6bf; font-size:8pt; letter-spacing:.5pt; text-transform:uppercase; font-weight:600 }
+  .quotation-summary dd,.quotation-bank dd { margin:1mm 0 0; overflow-wrap:anywhere; font-size:11pt; font-weight:600 }
+  .quotation-summary dd { color:white }
+  .quotation-summary .quotation-system { padding:3mm 6mm; background:#e2f4cc; color:#123e31; font-weight:600; word-spacing:1pt }
   .quotation-items { width:100%; border-collapse:collapse; break-inside:auto }
   .quotation-items thead { display:table-header-group }
   .quotation-items tr { break-inside:avoid; page-break-inside:avoid }
-  .quotation-items th,.quotation-items td { padding:2mm 1.7mm; border-bottom:1px solid #d7e2da; text-align:right; vertical-align:top }
-  .quotation-items th:first-child,.quotation-items td:first-child { width:53%; text-align:left; padding-left:0; overflow-wrap:anywhere }
-  .quotation-items th:last-child,.quotation-items td:last-child { padding-right:0 }
+  .quotation-items th,.quotation-items td { padding:3mm 2.5mm; border-bottom:1px solid #d9e7de; text-align:right; vertical-align:top }
+  .quotation-items th { color:#176349; background:#e9f5ed; font-size:9pt }
+  .quotation-items tbody tr:nth-child(even) { background:#f6faf7 }
+  .quotation-items th:first-child,.quotation-items td:first-child { width:52%; text-align:left; overflow-wrap:anywhere }
+  .quotation-items td:last-child { color:#14372c; font-weight:700 }
   .quotation-items td:not(:first-child) { white-space:nowrap; font-variant-numeric:tabular-nums }
-  .quotation-closing { break-inside:avoid; margin-top:4mm }
-  .quotation-closing p { margin:3mm 0 0; font-size:8pt; color:#475c51 }
-  .quotation-total { display:flex; justify-content:flex-end; align-items:baseline; gap:7mm; padding:2mm 0; border-block:1px solid #b9cbc0; font-weight:600 }
-  .quotation-total strong { font-size:15pt; white-space:nowrap }
-  .quotation-closing .document-powered { margin-top:3mm }
+  .quotation-closing { break-inside:avoid; margin-top:3mm }
+  .quotation-closing p { margin:4mm 0 0; font-size:8.5pt; color:#475c51 }
+  .quotation-total { display:flex; justify-content:space-between; align-items:center; gap:5mm; padding:3mm 5mm; background:#123e31; border-radius:2mm; color:white; font-weight:600 }
+  .quotation-total strong { color:#d5ef78; font-size:17pt; white-space:nowrap }
+  .quotation-bank { margin-top:5mm; padding:4mm 5mm; border-left:1.2mm solid #85ba60; background:#f1f8ef }
+  .quotation-bank h2 { margin:0 0 2mm; color:#174c37; font-size:11pt }
+  .quotation-bank .invoice-bank-details { grid-template-columns:1fr 1.25fr 1fr; padding:0; margin:0 }
+  .quotation-bank .invoice-bank-details > div { display:block }
+  .quotation-bank dt { color:#466856 }
+  .quotation-bank dd { font-size:10.5pt }
+  .quotation-closing .document-powered { border-top:1px solid #d9e7de; padding-top:3mm; margin-top:4mm }
   .customer-print-document .sizing-basis details {display:block!important}
   .customer-print-document .sizing-basis details>summary {display:none!important}
   .customer-print-document .sizing-basis details>*:not(summary) {display:block!important}

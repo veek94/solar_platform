@@ -425,7 +425,8 @@ function installerDocumentContact() {
     businessName: profile.businessName || activeInstaller?.name || 'Installer',
     email: activeInstaller?.email,
     phone: profile.phone,
-    address: profile.address
+    address: profile.address,
+    paymentDetails: profile.invoicePaymentDetails
   };
 }
 function documentContactMarkup(contact, includeName = true) {
@@ -441,12 +442,19 @@ function invoiceBankMarkup(details) {
   </dl>`;
 }
 function sunwiseDocumentLogo() {
-  return '<img src="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxMjggMTI4Ij4NCiAgPHJlY3Qgd2lkdGg9IjEyOCIgaGVpZ2h0PSIxMjgiIHJ4PSIzMCIgZmlsbD0iIzE0MzcyYyIvPg0KICA8Y2lyY2xlIGN4PSI2NCIgY3k9IjY0IiByPSIyMyIgZmlsbD0iI2Q1ZWY3OCIvPg0KICA8ZyBzdHJva2U9IiNkNWVmNzgiIHN0cm9rZS1saW5lY2FwPSJyb3VuZCIgc3Ryb2tlLXdpZHRoPSI4Ij4NCiAgICA8cGF0aCBkPSJNNjQgMTR2MTNNNjQgMTAxdjEzTTE0IDY0aDEzTTEwMSA2NGgxM00yOSAyOWw5IDlNOTAgOTBsOSA5TTk5IDI5bC05IDlNMzggOTBsLTkgOSIvPg0KICA8L2c+DQo8L3N2Zz4NCg==" alt="" width="18" height="18">';
+  return `<svg width="18" height="18" aria-hidden="true" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">
+  <rect width="128" height="128" rx="30" fill="#14372c"/>
+  <circle cx="64" cy="64" r="23" fill="#d5ef78"/>
+  <g stroke="#d5ef78" stroke-linecap="round" stroke-width="8">
+    <path d="M64 14v13M64 101v13M14 64h13M101 64h13M29 29l9 9M90 90l9 9M99 29l-9 9M38 90l-9 9"/>
+  </g>
+</svg>`;
 }
 function documentSunwiseFooter() {
   return `<div class="document-powered">${sunwiseDocumentLogo()}Powered by Sunwise</div>`;
 }
 function quotePrintMarkup(project, contact) {
+  const bankDetails = invoiceBankMarkup(contact.paymentDetails);
   const design = project.design || {};
   const location = [project.city, project.state].filter(Boolean).join(', ');
   const system = [
@@ -484,6 +492,7 @@ function quotePrintMarkup(project, contact) {
     </table>
     <div class="quotation-closing">
       <div class="quotation-total"><span>${awaitingPrices ? 'Total for priced items' : 'Quotation total'}</span><strong>${money(total)}</strong></div>
+      ${bankDetails ? `<section class="quotation-bank"><h2>Bank details</h2>${bankDetails}</section>` : ''}
       <p>Preliminary design. The installer will verify equipment compatibility and site conditions before installation.</p>
       ${documentSunwiseFooter()}
     </div>`;
