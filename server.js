@@ -21,6 +21,7 @@ const {
 const { foundingSlotsRemaining, publicBusinessOrNull, validateProofEntries, validatePublicBusiness, validatePublicEvent, verifiedProofEntries } = require('./server/landing-config');
 const { refreshVerifiedInstallers } = require('./server/verified-installer');
 const { publicInstallerProfile } = require('./server/public-installer-profile');
+const { completed: isCompletedPortfolioProject, portfolioSettings, publicPortfolio } = require('./server/public-portfolio');
 const { createProductEvent, calculateProductMetrics, PRODUCT_EVENT_NAMES } = require('./server/product-metrics');
 const { applySurveyCreate, applySurveyPhoto } = require('./server/commands/sync-survey');
 const { normalizeCategory: normalizeDatasheetCategory, schemaForCategory: datasheetSchemaForCategory, citationsFromResponse, normalizeProposal: normalizeDatasheetProposal } = require('./server/datasheet-lookup');
@@ -272,7 +273,7 @@ const mime = {
   '.svg': 'image/svg+xml',
   '.webmanifest': 'application/manifest+json; charset=utf-8'
 };
-const publicFiles = new Set(['privacy.html', 'terms.html', 'landing.html', 'landing.js', 'platform-metrics.html', 'platform-metrics.js', 'platform-metrics.css', 'public-installer.html', 'public-installer.js', 'index.html', 'styles.css', 'journal-public-photos.css', 'action-feedback.css', 'action-feedback.js', 'payment-match.css', 'app.js', 'payment-match.js', 'sizing-core.js', 'shared/sizing.js', 'shared/sample-project.js', 'shared/utils.js', 'shared/supplier-csv.js', 'shared/today-queue.js', 'shared/catalog-validation.js', 'catalog-specs.js', 'quote-review.js', 'account-settings.js', 'startup.js', 'dashboard-greeting.js', 'catalog-restore.js', 'workspace-today.js', 'workspace-features.js', 'survey-engineering.js', 'survey-outbox.js', 'survey-outbox-core.js', 'peak-sun-hours.json', 'manifest.webmanifest', 'sunwise-icon.svg', 'service-worker.js', 'robots.txt']);
+const publicFiles = new Set(['privacy.html', 'terms.html', 'landing.html', 'landing.js', 'platform-metrics.html', 'platform-metrics.js', 'platform-metrics.css', 'public-installer.html', 'public-installer.js', 'portfolio.html', 'public-portfolio.js', 'index.html', 'styles.css', 'journal-public-photos.css', 'action-feedback.css', 'action-feedback.js', 'payment-match.css', 'app.js', 'payment-match.js', 'sizing-core.js', 'shared/sizing.js', 'shared/sample-project.js', 'shared/utils.js', 'shared/supplier-csv.js', 'shared/today-queue.js', 'shared/catalog-validation.js', 'catalog-specs.js', 'quote-review.js', 'account-settings.js', 'startup.js', 'dashboard-greeting.js', 'catalog-restore.js', 'workspace-today.js', 'workspace-portfolio.js', 'workspace-features.js', 'survey-engineering.js', 'survey-outbox.js', 'survey-outbox-core.js', 'peak-sun-hours.json', 'manifest.webmanifest', 'sunwise-icon.svg', 'service-worker.js', 'robots.txt']);
 publicFiles.add('catalog-pdf-worker.js');
 publicFiles.add('installer-guide.html');
 publicFiles.add('supplier-reader.js');
@@ -2594,6 +2595,38 @@ async function handleApi(req, res) {
       res.end(photo.bytes);
       return;
     }
+    const publicPortfolioPhotoRoute = method === 'GET' && /^\/api\/public\/portfolios\/([a-z0-9]+(?:-[a-z0-9]+)*)\/photos\/([0-9a-f-]{36})$/i.exec(pathname);
+    if (publicPortfolioPhotoRoute) {
+      const [, slug, photoId] = publicPortfolioPhotoRoute;
+      const rate = await takePersistentRateLimit(`public:portfolio-photo:${requestIp(req)}`, 120, 60 * 60 * 1000);
+      if (!rate.allowed) return json(res, 429, { error: 'Too many portfolio photo requests. Try again later.' }, { 'Retry-After': String(rate.retryAfter) });
+      const data = await readStore();
+      const account = data.installers.find(item => item.publicPortfolio?.slug === slug);
+      const portfolio = account && publicPortfolio(account);
+      const project = account?.workspace?.projects?.find(item => portfolio?.projects.some((published, index) =>
+        (account.publicPortfolio.projectIds || []).includes(item.id) && isCompletedPortfolioProject(item)
+        && (item.journal || []).some(entry => entry.includeInPortfolio === true
+          && (account.publicPortfolio.entryIds || []).includes(entry.id)
+          && (entry.photos || []).some(photo => photo.id === photoId && photo.public === true
+            && (account.publicPortfolio.photoIds || []).includes(String(photo.id).toLowerCase())))));
+      if (!account || !portfolio || !project) return json(res, 404, { error: 'This portfolio photo is not available.' }, { 'Cache-Control': 'no-store', 'X-Robots-Tag': 'noindex, nofollow' });
+      const photo = await readProjectMedia(account.id, project.id, photoId);
+      if (!photo || !['image/jpeg', 'image/png', 'image/webp'].includes(photo.contentType)) return json(res, 404, { error: 'This portfolio photo is not available.' }, { 'Cache-Control': 'no-store', 'X-Robots-Tag': 'noindex, nofollow' });
+      const extension = photo.contentType === 'image/jpeg' ? 'jpg' : photo.contentType === 'image/png' ? 'png' : 'webp';
+      res.writeHead(200, { 'Content-Type': photo.contentType, 'Content-Length': String(photo.bytes.length), 'Content-Disposition': `inline; filename="sunwise-portfolio-photo.${extension}"`, 'Cache-Control': 'no-store', 'X-Robots-Tag': 'noindex, nofollow', 'X-Content-Type-Options': 'nosniff', 'Cross-Origin-Resource-Policy': 'cross-origin' });
+      res.end(photo.bytes);
+      return;
+    }
+    const publicPortfolioRoute = method === 'GET' && /^\/api\/public\/portfolios\/([a-z0-9]+(?:-[a-z0-9]+)*)$/.exec(pathname);
+    if (publicPortfolioRoute) {
+      const rate = await takePersistentRateLimit(`public:portfolio:${requestIp(req)}`, 60, 60 * 60 * 1000);
+      if (!rate.allowed) return json(res, 429, { error: 'Too many portfolio requests. Try again later.' }, { 'Retry-After': String(rate.retryAfter) });
+      const data = await readStore();
+      const account = data.installers.find(item => item.publicPortfolio?.slug === publicPortfolioRoute[1]);
+      const portfolio = account && publicPortfolio(account);
+      return portfolio ? json(res, 200, portfolio, { 'Cache-Control': 'no-store', 'X-Robots-Tag': 'noindex, nofollow' })
+        : json(res, 404, { error: 'This installer portfolio is not available.' }, { 'Cache-Control': 'no-store', 'X-Robots-Tag': 'noindex, nofollow' });
+    }
     const publicInstallerRoute = method === 'GET' && /^\/api\/public\/installers\/([a-z0-9]+(?:-[a-z0-9]+)*)$/.exec(pathname);
     if (publicInstallerRoute) {
       const rate = await takePersistentRateLimit(`public:installer:${requestIp(req)}`, 60, 60 * 60 * 1000);
@@ -3736,6 +3769,78 @@ async function handleApi(req, res) {
       const linkOrigin = publicOrigin ? new URL(publicOrigin).origin : `${req.socket.encrypted || req.headers['x-forwarded-proto'] === 'https' ? 'https' : 'http'}://${req.headers.host}`;
       const link = summary.code ? `${linkOrigin}/?mode=register&ref=${encodeURIComponent(summary.code)}` : null;
       return json(res, 200, { ...summary, link });
+    }
+    if (pathname === '/api/account/public-portfolio' && method === 'GET') {
+      const data = await readStore();
+      const account = data.installers.find(item => item.id === installer.id);
+      if (!account) return json(res, 401, { error: 'Sign in again to manage your portfolio.' });
+      const origin = publicOrigin ? new URL(publicOrigin).origin : `${req.socket.encrypted || req.headers['x-forwarded-proto'] === 'https' ? 'https' : 'http'}://${req.headers.host}`;
+      return json(res, 200, { ...portfolioSettings(account, origin), publicProfileSlug: account.slug || null }, { 'Cache-Control': 'private, no-store' });
+    }
+    if (pathname === '/api/account/public-portfolio' && method === 'PUT') {
+      const body = await requestJson(req, 100000);
+      if (!body || typeof body.published !== 'boolean' || typeof body.permissionConfirmed !== 'boolean'
+        || typeof body.showLocation !== 'boolean' || !Array.isArray(body.projectIds) || !Array.isArray(body.entryIds) || !Array.isArray(body.photoIds)
+        || Object.keys(body).some(key => !['published', 'permissionConfirmed', 'showLocation', 'projectIds', 'entryIds', 'photoIds', 'projectDetails', 'revokeLink'].includes(key))
+        || (body.revokeLink != null && (typeof body.revokeLink !== 'boolean' || (body.revokeLink && body.published)))
+        || (body.projectDetails != null && (typeof body.projectDetails !== 'object' || Array.isArray(body.projectDetails)
+          || Object.entries(body.projectDetails).some(([id, detail]) => !body.projectIds.includes(id) || !detail || typeof detail !== 'object'
+            || typeof detail.title !== 'string' || detail.title.length > 100 || typeof detail.summary !== 'string' || detail.summary.length > 350)))
+        || [...body.projectIds, ...body.entryIds].some(id => typeof id !== 'string' || !id || id.length > 120)
+        || body.photoIds.some(id => typeof id !== 'string' || !/^[0-9a-f-]{36}$/i.test(id))
+        || body.projectIds.length > 100 || body.entryIds.length > 500 || body.photoIds.length > 1000) {
+        return json(res, 400, { error: 'Choose completed projects and their approved journal details for your portfolio.' });
+      }
+      if (body.published && !body.permissionConfirmed) return json(res, 400, { error: 'Confirm you have permission to share the selected project details and images.' });
+      const result = await updateStore(data => {
+        const target = data.installers.find(item => item.id === installer.id);
+        if (!target) return { missing: true };
+        if (body.revokeLink && target.publicPortfolio) {
+          target.publicPortfolio.published = false;
+          target.publicPortfolio.slug = null;
+          target.publicPortfolio.permissionConfirmedAt = null;
+          target.publicPortfolio.updatedAt = new Date().toISOString();
+          return { ok: true, settings: target.publicPortfolio, slug: null };
+        }
+        const projectIds = [...new Set(body.projectIds)];
+        const projectMap = new Map((target.workspace?.projects || []).filter(isCompletedPortfolioProject).map(project => [project.id, project]));
+        if (projectIds.some(id => !projectMap.has(id))) return { invalidProject: true };
+        if (body.published && projectIds.length === 0) return { noProjects: true };
+        const entryIds = [...new Set(body.entryIds)];
+        const photoIds = [...new Set(body.photoIds.map(id => id.toLowerCase()))];
+        const allowedEntries = new Map();
+        for (const id of projectIds) for (const entry of projectMap.get(id).journal || []) {
+          if (entry.includeInPortfolio === true) allowedEntries.set(entry.id, entry);
+        }
+        if (entryIds.some(id => !allowedEntries.has(id))) return { invalidEntry: true };
+        const allowedPhotos = new Set(entryIds.flatMap(id => (allowedEntries.get(id).photos || [])
+          .filter(photo => photo.public === true).map(photo => String(photo.id || '').toLowerCase())));
+        if (photoIds.some(id => !allowedPhotos.has(id))) return { invalidPhoto: true };
+        let portfolioSlug = body.revokeLink ? null : target.publicPortfolio?.slug || null;
+        if (body.published && !portfolioSlug) {
+          const profile = target.businessProfile || {};
+          const suffix = crypto.randomBytes(12).toString('hex');
+          const base = String(profile.businessName || target.name || 'installer').normalize('NFKD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 72).replace(/-+$/g, '') || 'installer';
+          const proposedSlug = `${base}-${suffix || 'portfolio'}`;
+          if (data.installers.some(item => item.id !== target.id && item.publicPortfolio?.slug === proposedSlug)) return { slugConflict: true };
+          portfolioSlug = proposedSlug;
+        }
+        target.publicPortfolio = {
+          published: body.published, slug: portfolioSlug,
+          permissionConfirmedAt: body.published && body.permissionConfirmed ? new Date().toISOString() : null,
+          updatedAt: new Date().toISOString(), projectIds, entryIds, photoIds, showLocation: body.showLocation,
+          projectDetails: Object.fromEntries(projectIds.map(id => [id, { title: String(body.projectDetails?.[id]?.title || '').trim(), summary: String(body.projectDetails?.[id]?.summary || '').trim() }]))
+        };
+        return { ok: true, settings: target.publicPortfolio, slug: portfolioSlug };
+      });
+      if (result.missing) return json(res, 401, { error: 'Sign in again to manage your portfolio.' });
+      if (result.invalidProject) return json(res, 400, { error: 'Only your own completed projects can be published.' });
+      if (result.noProjects) return json(res, 400, { error: 'Select at least one completed project before publishing.' });
+      if (result.invalidEntry) return json(res, 400, { error: 'Only journal updates marked for the portfolio can be included.' });
+      if (result.invalidPhoto) return json(res, 400, { error: 'Only journal photos explicitly marked for public sharing can be included.' });
+      if (result.slugConflict) return json(res, 409, { error: 'A portfolio address could not be reserved. Contact support.' });
+      const origin = publicOrigin ? new URL(publicOrigin).origin : `${req.socket.encrypted || req.headers['x-forwarded-proto'] === 'https' ? 'https' : 'http'}://${req.headers.host}`;
+      return json(res, 200, { ok: true, published: result.settings.published, url: result.settings.published ? `${origin}/portfolio/${result.slug}` : null }, { 'Cache-Control': 'private, no-store' });
     }
     if (pathname === '/api/account/public-profile' && method === 'PUT') {
       const body = await requestJson(req, 1000);
@@ -5196,7 +5301,7 @@ const server = http.createServer((req, res) => {
   }
 
   const publicPage = { '/': 'landing.html', '/installer-guide': 'installer-guide.html', '/workspace': 'index.html', '/workspace/': 'index.html', '/privacy': 'privacy.html', '/terms': 'terms.html' };
-  const requested = /^\/i\/[a-z0-9]+(?:-[a-z0-9]+)*$/.test(pathname) ? 'public-installer.html' : pathname.startsWith('/customer/') ? 'index.html' : publicPage[pathname] || pathname.replace(/^\/+/, '');
+    const requested = /^\/i\/[a-z0-9]+(?:-[a-z0-9]+)*$/.test(pathname) ? 'public-installer.html' : /^\/portfolio\/[a-z0-9]+(?:-[a-z0-9]+)*$/.test(pathname) ? 'portfolio.html' : pathname.startsWith('/customer/') ? 'index.html' : publicPage[pathname] || pathname.replace(/^\/+/, '');
   if (!publicFiles.has(requested)) { res.writeHead(404).end('Not found'); return; }
   const file = path.resolve(root, readerAssets.has(requested) ? 'node_modules/' + readerAssets.get(requested) : requested === 'vendor/pdf-lib.min.js' ? 'node_modules/pdf-lib/dist/pdf-lib.min.js' : requested);
   const relative = path.relative(root, file);

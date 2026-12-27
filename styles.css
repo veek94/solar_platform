@@ -758,3 +758,32 @@ a.text-button{text-decoration:none;display:inline-block}
 .whatsapp-setup p { margin: 6px 0 12px; color: var(--muted); }
 .whatsapp-setup-actions { flex-wrap: wrap; }
 .whatsapp-setup-actions > a { display: inline-flex; align-items: center; text-decoration: none; }
+
+.portfolio-launch-card{display:flex;align-items:center;justify-content:space-between;gap:16px;padding:18px 20px;margin-bottom:16px}
+.portfolio-launch-card h2{font-size:1.125rem;margin:4px 0}
+.portfolio-launch-card p,.portfolio-privacy-help{color:#63736a;font-size:13px;line-height:1.5;margin:4px 0}
+.portfolio-kicker,.public-portfolio-eyebrow,.public-portfolio-number{font-size:11px;font-weight:700;letter-spacing:.1em;color:#467357}
+#public-portfolio-form,.portfolio-project-list,.portfolio-update-choices{display:grid;gap:12px}
+.portfolio-publish-toggle,.portfolio-consent,.portfolio-project-choice,.portfolio-update-choice label{display:flex;align-items:flex-start;gap:10px;cursor:pointer}
+.portfolio-publish-toggle span,.portfolio-project-choice span{display:grid;gap:4px}
+.portfolio-publish-toggle small,.portfolio-project-choice small,.portfolio-update-choice small{font-size:12px;color:#65766b;line-height:1.5}
+.portfolio-project-option,.portfolio-empty{border:1px solid #dce6dc;background:#f7faf5;border-radius:14px;padding:14px}
+.portfolio-update-choices{margin:12px 0 0 20px}.portfolio-update-choice{padding:10px;border-radius:10px;background:white;border:1px solid #e4ebe2}
+.portfolio-photo-choices{display:grid;gap:6px;margin:8px 0 0 20px;font-size:12px}.portfolio-consent{padding:12px;border-radius:10px;background:#fff5e2;font-size:13px;line-height:1.5}
+.portfolio-photo-choices img{width:64px;height:48px;object-fit:cover;border-radius:6px;margin-left:auto}
+.portfolio-public-details{display:grid;gap:8px;margin-top:12px}.portfolio-public-details label{display:grid;gap:4px;font-size:12px;font-weight:600}.portfolio-public-details textarea{min-height:64px;resize:vertical}
+.portfolio-preview{border:1px solid #dce6dc;border-radius:12px;padding:14px;background:#f7faf5}.portfolio-preview[hidden]{display:none}.portfolio-preview article{padding:10px 0;border-top:1px solid #dce6dc}.portfolio-preview-photos{display:flex;gap:8px;flex-wrap:wrap}.portfolio-preview-photos img{width:90px;height:68px;object-fit:cover;border-radius:8px}
+.public-portfolio-summary{font-size:15px;line-height:1.6;color:#405749}
+.portfolio-form-status,.portfolio-error{color:#9b352d;font-size:13px}.portfolio-share-link{overflow-wrap:anywhere;font-size:13px}
+.portfolio-page{margin:0;background:#f3f6ef;color:#18372a;font-family:Inter,system-ui,sans-serif}
+.public-portfolio-shell{width:min(900px,calc(100% - 32px));margin:32px auto 60px}
+.public-portfolio-brand{display:flex;align-items:center;gap:9px;color:#163a2b;font-size:22px;margin-bottom:24px}
+#public-portfolio{background:white;border:1px solid #dce6dc;border-radius:24px;padding:clamp(20px,5vw,44px);box-shadow:0 12px 36px #163a2b12}
+#public-portfolio h1{font-size:clamp(30px,6vw,48px);line-height:1.1;margin:10px 0}
+.public-portfolio-location,.public-portfolio-meta,.public-portfolio-footer,.public-portfolio-update time{color:#607268;font-size:14px}
+.public-portfolio-projects{display:grid;gap:16px;margin-top:26px}.public-portfolio-project{border:1px solid #dce6dc;border-radius:16px;padding:clamp(16px,3vw,24px);background:#f9fbf7}
+.public-portfolio-project h2{font-size:clamp(20px,4vw,26px);margin:8px 0}.public-portfolio-update{margin-top:16px;border-top:1px solid #dce6dc;padding-top:12px}
+.public-portfolio-update h3{font-size:15px;margin:0 0 4px}.public-portfolio-gallery{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(145px,100%),1fr));gap:10px;margin-top:10px}
+.public-portfolio-gallery img{width:100%;aspect-ratio:4/3;object-fit:cover;border-radius:10px;background:#e5ece2}
+.public-portfolio-footer{margin:22px 0 0;border-top:1px solid #dce6dc;padding-top:14px}
+@media(max-width:600px){.portfolio-launch-card{align-items:stretch;flex-direction:column}.public-portfolio-shell{margin-top:18px}.portfolio-update-choices{margin-left:0}}
