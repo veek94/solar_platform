@@ -786,17 +786,18 @@ test('interface motion is brief and respects reduced-motion preferences', () => 
 test('quote printing uses a standalone flowing document without the scrollable modal', () => {
   const app = fs.readFileSync(path.join(root, 'app.js'), 'utf8');
   const css = fs.readFileSync(path.join(root, 'styles.css'), 'utf8');
-  const printQuote = app.match(/function printQuote\(id\)\{[^\n]+/);
-  assert.ok(printQuote, 'quote print action exists');
-  assert.match(printQuote[0], /quote-print-document/);
-  assert.match(printQuote[0], /preview\.cloneNode\(true\)/);
-  assert.match(printQuote[0], /content\.querySelector\('\.portal-brand'\)\?\.remove\(\)/);
-  assert.match(printQuote[0], /\.budget-tools/);
-  assert.match(printQuote[0], /afterprint/);
+  const printQuote = app.slice(app.indexOf('function quotePrintMarkup('), app.indexOf("document.addEventListener", app.indexOf('function printQuote(id)')));
+  assert.match(printQuote, /quote-print-document/);
+  assert.match(printQuote, /documentContactMarkup/);
+  assert.match(printQuote, /quotation-brand.*sunwiseDocumentLogo/);
+  assert.match(printQuote, /documentSunwiseFooter/);
+  assert.match(printQuote, /Unit price/);
+  assert.doesNotMatch(printQuote, /cloneNode|sizing-basis|calculation-details|budget-tools/);
+  assert.match(printQuote, /afterprint/);
   assert.match(css, /body\.printing-quote>:not\(\.quote-print-document\)\{display:none!important\}/);
   assert.match(css, /body\.printing-quote>\.quote-print-document\{display:block!important/);
-  assert.match(css, /\.quote-print-document \.portal-lines\{display:block!important;width:100%!important;max-height:none!important;height:auto!important;margin:0!important;overflow:visible!important/);
-  assert.match(css, /\.quote-print-document \.portal-line\{break-inside:avoid!important;page-break-inside:avoid!important\}/);
+  assert.match(css, /\.quotation-items thead \{ display:table-header-group/);
+  assert.match(css, /\.quotation-items tr \{ break-inside:avoid/);
 });
 
 test('customer invoice print uses installer branding and flows across pages', () => {

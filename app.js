@@ -440,10 +440,73 @@ function invoiceBankMarkup(details) {
     <div><dt>Account number</dt><dd>${esc(details.accountNumber)}</dd></div>
   </dl>`;
 }
-function documentSunwiseFooter() {
-  return '<div class="document-powered"><img src="/sunwise-icon.svg" alt="" width="18" height="18">Powered by Sunwise</div>';
+function sunwiseDocumentLogo() {
+  return '<img src="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxMjggMTI4Ij4NCiAgPHJlY3Qgd2lkdGg9IjEyOCIgaGVpZ2h0PSIxMjgiIHJ4PSIzMCIgZmlsbD0iIzE0MzcyYyIvPg0KICA8Y2lyY2xlIGN4PSI2NCIgY3k9IjY0IiByPSIyMyIgZmlsbD0iI2Q1ZWY3OCIvPg0KICA8ZyBzdHJva2U9IiNkNWVmNzgiIHN0cm9rZS1saW5lY2FwPSJyb3VuZCIgc3Ryb2tlLXdpZHRoPSI4Ij4NCiAgICA8cGF0aCBkPSJNNjQgMTR2MTNNNjQgMTAxdjEzTTE0IDY0aDEzTTEwMSA2NGgxM00yOSAyOWw5IDlNOTAgOTBsOSA5TTk5IDI5bC05IDlNMzggOTBsLTkgOSIvPg0KICA8L2c+DQo8L3N2Zz4NCg==" alt="" width="18" height="18">';
 }
-function printQuote(id){const p=findProject(id);if(!p)return;const previousTab=detailTab,previousPortalMode=portalMode;detailTab='quote';renderProjectModal(p);const preview=document.querySelector('#modal-root .portal-preview');if(!preview){detailTab=previousTab;portalMode=previousPortalMode;renderProjectModal(p);toast('Could not prepare the quote for printing.',true);return}const printRoot=document.createElement('main');printRoot.className='print-document quote-print-document';printRoot.setAttribute('aria-label','Customer quotation');const content=preview.cloneNode(true);content.querySelector('.portal-brand')?.remove();content.querySelector('.budget-tools')?.remove();content.querySelectorAll('.quote-installer-contact,.quote-powered').forEach(node=>node.remove());printRoot.innerHTML=documentContactMarkup(installerDocumentContact());printRoot.append(content);printRoot.insertAdjacentHTML('beforeend',documentSunwiseFooter());document.body.append(printRoot);document.body.classList.add('printing-quote');let cleaned=false;const cleanup=()=>{if(cleaned)return;cleaned=true;printRoot.remove();document.body.classList.remove('printing-quote');detailTab=previousTab;portalMode=previousPortalMode;if(document.querySelector('#modal-root .modal'))renderProjectModal(p)};window.addEventListener('afterprint',cleanup,{once:true});window.print();setTimeout(cleanup,30000)}
+function documentSunwiseFooter() {
+  return `<div class="document-powered">${sunwiseDocumentLogo()}Powered by Sunwise</div>`;
+}
+function quotePrintMarkup(project, contact) {
+  const design = project.design || {};
+  const location = [project.city, project.state].filter(Boolean).join(', ');
+  const system = [
+    [design.inverter, 'kVA inverter'],
+    [design.battery, 'kWh battery'],
+    [design.pv, 'kWp solar array']
+  ].filter(([size]) => size != null && Number.isFinite(Number(size)))
+    .map(([size, label]) => `${esc(size)} ${label}`);
+  const items = project.items || [];
+  const total = items.reduce((sum, item) => sum + (Number(item.qty) || 0) * (Number(item.price) || 0), 0);
+  const awaitingPrices = items.some(item => item.pricePending);
+  const lines = items.map(item => `<tr>
+    <td>${esc(item.label)}</td>
+    <td>${esc(item.qty)}</td>
+    <td>${item.pricePending ? 'Pending' : money(item.price)}</td>
+    <td>${item.pricePending ? 'Pending' : money(item.qty * item.price)}</td>
+  </tr>`).join('');
+  return `
+    <header class="quotation-heading">
+      ${documentContactMarkup(contact)}
+      <div class="quotation-brand">${sunwiseDocumentLogo()}<span>Sunwise</span></div>
+    </header>
+    <section class="quotation-summary">
+      <div><h1>Quotation</h1><p>${esc(project.name)}</p></div>
+      <dl>
+        <div><dt>Prepared for</dt><dd>${esc(project.customer || 'Customer')}</dd></div>
+        ${location ? `<div><dt>Site</dt><dd>${esc(location)}</dd></div>` : ''}
+        <div><dt>Valid for</dt><dd>${esc(project.validity || '14 days')}</dd></div>
+      </dl>
+      ${system.length ? `<p class="quotation-system">${system.join(' · ')}</p>` : ''}
+    </section>
+    <table class="quotation-items">
+      <thead><tr><th scope="col">Description</th><th scope="col">Qty</th><th scope="col">Unit price</th><th scope="col">Amount</th></tr></thead>
+      <tbody>${lines || '<tr><td colspan="4">No items added yet.</td></tr>'}</tbody>
+    </table>
+    <div class="quotation-closing">
+      <div class="quotation-total"><span>${awaitingPrices ? 'Total for priced items' : 'Quotation total'}</span><strong>${money(total)}</strong></div>
+      <p>Preliminary design. The installer will verify equipment compatibility and site conditions before installation.</p>
+      ${documentSunwiseFooter()}
+    </div>`;
+}
+
+function printQuote(id) {
+  const project = findProject(id);
+  if (!project) return;
+  const printRoot = document.createElement('main');
+  printRoot.className = 'print-document quote-print-document';
+  printRoot.setAttribute('aria-label', 'Customer quotation');
+  printRoot.innerHTML = quotePrintMarkup(project, installerDocumentContact());
+  document.body.append(printRoot);
+  document.body.classList.add('printing-quote');
+  const cleanup = () => {
+    window.removeEventListener('afterprint', cleanup);
+    printRoot.remove();
+    document.body.classList.remove('printing-quote');
+  };
+  window.addEventListener('afterprint', cleanup, { once: true });
+  window.print();
+  setTimeout(cleanup, 30000);
+}
 document.addEventListener('click',e=>{const b=e.target.closest('[data-action]');if(!b)return;const id=b.dataset.id;if(b.dataset.action==='explore-budget'){const budget=+document.querySelector('#customer-budget')?.value;if(!budget){toast('Enter a budget to explore options.',true);return}const p=findProject(id);budgetOptions=computeBudgetOptions(p,budget);if(!budgetOptions.length)toast('No catalog combination meets both the design estimate and budget. Try another budget or ask the installer.',true);renderProjectModal(p)}if(b.dataset.action==='submit-change')submitCustomerChange(id);if(b.dataset.action==='approve-change')approveCustomerChange(id);if(b.dataset.action==='reject-change')rejectCustomerChange(id);if(b.dataset.action==='print-quote')printQuote(id)});
 
 document.addEventListener('click',e=>{const b=e.target.closest('[data-action="print-invoice"]');if(b)printInvoice(b.dataset.id)});
