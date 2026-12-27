@@ -162,7 +162,8 @@ test('WhatsApp separates input and output protection, priced cable runs and SPDs
   assert.deepEqual(handleQuoteReply(quote,{},'battery is 2m solar 15m ac input 5m and ac output 8m').installation,answer.installation);
   const next = createQuoteConversation(quote.draft,design,stock,Date.now(),quote,answer.installation);
   assert.deepEqual(next.lines.filter(l=>l.role==='input').map(l=>[l.catalogId,l.qty]),[['b32',1],['wire',11],['spd',1]]);
-  assert.deepEqual(next.lines.filter(l=>l.role==='ac').map(l=>[l.catalogId,l.qty]),[['b16',1],['wire',18]]);
+  assert.deepEqual(next.lines.filter(l=>l.role==='ac').map(l=>[l.catalogId,l.qty]),[['b16',1],['wire',18],['spd',1]]);
+  assert.match(next.lines.find(l=>l.role==='ac' && l.catalogId==='spd').label,/protection to verify/);
   assert.match(quotationText(next,{}),/Excluded pending/);
   const lengths = handleQuoteReply({...quote,installation:{}},{},'2,15,5,8').installation;
   assert.equal(createQuoteConversation(quote.draft,design,stock,Date.now(),quote,lengths).lines.filter(l=>l.role).length,0);
@@ -176,4 +177,30 @@ test('the electrical review identifies a known inverter PV input overload as a h
   assert.ok(high.hardStops.some(message => message.includes('exceeds the inverter’s recorded maximum PV input')));
   const lower = reviewQuote(catalog, [{ catalogId: 'inv-fit', qty: 1 }, { catalogId: 'panel-550', qty: 6 }], design);
   assert.equal(lower.hardStops.length, 0);
+});
+
+test('phase enables preliminary protection suggestions without site measurements', () => {
+  const stock = [...catalog,
+    { id:'ac-16', name:'AC breaker 16A', category:'Breaker', stock:'In stock', price:1000 },
+    { id:'bat-80', name:'Battery DC breaker 80A', category:'Breaker', stock:'In stock', price:2000 },
+    { id:'ac-spd', name:'AC SPD', category:'SPD', stock:'In stock', price:3000 },
+    { id:'wrong', name:'AC breaker 2A', category:'Breaker', stock:'In stock', price:1 },
+    { id:'off', name:'AC breaker 16A', category:'Breaker', stock:'On order', price:1 }
+  ];
+  const plan = planCatalogEquipment({ ...design, installation:{acPhaseCount:1} },stock);
+  const suggestions = plan.accessories.filter(row=>row.provisional);
+  assert.ok(suggestions.some(row=>row.item.id==='ac-16' && row.role==='ac'));
+  assert.ok(suggestions.some(row=>row.item.id==='bat-80' && row.role==='battery'));
+  assert.ok(suggestions.some(row=>row.item.id==='ac-spd' && row.role==='ac'));
+  assert.ok(!suggestions.some(row=>['wrong','off'].includes(row.item.id)));
+  assert.ok(suggestions.every(row=>/candidate/i.test(row.sizingBasis)));
+});
+
+test('WhatsApp accepts a natural phase reply and allows skipping it', () => {
+  const {createQuoteConversation,handleQuoteReply,quotationText} = require('../server/whatsapp-quote');
+  const quote = createQuoteConversation({appliances:[]},design,catalog,Date.now());
+  assert.match(quotationText(quote,{}),/single phase or three phase/);
+  assert.equal(handleQuoteReply(quote,{},'it is three phase').installation.acPhaseCount,3);
+  assert.equal(handleQuoteReply(quote,{},'single phase').installation.acPhaseCount,1);
+  assert.equal(handleQuoteReply(quote,{},'SKIP PHASE').installation.phaseSkipped,true);
 });

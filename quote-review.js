@@ -177,6 +177,59 @@
     return lines;
   }
 
+  // Budget suggestions only. Site fault level, cable protection, earthing and
+  // SPD coordination cannot be derived from the inverter's power rating.
+  function suggestProtection({ catalog, design, selected, systemPlan, existing }) {
+    const result = [], site = design.installation || {};
+    const phases = Number(site.acPhaseCount);
+    const inverter = selected.Inverter?.item;
+    if (!inverter) return result;
+    const inv = catalogSpecs.normalize('Inverter', inverter.technicalSpecs || {}).specs;
+    const ratedVA = Number(inv.ratedVa) || Number(design.inverter) * 1000;
+    const busV = Number(inv.systemV) || Number(String(inverter.name || '').match(/\b(12|24|48)\s*V\b/i)?.[1]);
+    const acV = Number(site.acOutputVoltageV) || (phases === 3 ? 400 : 230);
+    const roles = [];
+    if ([1, 3].includes(phases) && ratedVA > 0) roles.push({
+      role: 'ac', circuit: 1, amps: ratedVA / (acV * (phases === 3 ? Math.sqrt(3) : 1)), volts: acV
+    });
+    if (busV > 0 && ratedVA > 0) roles.push({
+      role: 'battery', circuit: 2, amps: ratedVA / (busV * (design.assumptions?.inverterEfficiency || 0.9)), volts: busV
+    });
+    const pv = systemPlan?.pvProtection;
+    if (pv?.arrayIscA > 0 && pv.minimumVoltageV > 0) roles.push({
+      role: 'pv', circuit: 3, amps: pv.arrayIscA, volts: pv.minimumVoltageV
+    });
+    const stock = catalog.filter(item => ['In stock', 'Low stock'].includes(item.stock) && item.supplierImportOnly !== true);
+    const side = { ac: /\bac\b|single.phase|three.phase|\b[13]\s*phase/i,
+      battery: /\bbattery\b|\bbatt\b|\bdc\b/i, pv: /\bsolar\b|\bpv\b|\bdc\b/i };
+    for (const { role, circuit, amps, volts } of roles) {
+      for (const category of (role === 'battery' ? ['Breaker'] : ['Breaker', 'SPD'])) {
+        if (existing.some(line => line.role === role && line.item.category === category)) continue;
+        const minimum = sizing.breakerFor(amps).standardA;
+        const candidates = stock.filter(item => item.category === category).map(item => {
+          const specs = catalogSpecs.normalize(category, item.technicalSpecs || {}).specs;
+          const name = String(item.name || '');
+          const nameCircuit = /\b(?:solar|pv)\b/i.test(name) ? 3 : /\bbatt(?:ery)?\b/i.test(name) ? 2 : /\bac\b/i.test(name) ? 1 : 0;
+          if (specs.circuit ? specs.circuit !== circuit : !(nameCircuit === circuit || (!nameCircuit && side[role].test(name)))) return null;
+          if (category === 'Breaker') {
+            const rating = Number(specs.ratedA) || Number(name.match(/\b(\d+(?:\.\d+)?)\s*A\b/i)?.[1]);
+            if (!minimum || !rating || rating < minimum || (specs.ratedVoltageV && specs.ratedVoltageV < volts)) return null;
+            return { item, rating };
+          }
+          if (specs.layout && role === 'ac' && !(phases === 3 ? [3, 4] : [1, 2]).includes(specs.layout)) return null;
+          if (specs.uc && specs.uc < volts / (role === 'ac' && phases === 3 ? Math.sqrt(3) : 1)) return null;
+          return { item, rating: Number(specs.uc) || Infinity };
+        }).filter(Boolean).sort((a,b) => a.rating - b.rating || (Number(a.item.price) || Infinity) - (Number(b.item.price) || Infinity));
+        if (!candidates.length) continue;
+        const basis = category === 'Breaker'
+          ? `Budget candidate: estimated ${amps.toFixed(1)} A, preliminary size ${minimum} A. Verify actual circuit current, cable rating, DC/AC suitability, poles and fault rating before issue.`
+          : 'Budget candidate only. Confirm earthing, SPD type, voltage, surge rating and backup protection with the installer before issue.';
+        result.push({ item: candidates[0].item, quantity: 1, role, sizingBasis: basis, provisional: true });
+      }
+    }
+    return result;
+  }
+
   // Used for pricing only, after the electrical planner has finished.
   function nameEstimate(category, name) {
     const label = String(name || '').toLowerCase().replace(/kilowatt[\s-]*hours?/g,'kwh').replace(/kilowatts?/g,'kw').replace(/watts?/g,'w');
@@ -395,6 +448,14 @@
 
     const accessories = planAutomaticAccessories({ catalog: available, design, selected, systemPlan, inverterCandidate, warnings });
     const estimates = priceCandidates(candidates, selected, preferredIds, design, requiredVA, requiredSurgeVA, warnings);
+    const quotedInverter = preferredIds.ProtectionInverter && catalog.find(item => item.id === preferredIds.ProtectionInverter && item.category === 'Inverter');
+    const sameInverter = !quotedInverter || quotedInverter.id === selected.Inverter?.item.id;
+    const suggestions = suggestProtection({ catalog: available, design,
+      selected: quotedInverter ? { Inverter: { item: quotedInverter } } : { ...estimates, ...selected },
+      systemPlan: sameInverter ? systemPlan : null, existing: sameInverter ? accessories : [] });
+    if (suggestions.length) warnings.push('Protection items are budget suggestions. Confirm circuit, cable, earthing, fault ratings and coordination before installation.');
+    if (sameInverter) accessories.push(...suggestions);
+    else return { version: 'catalog-plan-1', selected, estimates, accessories: suggestions, pvProtection: null, warnings: [...new Set(warnings)] };
     for (const [category, estimate] of Object.entries(estimates)) warnings.push(category + ' · ' + estimate.item.name + ': ' + estimate.sizingBasis);
     return { version: 'catalog-plan-1', selected, estimates, accessories, pvProtection: systemPlan?.pvProtection ?? null, warnings: [...new Set(warnings)] };
   }

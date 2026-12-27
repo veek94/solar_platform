@@ -22,7 +22,8 @@ const protectionNames = {
   'spd type': 'mode', 'spd points': 'points', uc: 'uc', up: 'up', discharge: 'discharge',
   impulse: 'impulse', layout: 'layout'
 };
-const siteDetailsHelp = 'Use measured or approved values. Example: SITE DETAILS ac voltage=230; ac phases=1; ac route=5; ac max load=16; ac fault=3; ac max breaker=25; ac poles=2. Route is metres, load and breaker are amps, fault is kA. Use input for AC input (include bypass and charging in max load), ac for output, battery or solar for DC circuits and give battery max voltage if available.';
+const siteDetailsHelp = 'Site details are optional for a draft. Reply 1 phase or 3 phase for the inverter output. For a verified protection match, enter measured or approved site values. Reply SITE DETAILS ADVANCED for the format.';
+const advancedSiteDetailsHelp = 'Use measured or approved values. Example: SITE DETAILS ac voltage=230; ac phases=1; ac route=5; ac max load=16; ac fault=3; ac max breaker=25; ac poles=2. Route is metres, load and breaker are amps, fault is kA. Use input for AC input, ac for output, battery or solar for DC circuits.';
 
 const routes = [
   ['batteryCableRunM','Battery','battery',/^(?:battery|batt|bat)(?: to (?:the )?inverter)?\b/i],
@@ -153,9 +154,11 @@ function createQuoteConversation(draft, design, catalog, now, prior = null, inst
       const line = lineFromItem(item, quantity, true);
       const circuit = routes.find(row => row[2] === role)[1];
       const specs = item.technicalSpecs;
-      const rating = item.category === 'Cable' ? specs.csa + ' mm² per m'
+      const rating = /budget candidate/i.test(sizingBasis) ? ''
+        : item.category === 'Cable' ? specs.csa + ' mm² per m'
         : item.category === 'Breaker' ? specs.ratedA + ' A' : 'SPD ' + specs.uc + ' V';
-      return { ...line, role, sizingBasis, label: circuit + ' · ' + line.label + ' · ' + rating };
+      return { ...line, role, sizingBasis, label: circuit + ' · ' + line.label + (rating ? ' · ' + rating : '') +
+        (line.provisional || /budget candidate/i.test(sizingBasis) ? ' (protection to verify)' : '') };
     })
   ];
   // Supplier lists can inform a budget, but cannot prove availability.
@@ -315,6 +318,8 @@ function quotationText(quote, installer) {
       : line.qty === 1 ? naira(line.unitKobo) : `${naira(line.unitKobo)} each = ${naira(line.qty * line.unitKobo)}`;
     return `${index + 1}. ${line.qty} x ${line.label} · ${cost}`;
   });
+  const phasePrompt = !quote.scope && ![1,3].includes(Number(quote.installation?.acPhaseCount)) &&
+    !quote.installation?.phaseSkipped ? 'Is the inverter single phase or three phase? Reply 1 phase or 3 phase, or SKIP PHASE to continue without AC protection suggestions.' : '';
   const routesPrompt = !quote.scope && !quote.installation?.routesSkipped &&
     (!quote.panelChoice || quote.panelChoice.chosen) && quote.lines.every(line => line.unitKobo != null)
     ? cableQuestion(quote.installation) : '';
@@ -327,6 +332,7 @@ function quotationText(quote, installer) {
     !quote.scope && (quote.installation?.routesSkipped || !cableQuestion(quote.installation)) ? 'Reply PARTS to choose other accessories from inventory.' : '',
     quote.lines.some(line => line.role && line.category === 'Cable') ? 'Cable quantities allow two conductors plus 10%. Check earth wires and actual runs.' : '',
     issue || `${quote.scope}\nTotal: ${naira(total)}. Reply APPROVE QUOTE ${quoteRef(quote)} to receive the PDF here.`,
+    (!quote.panelChoice || quote.panelChoice.chosen) ? phasePrompt : '',
     !issue ? 'To revise a load, begin your reply with CHANGE. To swap an item, use SWAP item number TO exact inventory name.' : ''
   ].filter(Boolean).join('\n\n');
 }
@@ -380,6 +386,13 @@ function handleQuoteReply(quote, installer, message, customerParser) {
     return { approve: true };
   }
   if (/^refresh quote[.!]?$/i.test(input)) return { rebuild: true };
+  if (quote.sizing) {
+    const phase = /^(?:(?:it(?:'s| is)|inverter(?: is)?)\s+)?(single|one|1|three|3)\s*[- ]?\s*phase[.!]?$/i.exec(input);
+    if (phase) return { rebuild: true, installation: { ...quote.installation,
+      acPhaseCount: /^(?:three|3)$/i.test(phase[1]) ? 3 : 1, phaseSkipped: false } };
+    if (/^skip phase[.!]?$/i.test(input)) return { rebuild: true,
+      installation: { ...quote.installation, phaseSkipped: true } };
+  }
   if (quote.sizing && /^skip[.!]?$/i.test(input) && cableQuestion(quote.installation)) {
     return { rebuild: true, installation: { ...quote.installation, routesSkipped: true } };
   }
@@ -391,6 +404,7 @@ function handleQuoteReply(quote, installer, message, customerParser) {
   }
   const site = /^site details(?:\s+|$)([\s\S]*)$/i.exec(input);
   if (site) {
+    if (/^advanced$/i.test(site[1].trim())) return { text: advancedSiteDetailsHelp };
     const installation = parseQuoteSiteDetails(site[1], quote.installation);
     return installation ? { rebuild: true, installation } : { text: siteDetailsHelp };
   }

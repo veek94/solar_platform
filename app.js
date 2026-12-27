@@ -1362,7 +1362,7 @@ registerAppHandlerExtension("renderCustomerPortal", next => function(data,error=
 
 function quoteLineFromCatalog(item,qty){return{catalogId:item.id,label:[item.brand,item.name,item.dimension].filter(Boolean).join(' ').trim(),qty,price:Number(item.price)||0,cost:Number(item.cost)||0}}
 
-function installationMarkup(){return `<details class="installation-inputs"><summary>Installation details and protection</summary><p>Measure these cable routes at the site. Sunwise will add a matching in-stock cable or breaker only when its sizing data is complete. Leave unknown lengths blank; it will flag the missing item instead of guessing.</p><div class="form-grid"><label class="form-field"><span>Battery to inverter cable route (metres)</span><input name="batteryCableRunM" type="number" min="0.1" max="500" step="any" placeholder="Measure on site"></label><label class="form-field"><span>Solar array to inverter cable route (metres)</span><input name="pvCableRunM" type="number" min="0.1" max="500" step="any" placeholder="Measure on site"></label><label class="form-field"><span>AC input to inverter (metres)</span><input name="acInputCableRunM" type="number" min="0.1" max="500" step="any"></label><label class="form-field"><span>AC input voltage (V, line to line for three phase)</span><input name="acInputVoltageV" type="number" min="50" max="1000"></label><label class="form-field"><span>AC input phases</span><select name="acInputPhaseCount"><option value="">Confirm supply</option><option value="1">Single phase</option><option value="3">Three phase</option></select></label><label class="form-field"><span>AC output to distribution board (metres)</span><input name="acCableRunM" type="number" min="0.1" max="500" step="any" placeholder="Measure on site"></label><label class="form-field"><span>AC output voltage (V, line to line for three phase)</span><input name="acOutputVoltageV" type="number" min="50" max="1000" step="1" placeholder="e.g. 230"></label><label class="form-field"><span>AC output phases</span><select name="acPhaseCount"><option value="">Select from nameplate</option><option value="1">Single phase</option><option value="3">Three phase</option></select></label></div><small>For cable sizing, Sunwise also needs complete cable cross-section and approved ampacity data in Inventory. Breakers and cable choices remain preliminary and need installer review.</small>${protectionQuestions()}</details>`}
+function installationMarkup(){return `<details class="installation-inputs"><summary>Installation and protection (optional)</summary><label class="form-field"><span>Inverter output phase</span><select name="acPhaseCount"><option value="">Not known yet</option><option value="1">Single phase</option><option value="3">Three phase</option></select><small>Used for preliminary protection suggestions.</small></label><details><summary>Advanced site measurements</summary><p>Leave unknown values blank. Verify cable protection, fault levels and SPD coordination before installation.</p><div class="form-grid"><label class="form-field"><span>Battery to inverter cable route (metres)</span><input name="batteryCableRunM" type="number" min="0.1" max="500" step="any" placeholder="Measure on site"></label><label class="form-field"><span>Solar array to inverter cable route (metres)</span><input name="pvCableRunM" type="number" min="0.1" max="500" step="any" placeholder="Measure on site"></label><label class="form-field"><span>AC input to inverter (metres)</span><input name="acInputCableRunM" type="number" min="0.1" max="500" step="any"></label><label class="form-field"><span>AC input voltage (V, line to line for three phase)</span><input name="acInputVoltageV" type="number" min="50" max="1000"></label><label class="form-field"><span>AC input phases</span><select name="acInputPhaseCount"><option value="">Confirm supply</option><option value="1">Single phase</option><option value="3">Three phase</option></select></label><label class="form-field"><span>AC output to distribution board (metres)</span><input name="acCableRunM" type="number" min="0.1" max="500" step="any" placeholder="Measure on site"></label><label class="form-field"><span>AC output voltage (V, line to line for three phase)</span><input name="acOutputVoltageV" type="number" min="50" max="1000" step="1" placeholder="e.g. 230"></label></div><small>For cable sizing, Sunwise also needs complete cable cross-section and approved ampacity data in Inventory. Breakers and cable choices remain preliminary and need installer review.</small>${protectionQuestions()}</details></details>`}
 registerAppHandlerExtension('editProjectSurveyModal',next=>function(id){
   const result=next(id), form=document.getElementById('edit-project-survey-form');
   if(!form || form.querySelector('.installation-inputs'))return result;
@@ -1404,7 +1404,10 @@ function accessoryQuoteLine(entry){
   const line=quoteLineFromCatalog(entry.item,entry.quantity), spec=entry.item.technicalSpecs||{};
   if(entry.item.category==='Breaker') line.label+=' · '+spec.ratedA+' A / '+spec.ratedVoltageV+' V / '+spec.poles+'P';
   if(entry.item.category==='SPD') line.label+=' · Type '+(Number(spec.mode)===12?'1+2':'2')+' / '+spec.uc+' V';
-  return {...line,sizingBasis:entry.sizingBasis,reviewRequired:true,automaticAccessory:true};
+  if(entry.provisional) {
+    line.label=[entry.item.brand,entry.item.name,entry.item.dimension].filter(Boolean).join(' ')+' (protection to verify)';
+  }
+  return {...line,role:entry.role,sizingBasis:entry.sizingBasis,reviewRequired:true,automaticAccessory:true};
 }
 function installationInputsFromForm(form){
   const readNumber=name=>{const raw=String(form?.elements[name]?.value||'').trim();if(!raw)return null;const value=Number(raw);return Number.isFinite(value)&&value>0?value:null};
@@ -1458,7 +1461,7 @@ let lastQuoteSizingWarnings=[];
 
 registerAppHandlerExtension("createProject", next => function(form){const existing=new Set(db.projects.map(project=>project.id));lastQuoteSizingWarnings=[];next(form);const project=db.projects.find(entry=>!existing.has(entry.id));if(project&&lastQuoteSizingWarnings.length){project.quoteSizingWarnings=[...lastQuoteSizingWarnings];saveState()}});
 
-registerAppHandlerExtension("saveEditedQuote", next => function(form){const id=new FormData(form).get('projectId'),project=findProject(id),metadata=new Map([...(project?.items||[]),...(form._automaticLines||[])].filter(item=>item.reviewRequired&&item.catalogId).map(item=>[item.catalogId,{sizingBasis:item.sizingBasis,reviewRequired:true,automaticAccessory:item.automaticAccessory}]));next(form);if(!project||!metadata.size)return;for(const item of project.items){const saved=metadata.get(item.catalogId);if(saved)Object.assign(item,saved)}saveState();renderProjectModal(project)});
+registerAppHandlerExtension("saveEditedQuote", next => function(form){const id=new FormData(form).get('projectId'),project=findProject(id),metadata=new Map([...(project?.items||[]),...(form._automaticLines||[])].filter(item=>item.reviewRequired&&item.catalogId).map(item=>[item.catalogId,{sizingBasis:item.sizingBasis,reviewRequired:true,automaticAccessory:item.automaticAccessory,role:item.role}]));next(form);if(!project||!metadata.size)return;for(const item of project.items){const saved=metadata.get(item.catalogId);if(saved)Object.assign(item,saved)}saveState();renderProjectModal(project)});
 
 registerAppHandlerExtension("renderProjectModal", next => function(project){const result=next(project);if(!portalMode&&Array.isArray(project?.items)){const lines=project.items.filter(item=>item.reviewRequired&&item.sizingBasis),warnings=Array.isArray(project.quoteSizingWarnings)?project.quoteSizingWarnings:[],table=document.querySelector('.modal .detail-lines');if((lines.length||warnings.length)&&table)table.insertAdjacentHTML('afterend',`<div class="notice quote-sizing-review"><strong>Installer sizing review required</strong><br>${[...lines.map(item=>`${esc(item.label)}: ${esc(item.sizingBasis)}`),...warnings.map(esc)].join('<br>')}<br>These are preliminary selections. Confirm panel string design and all site conditions before issuing the final design. If an item has no compatible inventory match, update its ratings or add it manually.</div>`)}return result});
 
@@ -1911,23 +1914,57 @@ registerAppHandlerExtension('renderProjectModal', next => function(project) {
   }
   return result;
 });
+function reviewProjectProtection(p) {
+  const inverterLine = p.items.find(line => {
+    const item = db.catalog.find(product => product.id === line.catalogId);
+    return item?.category === 'Inverter' || /\binverter\b/i.test(line.label || '');
+  });
+  const inverter = inverterLine && (db.catalog.find(item => item.id === inverterLine.catalogId)
+    || db.catalog.find(item => item.category === 'Inverter' &&
+      String(inverterLine.label || '').startsWith([item.brand,item.name].filter(Boolean).join(' '))));
+  const site = p.design.installation || {};
+  if (![1,3].includes(Number(site.acPhaseCount))) {
+    const name = String(inverter?.name || inverterLine?.label || '');
+    const phase = /\b(?:three|3)[ -]?phase\b/i.test(name) ? 3 : /\b(?:single|one|1)[ -]?phase\b/i.test(name) ? 1 : '';
+    showModal('Inverter phase', 'Choose the output phase for preliminary protection suggestions.',
+      '<form id="protection-phase-form"><label class="form-field"><span>Inverter output</span><select name="phase" required><option value="">Choose phase</option><option value="1" '+(phase===1?'selected':'')+'>Single phase</option><option value="3" '+(phase===3?'selected':'')+'>Three phase</option></select></label><p>Detailed site measurements are optional for a draft. Verify protection ratings and coordination before installation.</p></form>',
+      '<button class="button-quiet" data-action="close-modal">Cancel</button><button class="button-primary" type="submit" form="protection-phase-form">Find suggestions</button>');
+    const form = document.getElementById('protection-phase-form');
+    form?.addEventListener('submit', async event => {
+      event.preventDefault();
+      if (!form.reportValidity()) return;
+      p.design.installation = { ...site, acPhaseCount: Number(form.elements.phase.value) };
+      if (await saveState('Inverter phase saved.')) reviewProjectProtection(p);
+    });
+    return;
+  }
+  const plan = window.SunwiseQuoteReview.planCatalogEquipment(p.design, db.catalog,
+    inverter ? { ProtectionInverter: inverter.id } : {});
+  const candidates = plan.accessories || [];
+  const kept = p.items.filter(line => !line.automaticAccessory || !candidates.some(row =>
+    line.role && line.role === row.role && (line.category || db.catalog.find(item=>item.id===line.catalogId)?.category) === row.item.category));
+  const added = candidates.filter(row => !kept.some(line =>
+    line.catalogId === row.item.id && (!row.role || line.role === row.role || !line.role)));
+  if (!added.length) {
+    showModal('Protection suggestions', 'No additional inventory matches were found.',
+      '<div class="notice">Sunwise needs a breaker or SPD in inventory with an identifiable circuit and rating. Solar breaker suggestions also need panel current and array layout. Existing quote items have been kept.</div><p>Advanced site details can be entered later to check fault ratings, cable protection and SPD coordination.</p>',
+      '<button class="button-quiet" data-action="close-modal">Close</button><button type="button" class="button-primary" id="protection-open-inventory">Review inventory</button>');
+    document.getElementById('protection-open-inventory')?.addEventListener('click',()=>{closeModal();setView('catalog')});
+    return;
+  }
+  editQuoteModal(p.id, [...kept, ...added.map(accessoryQuoteLine)], Number(p.quoteRevision)||1);
+  const editor = document.getElementById('quote-edit-form');
+  if (editor) {
+    editor._automaticLines = added.map(accessoryQuoteLine);
+    editor.insertAdjacentHTML('afterbegin','<div class="notice">Preliminary protection suggestions. Confirm circuit, cable, earthing and fault ratings before installation.<br>'+added.map(row=>esc(row.sizingBasis)).join('<br>')+'</div>');
+  }
+}
 document.addEventListener('click', event => {
   const target=event.target.closest('[data-review-protection]');
   if(target){
     const p=findProject(target.dataset.reviewProtection);
     if(!p || portalMode)return;
-    const plan=window.SunwiseQuoteReview.planCatalogEquipment(p.design,db.catalog);
-    const mismatch=Object.values(plan.selected).some(({item,quantity})=>!p.items.some(line=>line.catalogId===item.id && Number(line.qty)===quantity));
-    if(mismatch)return toast('The quote equipment differs from the design. Check the inverter, panels and batteries first.',true);
-    const kept=p.items.filter(line=>!line.automaticAccessory);
-    const added=(plan.accessories||[]).filter(row=>!kept.some(line=>line.catalogId===row.item.id));
-    if(!added.length)return toast('No new matches. Check the survey protection details and inventory ratings.',true);
-    editQuoteModal(p.id,[...kept,...added.map(accessoryQuoteLine)],Number(p.quoteRevision)||1);
-    const editor=document.getElementById('quote-edit-form');
-    if(editor){
-      editor._automaticLines=added.map(accessoryQuoteLine);
-      editor.insertAdjacentHTML('afterbegin','<div class="notice">This draft replaces automatic cable and protection lines. Check any manual substitutions before saving.<br>'+[...added.map(row=>row.sizingBasis),...plan.warnings].map(esc).join('<br>')+'</div>');
-    }
+    reviewProjectProtection(p);
     return;
   }
   const button = event.target.closest('[data-accessories]');
