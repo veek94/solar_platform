@@ -617,3 +617,27 @@ a.text-button{text-decoration:none;display:inline-block}
   .modal .quote-edit-toolbar>button:only-of-type{grid-column:1/-1}
   .modal .quote-sizing-review{min-width:0;grid-template-columns:minmax(0,1fr)}
 }
+
+/* Keep each quotation line inside the dialog on narrow screens. */
+#quote-edit-form .quote-edit-lines { grid-template-columns:minmax(0,1fr); margin:12px 0; gap:14px }
+#quote-edit-form .quote-edit-row {
+  min-width:0; padding:12px; border:1px solid #dfe7df; border-radius:12px;
+  grid-template-columns:repeat(4,minmax(0,1fr)); gap:12px; align-items:end;
+}
+#quote-edit-form .quote-edit-row label { display:grid; gap:5px; min-width:0; color:#53665d; font-size:12px; font-weight:600 }
+#quote-edit-form .quote-edit-row label:has([name=quote-product]) { grid-column:2/-1; margin-right:48px }
+#quote-edit-form .quote-edit-row label:has([name=quote-label]) { grid-column:1/-1 }
+#quote-edit-form .quote-edit-row select, #quote-edit-form .quote-edit-row input:not([type=hidden]) {
+  height:44px; font-size:14px; box-sizing:border-box; font-weight:400; color:#19392e
+}
+#quote-edit-form .quote-edit-row .delete-row { grid-column:-2/-1; grid-row:1; justify-self:end; width:42px; height:44px }
+#quote-edit-form .quote-edit-row label:has([name=quote-product]) { grid-row:1 }
+#quote-edit-form .quote-row-warning { grid-column:1/-1; grid-row:auto; min-height:0 }
+#quote-edit-form .quote-row-warning:empty { display:none }
+#quote-edit-form .quote-service-cost-row { grid-template-columns:minmax(0,1fr) minmax(0,1fr) 42px; align-items:center }
+@media(max-width:760px) {
+  #quote-edit-form .quote-edit-row:not(.quote-service-cost-row) { grid-template-columns:repeat(2,minmax(0,1fr)); gap:10px }
+  #quote-edit-form .quote-edit-row label:has([name=quote-filter]) { grid-column:1/-1; grid-row:1; margin-right:50px }
+  #quote-edit-form .quote-edit-row label:has([name=quote-product]) { grid-column:1/-1; grid-row:2; margin:0 }
+  #quote-edit-form .quote-edit-row select, #quote-edit-form .quote-edit-row input:not([type=hidden]) { font-size:16px }
+}

@@ -775,7 +775,7 @@ function updateQuoteEditor(){const rows=[...document.querySelectorAll('.quote-ed
 
 registerAppHandlerExtension("renderProjectModal", next => function(p){next(p);if(detailTab==='overview'&&!activeInvoices().some(i=>i.projectId===p.id)){document.querySelector('.modal .detail-lines')?.insertAdjacentHTML('beforebegin',`<div class="quote-edit-toolbar"><span>Edit components, quantities, and pricing</span><button class="button-secondary" data-action="edit-quote" data-id="${p.id}">Edit quotation</button></div>`);}});
 document.addEventListener('click',e=>{const row=e.target.closest('.clickable-project-row');if(row&&!e.target.closest('button,a,input,select,[data-action]'))openProject(row.dataset.projectId);const b=e.target.closest('[data-action]');if(!b)return;if(b.dataset.action==='edit-quote')editQuoteModal(b.dataset.id);if(b.dataset.action==='add-quote-line'){document.querySelector('.quote-edit-lines')?.insertAdjacentHTML('beforeend',quoteEditRow());updateQuoteEditor()}if(b.dataset.action==='remove-quote-line'){b.closest('.quote-edit-row')?.remove();updateQuoteEditor()}if(b.dataset.action==='add-quote-line'||b.dataset.action==='remove-quote-line')updateQuoteEditor()});
-document.addEventListener('change',e=>{if(e.target.name==='quote-product')handleQuoteProductChange(e.target)});
+
 document.addEventListener('input',e=>{if(e.target.closest('#quote-edit-form'))updateQuoteEditor()});
 document.addEventListener('submit',e=>{if(e.target.id==='quote-edit-form'){e.preventDefault();saveEditedQuote(e.target)}});
 document.addEventListener('keydown',e=>{if((e.key==='Enter'||e.key===' ')&&e.target.matches('.clickable-project-row')){e.preventDefault();openProject(e.target.dataset.projectId)}});
@@ -820,8 +820,12 @@ registerAppHandlerExtension("renderProjectModal", next => function(p){next(p);if
 function acceptQuoteBase(id){const p=findProject(id);if(!p)return;if(activeInvoices().some(i=>i.projectId===id)){portalMode=false;detailTab='overview';renderProjectModal(p);toast('This project already has an invoice. Use Revise invoice to make changes.',true);return}p.status='In progress';p.updated='Today';saveState();closeModal();invoiceChoiceModal(p)}
 
 registerAppHandlerExtension("renderProjectModal", next => function(p){next(p);if(activeInvoices().some(i=>i.projectId===p.id))document.querySelectorAll('.modal [data-action="accept-quote"]').forEach(button=>button.remove())});
-function editQuoteModal(id, proposedItems=null, expectedRevision=null, agentDraftId=''){const p=findProject(id);if(!p)return;if(activeInvoices().some(i=>i.projectId===id)){toast('This project has an issued invoice. Revise that invoice to change components or prices.',true);return}const items=Array.isArray(proposedItems)?proposedItems:p.items,baseRevision=expectedRevision??(Number(p.quoteRevision)||1),prepared=Array.isArray(proposedItems);showModal('Edit quotation',prepared?'Review Sunwise’s prepared draft. Nothing is saved until you submit this form.':'Choose catalog components, adjust quantities and prices, and enter model-specific warranty terms.',`<form id="quote-edit-form">${quoteInventoryNotice()}<div class="quote-edit-legend"><span>Catalog component</span><span>Description</span><span>Qty</span><span>Selling/unit (₦)</span><span>Private cost/unit</span><span>Warranty (years)</span><span></span></div><div class="quote-edit-lines">${items.map(quoteEditRow).join('')}</div><div class="quote-add-actions"><button type="button" class="add-appliance" data-action="add-quote-line">＋ Add component or cost line</button><button type="button" class="button-quiet" data-action="add-quote-logistics">＋ Add logistics</button><button type="button" class="button-quiet" data-action="add-quote-workmanship">＋ Add workmanship</button></div><div class="invoice-edit-total">Customer quotation total <strong id="quote-edit-total">${money(items.reduce((sum,item)=>sum+(Number(item.qty)||0)*(Number(item.price)||0),0))}</strong></div>${prepared?'<div class="notice">Prepared draft: verify item choice, quantity, selling price, cost, warranty and system sizing before saving. Saving updates the quote and retains its previous revision.</div>':''}<div class="notice">Enter warranty terms from the exact product documentation. Enter 0 if no warranty is offered. The customer invoice will show each component’s warranty and appliance backup schedule.</div><input type="hidden" name="projectId" value="${esc(p.id)}"><input type="hidden" name="expectedQuoteRevision" value="${baseRevision}">${agentDraftId?`<input type="hidden" name="agentDraftId" value="${esc(agentDraftId)}">`:''}</form>`,`<button class="button-quiet" data-action="close-modal">Cancel</button><button class="button-primary" type="submit" form="quote-edit-form">Save revised quotation</button>`,true);updateQuoteEditor()}
-document.addEventListener('change',e=>{if(e.target.name==='quote-product')handleQuoteProductChange(e.target)});
+function editQuoteModal(id, proposedItems=null, expectedRevision=null, agentDraftId=''){const p=findProject(id);if(!p)return;if(activeInvoices().some(i=>i.projectId===id)){toast('This project has an issued invoice. Revise that invoice to change components or prices.',true);return}const items=Array.isArray(proposedItems)?proposedItems:p.items,baseRevision=expectedRevision??(Number(p.quoteRevision)||1),prepared=Array.isArray(proposedItems);showModal('Edit quotation',prepared?'Review Sunwise’s prepared draft. Nothing is saved until you submit this form.':'Choose catalog components, adjust quantities and prices, and enter model-specific warranty terms.',`<form id="quote-edit-form">${quoteInventoryNotice()}<div class="quote-edit-lines">${items.map(quoteEditRow).join('')}</div><div class="quote-add-actions"><button type="button" class="add-appliance" data-action="add-quote-line">＋ Add component or cost line</button><button type="button" class="button-quiet" data-action="add-quote-logistics">＋ Add logistics</button><button type="button" class="button-quiet" data-action="add-quote-workmanship">＋ Add workmanship</button></div><div class="invoice-edit-total">Customer quotation total <strong id="quote-edit-total">${money(items.reduce((sum,item)=>sum+(Number(item.qty)||0)*(Number(item.price)||0),0))}</strong></div>${prepared?'<div class="notice">Prepared draft: verify item choice, quantity, selling price, cost, warranty and system sizing before saving. Saving updates the quote and retains its previous revision.</div>':''}<div class="notice">Enter warranty terms from the exact product documentation. Enter 0 if no warranty is offered. The customer invoice will show each component’s warranty and appliance backup schedule.</div><input type="hidden" name="projectId" value="${esc(p.id)}"><input type="hidden" name="expectedQuoteRevision" value="${baseRevision}">${agentDraftId?`<input type="hidden" name="agentDraftId" value="${esc(agentDraftId)}">`:''}</form>`,`<button class="button-quiet" data-action="close-modal">Cancel</button><button class="button-primary" type="submit" form="quote-edit-form">Save revised quotation</button>`,true);updateQuoteEditor()}
+document.addEventListener("change", event => {
+  const control = event.target;
+  if (control.name === "quote-product") handleQuoteProductChange(control);
+  if (control.name === "quote-filter") filterQuoteProducts(control);
+});
 function missingSystemWarranties(items){return snapshotComponentItems(items).filter(i=>['Inverter','Battery','Solar panel'].includes(i.category)&&(i.warrantyYears===null||i.warrantyYears===undefined||i.warrantyYears==='')).map(i=>i.label)}
 function saveEditedQuoteBase(form){const fd=new FormData(form),p=findProject(fd.get('projectId'));if(!p)return;const expectedRevision=Number(fd.get('expectedQuoteRevision'));if(expectedRevision&&(Number(p.quoteRevision)||1)!==expectedRevision){toast('This quotation changed while you were reviewing it. Reopen the latest version before saving.',true);return}if(activeInvoices().some(i=>i.projectId===p.id)){toast('An invoice was issued while this quote was open. Revise the invoice instead.',true);return}const rows=[...document.querySelectorAll('.quote-edit-row')];if(!rows.length){toast('Add at least one quotation line.',true);return}const items=rows.map(row=>{const warranty=row.querySelector('[name=quote-warranty]').value;return{label:row.querySelector('[name=quote-label]').value.trim(),qty:+row.querySelector('[name=quote-qty]').value,price:+row.querySelector('[name=quote-price]').value,cost:+row.querySelector('[name=quote-cost]').value||0,warrantyYears:warranty===''?null:+warranty,catalogId:row.querySelector('[name=quote-product]').value||undefined,category:row.querySelector('[name=quote-category]').value}});if(items.some(x=>!x.label||!Number.isInteger(x.qty)||x.qty<1||x.price<0||x.cost<0)){toast('Check descriptions, quantities, and prices on every line.',true);return}const underSpec=items.filter(i=>{const e=db.catalog.find(x=>x.id===i.catalogId);return e&&((e.category==='Inverter'&&e.capacity<p.design.inverter)||(e.category==='Battery'&&e.capacity*i.qty<p.design.battery)||(e.category==='Solar panel'&&e.capacity*i.qty<p.design.pv*1000))});if(underSpec.length){toast('One or more selected components do not meet the current design size. Choose a larger model or update the survey first.',true);return}p.revisions=p.revisions||[];p.revisions.push({revision:p.quoteRevision||1,items:p.items.map(i=>{const line={...i};if(db.catalog.some(item=>item.id===line.catalogId&&item.supplierImportOnly===true))delete line.catalogId;return line}),total:projectTotal(p),savedAt:new Date().toISOString(),reason:'Installer edited quotation'});const wasAwaiting=p.status==='Awaiting acceptance'||p.customerRequest?.status==='Approved';p.items=items;p.quoteRevision=(p.quoteRevision||1)+1;p.status=wasAwaiting?'Awaiting acceptance':'Quote ready';p.updated='Today';if(p.customerRequest?.status==='Approved')p.customerRequest.status='Superseded by revised quotation';saveState('Quotation components, prices, and warranty terms updated. The previous revision is retained.');closeModal();detailTab='overview';renderProjectModal(p)}
 function issueFullInvoiceBase(id) {
@@ -893,7 +897,14 @@ document.addEventListener('click',e=>{const b=e.target.closest('[data-action]');
 
 registerAppHandlerExtension("renderProjectModal", next => function(p){next(p);if(detailTab==='overview'){const invoice=activeInvoices().filter(i=>i.projectId===p.id).at(-1);if(invoice?.customerRevisionRequest?.message)document.querySelector('.modal-body')?.insertAdjacentHTML('beforeend',`<div class="customer-message-card"><strong>Customer request on ${esc(invoice.id)}</strong><p>${esc(invoice.customerRevisionRequest.message)}</p><small>${esc(invoice.customerRevisionRequest.createdAt||'')}</small><button class="button-secondary" data-action="revise-invoice" data-id="${invoice.id}">Prepare another revision</button></div>`)}});
 function snapshotComponentItems(items){return items.map(item=>{const product=linkedCatalogItem(item);return{...item,catalogId:item.catalogId||product?.id,category:item.category||product?.category||'Custom',warrantyYears:product?.warrantyYears??item.warrantyYears??null}})}
-function quoteEditRowBase(item={label:'',qty:1,price:0,cost:0}){const chosen=linkedCatalogItem(item);const warranty=chosen?.warrantyYears??item.warrantyYears??'';return `<div class="quote-edit-row"><select name="quote-product" aria-label="Choose inventory item"><option value="">${chosen?.supplierImportOnly === true ? "Supplier draft · confirm availability" : "Custom line item"}</option>${quoteOptions(chosen)}</select><input name="quote-label" required placeholder="Line item description" value="${esc(item.label)}"><input name="quote-qty" type="number" min="1" step="1" required value="${item.qty||1}" aria-label="Quantity"><input name="quote-price" type="number" min="0" step="1" required value="${item.price||0}" aria-label="Selling price per unit"><input name="quote-cost" type="number" min="0" step="1" required value="${item.cost||0}" aria-label="Private cost per unit"><input name="quote-warranty" type="number" min="0" step="0.5" value="${warranty}" placeholder="Years" aria-label="Manufacturer warranty years" ${chosen?'readonly':''}><input name="quote-category" type="hidden" value="${esc(chosen?.category||item.category||'Custom')}"><div class="quote-row-warning"></div><button type="button" class="delete-row" data-action="remove-quote-line" aria-label="Remove line">×</button></div>`}
+function quoteEditRowBase(item={label:'',qty:1,price:0,cost:0}){const chosen=linkedCatalogItem(item);const warranty=chosen?.warrantyYears??item.warrantyYears??'';return `<div class="quote-edit-row">
+    ${quotePicker(chosen)}
+    <label><span>Description</span><input name="quote-label" required placeholder="Line item description" value="${esc(item.label)}"></label>
+    <label><span>Quantity</span><input name="quote-qty" type="number" min="1" step="1" required value="${item.qty||1}" aria-label="Quantity"></label>
+    <label><span>Selling price / unit (₦)</span><input name="quote-price" type="number" min="0" step="1" required value="${item.price||0}" aria-label="Selling price per unit"></label>
+    <label><span>Private cost / unit (₦)</span><input name="quote-cost" type="number" min="0" step="1" required value="${item.cost||0}" aria-label="Private cost per unit"></label>
+    <label><span>Warranty (years)</span><input name="quote-warranty" type="number" min="0" step="0.5" value="${warranty}" placeholder="Years" aria-label="Manufacturer warranty years" ${chosen?'readonly':''}></label>
+    <input name="quote-category" type="hidden" value="${esc(chosen?.category||item.category||'Custom')}"><div class="quote-row-warning"></div><button type="button" class="delete-row" data-action="remove-quote-line" aria-label="Remove line">×</button></div>`}
 const supplierEstimatePrefix = "supplier-estimate:";
 function handleQuoteProductChange(select){
   if (select.value.startsWith(supplierEstimatePrefix)) {
@@ -902,6 +913,7 @@ function handleQuoteProductChange(select){
     const row = select.closest(".quote-edit-row");
     select.value = "";
     if (!row || !item) return;
+    select.innerHTML = quoteOptions(row.querySelector("[name=quote-filter]").value, null, "Supplier estimate copied");
     row.querySelector("[name=quote-label]").value = [item.brand,item.name,item.dimension].filter(Boolean).join(" ") + " (confirm model and stock)";
     row.querySelector("[name=quote-price]").value = item.price;
     row.querySelector("[name=quote-cost]").value = item.cost || 0;
@@ -1423,21 +1435,61 @@ function quoteInventoryNotice() {
   const hasQuoteItems = db.catalog.some(item => item.supplierImportOnly !== true);
   if (!hasDrafts && hasQuoteItems) return "";
   if (!hasDrafts) return '<div class="notice">Your inventory has no components yet. Add one in My inventory or enter a custom line here.</div>';
-  const heading = hasQuoteItems ? "" : "Available inventory is empty. ";
-  return `<div class="notice">${heading}Choose a priced item from <strong>Supplier estimates</strong> to copy it into an editable line. Confirm the item and stock before sharing. Complete the datasheet in <strong>My inventory</strong> to make the item available for automatic matching.</div>`;
+  return '<div class="notice">Choose a category, then a component. Supplier estimates use your selling price. Confirm the model and stock before sharing.</div>';
 }
 
-function quoteOptions(chosen) {
-  const groups=new Map(quoteCategories.map(name=>[name,[]]));
-  for(const item of db.catalog.filter(item=>item.supplierImportOnly!==true)){
-    const key=inventoryGroup(item);
-    if(!groups.has(key))groups.set(key,[]);
-    groups.get(key).push('<option value="'+esc(item.id)+'" '+(chosen?.id===item.id?'selected':'')+'>'+esc(variantLabel(item))+'</option>');
+function quoteGroup(item) {
+  return inventoryGroup(item) || "Other";
+}
+
+function quoteCandidates() {
+  return db.catalog.filter(item => item.supplierImportOnly !== true || Number(item.price) > 0);
+}
+
+function quotePicker(chosen) {
+  const groups = new Map();
+  for (const item of quoteCandidates()) {
+    const group = quoteGroup(item);
+    groups.set(group, (groups.get(group) || 0) + 1);
   }
-  const estimates = db.catalog.filter(item => item.supplierImportOnly === true && Number(item.price) > 0);
-  if (estimates.length) groups.set("Supplier estimates", estimates.map(item =>
-    `<option value="${esc(supplierEstimatePrefix + item.id)}">${esc(variantLabel(item))}</option>`));
-  return [...groups].filter(([,rows])=>rows.length).map(([key,rows])=>'<optgroup label="'+esc(key)+'">'+rows.join('')+'</optgroup>').join('');
+  const current = chosen && quoteGroup(chosen);
+  const category = groups.has(current) ? current : "";
+  const options = [...groups.keys()].sort((a,b) => a.localeCompare(b)).map(group =>
+    `<option value="${esc(group)}" ${group === category ? "selected" : ""}>${esc(group)} (${groups.get(group)})</option>`).join("");
+  return `<label><span>Category</span><select name="quote-filter">
+    <option value="">Choose category</option>${options}<option value="__custom">Custom line item</option>
+    </select></label>
+    <label><span>Component</span><select name="quote-product" ${category ? "" : "disabled"}>
+      ${quoteOptions(category, chosen, chosen?.supplierImportOnly ? "Supplier estimate · confirm stock" : "Choose component")}
+    </select></label>`;
+}
+
+function quoteOptions(group, chosen, prompt) {
+  const items = quoteCandidates().filter(item => quoteGroup(item) === group)
+    .sort((a,b) => variantLabel(a).localeCompare(variantLabel(b), "en", {numeric:true}));
+  const selected = chosen && !chosen.supplierImportOnly ? chosen.id : "";
+  const kept = selected && !items.some(item => item.id === selected);
+  const options = [`<option value="${kept ? esc(selected) : ""}" disabled ${kept || !selected ? "selected" : ""}>${kept ? "Keep current component" : prompt}</option>`];
+  for (const estimate of [false,true]) {
+    const rows = items.filter(item => (item.supplierImportOnly === true) === estimate);
+    if (!rows.length) continue;
+    options.push(`<optgroup label="${estimate ? "Supplier estimates" : "Inventory"}">`);
+    for (const item of rows) {
+      const value = estimate ? supplierEstimatePrefix + item.id : item.id;
+      options.push(`<option value="${esc(value)}" ${value === selected ? "selected" : ""}>${esc(variantLabel(item))}</option>`);
+    }
+    options.push("</optgroup>");
+  }
+  return options.join("");
+}
+
+function filterQuoteProducts(filter) {
+  const select = filter.closest(".quote-edit-row").querySelector("[name=quote-product]");
+  const custom = filter.value === "__custom";
+  const current = custom ? null : db.catalog.find(item => item.id === select.value);
+  select.innerHTML = quoteOptions(filter.value, current, custom ? "Custom line item" : "Choose component");
+  select.disabled = !filter.value || custom;
+  if (custom) handleQuoteProductChange(select);
 }
 function variantLabel(item){
   const s=item.technicalSpecs||{};
