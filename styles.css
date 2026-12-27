@@ -787,3 +787,72 @@ a.text-button{text-decoration:none;display:inline-block}
 .public-portfolio-gallery img{width:100%;aspect-ratio:4/3;object-fit:cover;border-radius:10px;background:#e5ece2}
 .public-portfolio-footer{margin:22px 0 0;border-top:1px solid #dce6dc;padding-top:14px}
 @media(max-width:600px){.portfolio-launch-card{align-items:stretch;flex-direction:column}.public-portfolio-shell{margin-top:18px}.portfolio-update-choices{margin-left:0}}
+/* Keep the help launcher inside the visible screen, even on narrow inventory cards. */
+@media (max-width: 740px) {
+  html, body { max-width: 100%; overflow-x: clip; }
+  .app-shell, .main-area, .content-wrap, .catalog-grid, .equipment-card { min-width: 0; }
+  .equipment-footer { flex-wrap: wrap; gap: 12px; align-items: flex-start; }
+  .equipment-card-actions { flex-wrap: wrap; min-width: 0; max-width: 100%; }
+  .sunwise-copilot-launcher {
+    right: max(12px, env(safe-area-inset-right, 0px));
+    bottom: calc(12px + env(safe-area-inset-bottom, 0px));
+    max-width: calc(100% - 24px - env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px));
+    white-space: nowrap;
+  }
+}
+
+.today-chat-filters { display:flex; flex-wrap:wrap; gap:6px; margin:0 0 6px; }
+.today-chat-filters button {
+  border:1px solid var(--line); background:#fff; color:#53665a;
+  border-radius:999px; padding:8px 13px; font-size:12px; font-weight:700;
+}
+.today-chat-filters button[aria-pressed="true"] { background:var(--forest); color:#fff; border-color:var(--forest); }
+.today-chat-thread, .today-inbox-settings {
+  border:1px solid var(--line); border-radius:14px; background:#fff; min-width:0;
+}
+.today-chat-thread > summary, .today-inbox-settings > summary, .today-message-tools > summary,
+.today-wa-history > summary { cursor:pointer; }
+.today-chat-thread > summary { display:grid; gap:5px; padding:14px 16px; list-style:none; }
+.today-chat-thread > summary::-webkit-details-marker { display:none; }
+.today-chat-heading { display:flex; justify-content:space-between; align-items:center; gap:8px; }
+.today-chat-heading strong { color:var(--forest); font-size:15px; overflow-wrap:anywhere; }
+.today-chat-heading small { flex:none; color:#647367; background:#f0f4ed; padding:4px 8px; border-radius:99px; font-size:10px; }
+.today-chat-heading .chat-pending { color:#80591b; background:#fff1d6; }
+.today-chat-preview { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; color:#526259; font-size:13px; }
+.today-chat-meta { color:#718076; font-size:11px; }
+.today-chat-body { display:grid; gap:10px; padding:12px; border-top:1px solid var(--line); background:#f5f8f2; border-radius:0 0 14px 14px; }
+.today-chat-body .today-whatsapp-message { padding:12px; border-radius:12px 12px 12px 3px; max-width:100%; }
+.today-chat-body .today-whatsapp-message p { margin:6px 0; }
+.today-message-tools, .today-wa-history { color:#53665a; font-size:12px; }
+.today-message-tools { margin-top:10px; }
+.today-wa-history .today-whatsapp-message { margin-top:8px; }
+.today-inbox-settings { padding:12px 14px; }
+.today-inbox-settings > summary { color:var(--forest); font-size:13px; font-weight:700; }
+.today-inbox-settings[open] > :not(summary) { margin-top:12px; }
+.today-wa-batch-toolbar[hidden] { display:none !important; }
+.sidebar-bottom > .text-button { display:block; margin:0 0 14px; padding:8px 5px; text-align:left; }
+.today-agent-drafts-panel[hidden], .today-lead-offers-panel[hidden], .whatsapp-setup[hidden] { display:none !important; }
+@media(max-width:740px) {
+  .today-whatsapp-panel { padding:14px; }
+  .today-chat-thread > summary { padding:12px; }
+  .today-chat-body { padding:8px; }
+  .today-chat-body .today-whatsapp-message { padding:10px; }
+  .today-wa-select { width:auto; }
+}
+
+/* Compact conversation layout and accessible message composer. */
+.sr-only { position:absolute; width:1px; height:1px; padding:0; margin:-1px; overflow:hidden; clip:rect(0,0,0,0); white-space:nowrap; border:0; }
+.copilot-modal .modal-head p { margin:3px 0 0; }
+.copilot-modal .modal-body { gap:8px; }
+.copilot-modal .copilot-thread { gap:12px; padding:6px 4px; margin:0; overscroll-behavior:contain; }
+.copilot-message { overflow-wrap:anywhere; box-shadow:none; }
+.copilot-modal #copilot-chat-form { grid-template-columns:minmax(0,1fr) auto; gap:8px; padding:8px; box-shadow:none; }
+.copilot-modal #copilot-chat-form textarea { width:100%; min-height:44px; max-height:120px; resize:vertical; }
+.copilot-modal #copilot-chat-form button { grid-column:2; grid-row:1; align-self:end; }
+.copilot-modal .modal-foot:has(.copilot-revoke[hidden]) { display:none; }
+@media(max-width:740px) {
+  .copilot-modal .modal-body { min-height:0; height:calc(100dvh - 115px); max-height:calc(100dvh - 115px); }
+  .copilot-modal .copilot-thread { min-height:80px; }
+  .copilot-message { width:min(92%, 560px); }
+  .copilot-modal #copilot-chat-form button { justify-self:end; }
+}

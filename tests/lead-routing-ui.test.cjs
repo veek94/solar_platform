@@ -13,7 +13,7 @@ test('Today displays private installer offers, expiry time, and increments the n
   const inboxSlot = { innerHTML: '' };
   const draftsSlot = { innerHTML: '' };
   const panel = { hidden: true };
-  const badge = { textContent: '' };
+  const badge = { textContent: '', setAttribute() {} };
   const crumb = { textContent: '' };
   const handlers = {
     render: () => 'rendered',

@@ -5,6 +5,8 @@
   let leadRoutingUnavailable = false;
   let whatsappInboxMessageOrder = [];
   const selectedWhatsAppMessageIds = new Set();
+  let inboxFilter = 'open';
+  let lastInboxData = null;
   let linkedWhatsAppDraftId = '';
   let linkedWhatsAppDraftTimer = null;
   let linkedWhatsAppDraftAttempts = 0;
@@ -78,9 +80,15 @@
     if (!activeInstaller || portalMode) return;
     if (currentView !== 'today') { setView('today'); return; }
     const surveyLink = location.hash.startsWith('#whatsapp-draft=');
+    if (!document.getElementById(`whatsapp-message-${id}`) && inboxFilter !== 'all' &&
+        lastInboxData?.messages?.some(item => item.id === id)) {
+      inboxFilter = 'all';
+      renderWhatsAppInbox(lastInboxData, true);
+    }
     const card = document.getElementById(`whatsapp-message-${id}`);
-    const messageHistory = card?.closest?.('.today-wa-history');
-    if (messageHistory) messageHistory.open = true;
+    for (let parent = card?.parentElement; parent; parent = parent.parentElement) {
+      if (parent.tagName === 'DETAILS') parent.open = true;
+    }
     if (surveyLink ? window.__sunwiseWhatsAppSurveyDrafts?.[id]?.draft : card) {
       clearTimeout(linkedWhatsAppDraftTimer);
       linkedWhatsAppDraftTimer = null;
@@ -109,12 +117,15 @@
   function updateTodayBadge() {
     const count = window.SunwiseTodayQueue.buildTodayQueue({ projects: db.projects, invoices: activeInvoices() }).length + whatsappInboxCount + leadOfferCount;
     const badge = document.querySelector('#today-count');
-    if (badge) badge.textContent = count ? String(count) : '';
+    if (badge) {
+      badge.textContent = count ? String(count) : '';
+      badge.title = count + ' open actions and inbox groups';
+      badge.setAttribute('aria-label', count + ' open actions and inbox groups');
+    }
   }
   function todayView() {
     const today = window.SunwiseTodayQueue.lagosDate();
     const tasks = window.SunwiseTodayQueue.buildTodayQueue({ projects: db.projects, invoices: activeInvoices(), today });
-    const urgentCount = tasks.filter(task => task.priority <= 1).length;
     const connectedWorkspace = apiMode && activeInstaller;
     const actions = tasks.map(task => {
       const projectButton = task.projectId ? `<button type="button" class="button-quiet" data-action="open-project" data-id="${esc(task.projectId)}">Open project</button>` : '';
@@ -134,18 +145,19 @@
       return `<article class="today-task"><div class="today-task-priority priority-${task.priority}">${esc(tag)}</div><div class="today-task-copy"><h2>${esc(task.title)}</h2><p>${esc(task.detail)}</p>${meta}</div><div class="today-task-actions">${taskButton}${messageButton}${projectButton}</div></article>`;
     }).join('');
     const inboxPanels = connectedWorkspace ? `
+      <section class="panel today-whatsapp-panel"><div class="panel-head"><h2 class="panel-title">WhatsApp messages</h2></div><div id="today-whatsapp-inbox" class="today-whatsapp-inbox"><div class="empty-state">Loading messages…</div></div></section>
       <section class="panel today-lead-offers-panel" id="today-lead-offers-panel" hidden><div class="panel-head"><div><div class="panel-title">Installer requests</div><div class="panel-subtitle">Customer contact details are shared only with the first installer who accepts a request.</div></div></div><div id="today-lead-offers"><div class="empty-state">Checking for matched installer requests…</div></div></section>
-      <section class="panel today-agent-drafts-panel"><div class="panel-head"><h2 class="panel-title">Sunwise drafts</h2></div><div id="today-agent-drafts"><div class="empty-state">Loading saved drafts…</div></div></section>
-      <section class="panel today-whatsapp-panel"><div class="panel-head"><h2 class="panel-title">WhatsApp messages</h2></div><div id="today-whatsapp-inbox" class="today-whatsapp-inbox"><div class="empty-state">Loading your WhatsApp inbox…</div></div></section>` : '';
-    return `${pageHead('', 'Today', 'See who needs a reply and what’s due.', '<button class="button-primary" data-action="new-project">＋ New project</button>')}
-      <section class="today-summary"><div><span>Open actions</span><strong>${tasks.length}</strong></div><div><span>Needs attention today</span><strong>${urgentCount}</strong></div></section>
-      <section class="panel today-queue-panel"><div class="panel-head"><h2 class="panel-title">Your action list</h2></div><div class="today-queue">${actions || '<div class="empty-state">You’re all caught up.</div>'}</div></section>${inboxPanels}`;
+      <section class="panel today-agent-drafts-panel" hidden><div class="panel-head"><h2 class="panel-title">Sunwise drafts</h2></div><div id="today-agent-drafts"></div></section>` : '';
+    return `${pageHead('', 'Today', 'Messages and actions that need your attention.', '<button class="button-primary" data-action="new-project">＋ New project</button>')}
+      ${tasks.length ? `<section class="panel today-queue-panel"><div class="panel-head"><h2 class="panel-title">Actions · ${tasks.length}</h2></div><div class="today-queue">${actions}</div></section>` : ''}${inboxPanels}`;
   }
 
   function renderAgentDrafts(drafts) {
     const slot = document.querySelector('#today-agent-drafts');
     if (!slot) return;
     const agentDrafts = Array.isArray(drafts) ? drafts : [];
+    const panel = slot.closest('.today-agent-drafts-panel');
+    if (panel) panel.hidden = agentDrafts.length === 0;
     if (!agentDrafts.length) {
       slot.innerHTML = '<div class="empty-state">No open Sunwise quotation drafts. Prepared changes will stay here until you review and save or discard them.</div>';
       return;
@@ -175,7 +187,11 @@
       if (activeInstaller?.id !== installerId || document.querySelector('#today-agent-drafts') !== slot) return;
       renderAgentDrafts(result.drafts);
     } catch {
-      if (slot.isConnected) slot.innerHTML = '<div class="empty-state">Saved drafts could not be loaded. Reopen Today to try again.</div>';
+      if (slot.isConnected) {
+        const panel = slot.closest('.today-agent-drafts-panel');
+        if (panel) panel.hidden = false;
+        slot.innerHTML = '<div class="empty-state">Saved drafts could not be loaded. Reopen Today to try again.</div>';
+      }
     }
   }
 
@@ -183,8 +199,8 @@
     const panel = document.querySelector('#today-lead-offers-panel');
     const slot = document.querySelector('#today-lead-offers');
     if (!panel || !slot) return;
-    panel.hidden = !enabled;
     const rows = Array.isArray(offers) ? offers : [];
+    panel.hidden = !enabled || rows.length === 0;
     leadOfferCount = rows.length;
     updateTodayBadge();
     slot.innerHTML = rows.length ? `<div class="today-agent-drafts">${rows.map(offer => `<article class="today-agent-draft"><div><strong>${esc(offer.city)} · ${esc(offer.stateCode)}</strong><small>${esc(offer.summary?.dailyEnergyKwh)} kWh/day · ${esc(offer.summary?.backupHours)} backup hours · Round ${esc(offer.round)}</small><small>Offer expires ${esc(dateTimeLabel(offer.offerExpiresAt))} WAT</small></div><div class="today-agent-draft-actions"><button type="button" class="button-primary" data-action="respond-lead-offer" data-id="${esc(offer.id)}" data-decision="accept">Accept request</button><button type="button" class="button-quiet" data-action="respond-lead-offer" data-id="${esc(offer.id)}" data-decision="decline">Decline</button></div></article>`).join('')}</div>`
@@ -203,11 +219,15 @@
       if (!response.ok) throw new Error(result.error || 'Installer requests are unavailable.');
       renderLeadOffers(result.offers, result.enabled !== false);
     } catch {
-      if (slot.isConnected) slot.innerHTML = '<div class="empty-state">Installer requests could not be loaded. Reopen Today to try again.</div>';
+      if (slot.isConnected) {
+        const panel = document.querySelector('#today-lead-offers-panel');
+        if (panel) panel.hidden = false;
+        slot.innerHTML = '<div class="empty-state">Installer requests could not be loaded. Reopen Today to try again.</div>';
+      }
     }
   }
 
-  function renderWhatsAppInbox(data) {
+  function renderWhatsAppInbox(data, force = false) {
     const slot = document.querySelector('#today-whatsapp-inbox');
     if (!slot) return;
     if (!data.receiveConfigured) {
@@ -229,8 +249,13 @@
         ? '<p class="notice">Verify the business phone you send WhatsApp messages from in Account settings.</p>'
         : '';
     const autoDraftEnabled = !!data.autoDraftEnabled;
-    const automaticDraftMarkup = consent ? `<div class="today-wa-auto-draft"><p><strong>Automatic mode is optional.</strong> When enabled, Sunwise uses AI to prepare a survey from messages sent by your verified business phone. Completed guided surveys with customer details save a project and draft quotation. In WhatsApp, review the sizing and itemized prices, supply missing prices, and approve the quote to receive a PDF on that phone.</p><button type="button" class="${autoDraftEnabled ? 'button-quiet' : 'button-secondary'}" data-action="toggle-whatsapp-auto-draft" data-enabled="${autoDraftEnabled ? 'true' : 'false'}" ${!data.autoDraftAvailable ? 'disabled title="Configure WhatsApp intake and replies, an AI provider, a public workspace URL, and a verified business phone first."' : ''}>${autoDraftEnabled ? 'Turn off automatic drafts' : 'Turn on automatic drafts'}</button>${data.autoDraftAvailable ? '' : '<small>Automatic drafts need WhatsApp intake and replies, an AI provider, a public workspace URL, and a verified business phone.</small>'}</div>` : '';
-    const consentMarkup = `<section class="today-wa-ai-consent" aria-label="WhatsApp AI processing consent"><div><strong>AI survey drafts and command suggestions</strong><p>Optional. When you prepare a response, the selected WhatsApp message and limited project, inventory, specifications, and customer-facing prices may be sent to the configured AI provider. Message text is sent as written, so leave out details you do not want processed. Account contact fields, internal purchase costs, government IDs, payment details, and journal photos are excluded from workspace context. AI may prepare one review step; it never changes inventory or account details, issues an invoice, or records a payment. You can separately enable automatic survey drafts. Revoking consent removes saved AI drafts and command proposals.</p>${data.aiConfigured ? '' : '<small>WhatsApp AI assistance is unavailable until an AI provider key is configured.</small>'}${automaticDraftMarkup}</div><button type="button" class="${consent ? 'button-quiet' : 'button-secondary'}" data-action="${consent ? 'revoke-whatsapp-ai' : 'enable-whatsapp-ai'}" ${!data.aiConfigured && !consent ? 'disabled title="Configure the AI provider first."' : ''}>${consent ? 'Revoke AI consent' : 'Enable WhatsApp AI'}</button></section>`;
+    const automaticDraftMarkup = consent ? `<div class="today-wa-auto-draft"><p><strong>Automatic mode is optional.</strong> Prepare surveys and draft quotes from your verified WhatsApp phone. Review and approve quotes before receiving a PDF.</p><button type="button" class="${autoDraftEnabled ? 'button-quiet' : 'button-secondary'}" data-action="toggle-whatsapp-auto-draft" data-enabled="${autoDraftEnabled ? 'true' : 'false'}" ${!data.autoDraftAvailable ? 'disabled title="Configure WhatsApp intake and replies, an AI provider, a public workspace URL, and a verified business phone first."' : ''}>${autoDraftEnabled ? 'Turn off automatic drafts' : 'Turn on automatic drafts'}</button>${data.autoDraftAvailable ? '' : '<small>Automatic drafts need WhatsApp intake and replies, an AI provider, a public workspace URL, and a verified business phone.</small>'}</div>` : '';
+    const consentMarkup = `<section class="today-wa-ai-consent" aria-label="WhatsApp AI processing consent"><div><strong>AI survey drafts and command suggestions</strong><p>With consent, selected messages and limited project, inventory and selling-price details may be sent to the configured AI provider. Messages are sent as written. Private account details, costs, IDs, payments and journal photos are excluded from workspace context. Revoking consent removes saved AI drafts and proposals.</p>${data.aiConfigured ? '' : '<small>WhatsApp AI assistance is unavailable until an AI provider key is configured.</small>'}${automaticDraftMarkup}</div><button type="button" class="${consent ? 'button-quiet' : 'button-secondary'}" data-action="${consent ? 'revoke-whatsapp-ai' : 'enable-whatsapp-ai'}" ${!data.aiConfigured && !consent ? 'disabled title="Configure the AI provider first."' : ''}>${consent ? 'Revoke AI consent' : 'Enable WhatsApp AI'}</button></section>`;
+    if (!force && lastInboxData && slot.querySelector('.today-chat-filters') &&
+        JSON.stringify(lastInboxData) === JSON.stringify(data)) return;
+    lastInboxData = data;
+    const openThreads = new Set([...slot.querySelectorAll('[data-chat-thread][open]')].map(node => node.dataset.chatThread));
+    const settingsOpen = !!slot.querySelector('.today-inbox-settings[open]');
     const messages = Array.isArray(data.messages) ? data.messages : [];
     const groups = new Map();
     const knownConversations = new Map(messages.filter(item => item.quoteConversationId && item.surveyDraft?.projectId)
@@ -241,7 +266,7 @@
       seen.add(item.id);
       const projectId = item.surveyDraft?.projectId;
       const conversationId = item.quoteConversationId || knownConversations.get(projectId);
-      const groupKey = conversationId ? 'quote:' + conversationId : projectId ? 'project:' + projectId : 'message:' + item.id;
+      const groupKey = conversationId ? 'quote:' + conversationId : projectId ? 'project:' + projectId : 'unassigned';
       const group = groups.get(groupKey) || [];
       group.push(item);
       groups.set(groupKey, group);
@@ -255,14 +280,15 @@
       wattageDefaults: Array.isArray(item.surveyDraft.wattageDefaults) ? item.surveyDraft.wattageDefaults : []
     }]));
     window.__sunwiseWhatsAppCommandActions = Object.fromEntries(messages.filter(item => item.commandDraft).map(item => [item.id, item.commandDraft]));
-    whatsappInboxCount = [...groups.values()].filter(([latest]) => latest.status !== 'reviewed').length;
+    const needsReview = group => group.some(item => item.status !== 'reviewed');
+    whatsappInboxCount = [...groups.values()].filter(needsReview).length;
     updateTodayBadge();
     if (!messages.length) {
-      slot.innerHTML = `${phoneNotice}${consentMarkup}<div class="empty-state">No WhatsApp messages yet.${data.replyConfigured ? '' : ' Message replies also need the Cloud API access token configured.'}</div>`;
+      slot.innerHTML = `<div class="empty-state">No WhatsApp messages yet.</div><details class="today-inbox-settings"><summary>WhatsApp settings</summary>${phoneNotice}${consentMarkup}</details>`;
       return;
     }
     const selectedCount = selectedWhatsAppMessageIds.size;
-    const batchToolbar = consent ? `<div class="today-wa-batch-toolbar"><div><strong>Build a survey from several messages</strong><small data-wa-selected-count>${selectedCount} selected · choose related messages from one survey</small></div><button type="button" class="button-secondary" data-action="prepare-whatsapp-batch" ${selectedCount ? '' : 'disabled'}>Prepare selected messages as one survey</button></div>` : '';
+    const batchToolbar = consent ? `<div class="today-wa-batch-toolbar" ${selectedCount ? '' : 'hidden'}><div><strong>Selected messages</strong><small data-wa-selected-count>${selectedCount} selected</small></div><button type="button" class="button-secondary" data-action="prepare-whatsapp-batch" ${selectedCount ? '' : 'disabled'}>Prepare survey</button></div>` : '';
     const renderMessage = (item, superseded = false) => {
       const stamp = Date.parse(item.receivedAt || '');
       const when = Number.isFinite(stamp) ? new Date(stamp).toLocaleString('en-NG', { dateStyle: 'medium', timeStyle: 'short', timeZone: 'Africa/Lagos' }) : 'Received';
@@ -310,14 +336,37 @@
         ? `<small class="today-wa-delivery-status delivery-${esc(item.acknowledgementStatus)}" role="status">${esc(acknowledgement)}</small>` : '';
       const retryAcknowledgement = item.canRetryAcknowledgement
         ? `<button type="button" class="button-secondary" data-action="retry-whatsapp-acknowledgement" data-id="${esc(item.id)}">Retry reply once</button>` : '';
-      return `<article id="whatsapp-message-${esc(item.id)}" class="today-whatsapp-message"><div class="today-whatsapp-message-head"><strong>${superseded ? 'Earlier version' : item.status === 'reviewed' ? 'Reviewed' : 'Needs review'}</strong><small>${esc(when)}</small></div><p>${esc(item.message)}</p>${acknowledgementMarkup}${autoStatusMarkup}${selectMarkup}<div class="today-wa-message-actions">${prepareCommand}${prepare}${retryAcknowledgement}${markReviewed}</div>${commandMarkup}${surveyMarkup}</article>`;
+      return `<article id="whatsapp-message-${esc(item.id)}" class="today-whatsapp-message"><div class="today-whatsapp-message-head"><strong>${superseded ? 'Earlier message' : item.status === 'reviewed' ? 'Reviewed' : 'Needs review'}</strong><small>${esc(when)}</small></div><p>${esc(item.message)}</p>${acknowledgementMarkup}${autoStatusMarkup}${commandMarkup}${surveyMarkup}${superseded ? '' : prepare}<details class="today-message-tools"><summary>Message actions</summary>${selectMarkup}<div class="today-wa-message-actions">${superseded ? prepare : ''}${prepareCommand}${retryAcknowledgement}${markReviewed}</div></details></article>`;
     };
-    slot.innerHTML = phoneNotice + consentMarkup + batchToolbar + [...groups.values()].map(([latest, ...history]) => {
+    const filters = `<div class="today-chat-filters" aria-label="Filter inbox">
+      ${[['open','Needs review'],['all','All'],['reviewed','Reviewed']].map(([key,label]) =>
+        `<button type="button" data-wa-filter="${key}" aria-pressed="${inboxFilter === key}">${label}</button>`).join('')}
+    </div>`;
+    const threads = [...groups.entries()].filter(([,group]) =>
+      inboxFilter === 'all' || (inboxFilter === 'open' ? needsReview(group) : !needsReview(group)));
+    const cards = threads.map(([key, group]) => {
+      const [latest, ...history] = group;
+      const customer = group.find(item => item.surveyDraft?.draft?.customerName)?.surveyDraft?.draft?.customerName;
+      const title = customer || (key === 'unassigned' ? 'Unassigned messages' : 'Survey conversation');
+      const pending = needsReview(group);
+      const preview = String(latest.message || '').replace(/\s+/g, ' ').slice(0, 110);
       const prior = history.length ? `<details class="today-wa-history"><summary>${history.length} earlier ${history.length === 1 ? 'message' : 'messages'}</summary>
-        ${history.map(item => renderMessage(item, true)).join('')}</details>` : '';
-      return renderMessage(latest) + prior;
+        ${[...history].reverse().map(item => renderMessage(item, true)).join('')}</details>` : '';
+      return `<details class="today-chat-thread" data-chat-thread="${esc(key)}" ${openThreads.has(key) ? 'open' : ''}>
+        <summary><span class="today-chat-heading"><strong>${esc(title)}</strong><small class="${pending ? 'chat-pending' : ''}">${pending ? 'Needs review' : 'Reviewed'}</small></span>
+        <span class="today-chat-preview">${esc(preview || 'Message')}</span><span class="today-chat-meta">${group.length} ${group.length === 1 ? 'message' : 'messages'} · ${esc(dateTimeLabel(latest.receivedAt))}</span></summary>
+        <div class="today-chat-body">${prior}${renderMessage(latest)}</div></details>`;
     }).join('');
+    slot.innerHTML = filters + batchToolbar + (cards || '<div class="empty-state">No conversations in this view.</div>') +
+      `<details class="today-inbox-settings" ${settingsOpen ? 'open' : ''}><summary>WhatsApp settings</summary>${phoneNotice}${consentMarkup}</details>`;
   }
+
+  document.addEventListener('click', event => {
+    const filter = event.target.closest('[data-wa-filter]');
+    if (!filter || !lastInboxData) return;
+    inboxFilter = filter.dataset.waFilter;
+    renderWhatsAppInbox(lastInboxData, true);
+  });
 
   async function refreshWhatsAppInbox() {
     const slot = document.querySelector('#today-whatsapp-inbox');
@@ -339,6 +388,7 @@
 
   function renderWhatsAppSetup(slot, data) {
     const { state, smsAvailable, phoneHint, displayNumber } = data;
+    slot.hidden = state === 'connected';
     const number = displayNumber === '+2349113391992' ? '+234 911 339 1992' : displayNumber;
     const chat = /^\+[1-9]\d{7,14}$/.test(displayNumber || '')
       ? 'https://wa.me/' + displayNumber.slice(1) + '?text=' + encodeURIComponent('Hi Sunwise') : '';
@@ -694,7 +744,9 @@
     const button = document.querySelector('[data-action="prepare-whatsapp-batch"]');
     const label = document.querySelector('[data-wa-selected-count]');
     if (button) button.disabled = count === 0;
-    if (label) label.textContent = `${count} selected · choose related messages from one survey`;
+    const toolbar = document.querySelector('.today-wa-batch-toolbar');
+    if (toolbar) toolbar.hidden = count === 0;
+    if (label) label.textContent = `${count} selected`;
   });
 
   window.SunwiseAppHandlers.extend('createProject', next => function (form, ...args) {

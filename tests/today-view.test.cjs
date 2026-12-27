@@ -7,9 +7,9 @@ const todayQueue = require('../shared/today-queue');
 
 test('Today render adds accepted-quote and invoice actions with reviewable WhatsApp drafts', async () => {
   const appContent = { innerHTML: '' };
-  const inboxSlot = { innerHTML: '' };
+  const inboxSlot = { innerHTML: '', querySelector: () => null, querySelectorAll: () => [] };
   const crumb = { textContent: '' };
-  const badge = { textContent: '' };
+  const badge = { textContent: '', setAttribute() {} };
   let linkedDraftScrolled = false;
   let replacedHistoryUrl = '';
   let viewChanges = 0;
@@ -107,8 +107,8 @@ test('Today render adds accepted-quote and invoice actions with reviewable Whats
   assert.match(appContent.innerHTML, /id="today-agent-drafts"/);
   assert.match(appContent.innerHTML, /WhatsApp messages/);
   assert.match(appContent.innerHTML, /id="today-whatsapp-inbox"/);
-  assert.ok(appContent.innerHTML.indexOf('Your action list') < appContent.innerHTML.indexOf('Sunwise drafts'));
-  assert.ok(appContent.innerHTML.indexOf('Your action list') < appContent.innerHTML.indexOf('WhatsApp messages'));
+  assert.ok(appContent.innerHTML.indexOf('Actions ·') < appContent.innerHTML.indexOf('WhatsApp messages'));
+  assert.ok(appContent.innerHTML.indexOf('WhatsApp messages') < appContent.innerHTML.indexOf('Sunwise drafts'));
   assert.match(appContent.innerHTML, /https:\/\/wa\.me\/08035550183\?text=/);
   assert.equal(crumb.textContent, 'Today');
   assert.equal(badge.textContent, '2');
@@ -122,28 +122,32 @@ test('Today render adds accepted-quote and invoice actions with reviewable Whats
   assert.match(inboxSlot.innerHTML, /Sunwise reply delivered/);
   assert.match(inboxSlot.innerHTML, /Retry reply once/);
   assert.match(inboxSlot.innerHTML, /data-action="retry-whatsapp-acknowledgement" data-id="wamid\.survey-message-failed"/);
-  assert.match(inboxSlot.innerHTML, /Build a survey from several messages/);
+  assert.match(inboxSlot.innerHTML, /Selected messages/);
   assert.match(inboxSlot.innerHTML, /data-wa-select-id="wamid\.survey-message-one"/);
   assert.match(inboxSlot.innerHTML, /data-wa-select-id="wamid\.survey-message-two"/);
-  assert.match(inboxSlot.innerHTML, /Prepare selected messages as one survey/);
+  assert.match(inboxSlot.innerHTML, /Prepare survey/);
+  assert.match(inboxSlot.innerHTML, /data-chat-thread="quote:conversation-a"/);
+  assert.match(inboxSlot.innerHTML, /data-wa-filter="open"/);
+  assert.match(inboxSlot.innerHTML, /class="today-inbox-settings"/);
   assert.match(inboxSlot.innerHTML, /1 earlier message/);
   assert.match(inboxSlot.innerHTML, /Earlier survey state/);
-  assert.ok(inboxSlot.innerHTML.indexOf('One freezer for the shop') < inboxSlot.innerHTML.indexOf('Earlier survey state'));
+  assert.ok(inboxSlot.innerHTML.indexOf('id="whatsapp-message-wamid.survey-message-auto-prior"') <
+    inboxSlot.innerHTML.indexOf('id="whatsapp-message-wamid.survey-message-auto=="'));
   assert.match(inboxSlot.innerHTML, /Backup window stated: 18:00–06:00/);
   assert.match(inboxSlot.innerHTML, /Backup window not stated/);
   assert.match(inboxSlot.innerHTML, /AI survey drafts and command suggestions/);
-  assert.match(inboxSlot.innerHTML, /supply missing prices, and approve the quote to receive a PDF on that phone/);
+  assert.match(inboxSlot.innerHTML, /Review and approve quotes before receiving a PDF/);
   assert.match(inboxSlot.innerHTML, /Sunwise response · review required/);
   assert.match(inboxSlot.innerHTML, /Ask Sunwise about this message/);
 
   const commandButton = { dataset: { id: 'wamid.survey-message-one' } };
-  await clickHandlers[0]({ target: { closest: selector => selector === '[data-action="run-whatsapp-command-action"]' ? commandButton : null } });
+  for (const handler of clickHandlers) await handler({ target: { closest: selector => selector === '[data-action="run-whatsapp-command-action"]' ? commandButton : null } });
   assert.equal(commandActionOpened.messageId, 'wamid.survey-message-one');
   assert.equal(commandActionOpened.action.type, 'open_project');
 
   const draftButton = { dataset: { id: 'wamid.survey-message-auto==' } };
   assert.ok(window.__sunwiseWhatsAppSurveyDrafts?.[draftButton.dataset.id]);
-  await clickHandlers[0]({ target: { closest: selector => selector === '[data-action="use-whatsapp-survey-draft"]' ? draftButton : null } });
+  for (const handler of clickHandlers) await handler({ target: { closest: selector => selector === '[data-action="use-whatsapp-survey-draft"]' ? draftButton : null } });
   assert.deepEqual(toastMessages, []);
   assert.equal(newProjectCalls, 2);
   assert.equal(projectForm.elements.backupStart.value, '18');
