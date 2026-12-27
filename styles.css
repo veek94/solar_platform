@@ -688,3 +688,30 @@ a.text-button{text-decoration:none;display:inline-block}
   .print-document .document-contact, .print-document .document-powered { color:#333; font-size:9pt; break-inside:avoid }
   .print-document .document-powered { display:flex!important }
 }
+
+.customer-quotation .customer-section-head { display:flex; flex-flow:row wrap; align-items:center; gap:10px }
+.customer-download-quote { min-height:44px; padding:10px 14px; white-space:nowrap }
+.customer-hero .customer-download-quote { margin-top:14px }
+.customer-page .portal-lines { padding:0; margin:14px 0 }
+.customer-page .portal-line { display:grid; grid-template-columns:minmax(0,1fr) auto; gap:12px; align-items:center; padding:12px 0; border-color:#dce9df }
+.customer-page .portal-line > strong:last-child { white-space:nowrap; overflow-wrap:normal; color:#14372c; font-variant-numeric:tabular-nums }
+.customer-item span { display:block; line-height:1.4; font-weight:600 }
+.customer-item small { display:block; margin-top:4px; font-size:12px; color:#53675e }
+.customer-page .portal-lines > .portal-line:last-child { background:#14372c; border-radius:9px; padding:12px; font-size:15px }
+.customer-page .portal-lines > .portal-line:last-child > strong { color:#fff }
+.customer-page .portal-lines > .portal-line:last-child > strong:last-child { color:#d5ef78 }
+@media screen and (max-width:650px) {
+  .customer-page .invoice-spec-section { margin:16px 0; padding:0; border:0 }
+  .customer-page .invoice-spec-table { min-width:0; width:100%; table-layout:fixed }
+  .customer-page .invoice-spec-table th,.customer-page .invoice-spec-table td { padding:8px 3px; letter-spacing:0; overflow-wrap:anywhere }
+  .customer-page .invoice-spec-table th { font-size:10px; text-transform:none }
+  .customer-page .invoice-spec-table th:first-child { width:35% }
+  .customer-page .invoice-spec-table th:nth-child(2) { width:12% }
+  .customer-page .invoice-spec-table th:last-child { width:25% }
+  .customer-page .customer-item { font-size:14px }
+}
+@media screen and (max-width:360px) {
+  .customer-page .customer-item { grid-template-columns:1fr; gap:5px }
+  .customer-page .customer-item > strong { justify-self:end }
+  .customer-download-quote { width:100% }
+}

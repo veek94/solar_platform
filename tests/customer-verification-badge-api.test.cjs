@@ -101,11 +101,13 @@ test('customer quote badge follows registration/contact/completed-job rule and i
     assert.deepEqual((await saved.json()).businessProfile.invoicePaymentDetails, paymentDetails);
     const issued = await customer(qualifiedToken);
     assert.deepEqual(issued.invoices[0].paymentDetails, paymentDetails);
+    assert.deepEqual(issued.quotePaymentDetails, paymentDetails);
     assert.equal(issued.businessContact.phone, '+2348022222222');
     assert.equal(issued.businessContact.invoicePaymentDetails, undefined);
     assert.equal(JSON.stringify(await customer(unqualifiedToken)).includes(paymentDetails.accountNumber), false);
     assert.equal((await save({ bankName: '', accountName: '', accountNumber: '' })).status, 200);
     assert.equal((await customer(qualifiedToken)).invoices[0].paymentDetails, null);
+    assert.equal((await customer(qualifiedToken)).quotePaymentDetails, null);
   } finally {
     child.kill();
     await new Promise(resolve => child.once('exit', resolve));
