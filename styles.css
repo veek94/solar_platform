@@ -641,3 +641,14 @@ a.text-button{text-decoration:none;display:inline-block}
   #quote-edit-form .quote-edit-row label:has([name=quote-product]) { grid-column:1/-1; grid-row:2; margin:0 }
   #quote-edit-form .quote-edit-row select, #quote-edit-form .quote-edit-row input:not([type=hidden]) { font-size:16px }
 }
+
+.document-contact { display:grid; gap:3px; margin:0 0 12px; color:#30453c; font-size:.9rem; overflow-wrap:anywhere }
+.document-contact strong { color:#16382a; font-size:1.1rem }
+.document-powered { display:flex; gap:6px; align-items:center; justify-content:flex-end; margin-top:14px; color:#475c51; font-size:.75rem; break-inside:avoid }
+.invoice-bank-details { display:grid; gap:5px; margin:8px 0; overflow-wrap:anywhere }
+.invoice-bank-details > div { display:grid; grid-template-columns:minmax(95px, 125px) minmax(0,1fr); gap:6px }
+.invoice-bank-details dd { margin:0; font-weight:600 }
+@media print {
+  .print-document .document-contact, .print-document .document-powered { color:#333; font-size:9pt; break-inside:avoid }
+  .print-document .document-powered { display:flex!important }
+}

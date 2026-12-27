@@ -44,6 +44,8 @@ test('customer quote badge follows registration/contact/completed-job rule and i
   const unqualifiedToken = randomBytes(32).toString('base64url');
   const qualifiedToken = randomBytes(32).toString('base64url');
   const now = new Date().toISOString();
+  const session = randomBytes(32).toString('base64url');
+  const paymentDetails = { bankName: 'Example Bank', accountName: 'Verified Solar', accountNumber: '0012345678' };
   const installers = [
     {
       id: 'bdc643c4-c333-4cc4-84d5-c7f341d609e8', name: 'KYC-only Installer', email: 'kyc@example.test',
@@ -56,10 +58,13 @@ test('customer quote badge follows registration/contact/completed-job rule and i
       contactVerification: {
         email: { address: 'verified@example.test', verifiedAt: now },
         phone: { number: '+2348022222222', verifiedAt: now }
-      }, workspace: { projects: [project('p-verified', qualifiedToken)], catalog: [], invoices: [] }
+      }, workspace: { projects: [project('p-verified', qualifiedToken)], catalog: [],
+        invoices: [{ id: 'INV-TEST', projectId: 'p-verified', amount: 1000, paid: 0, status: 'Issued', items: [] }] }
     }
   ];
-  fs.writeFileSync(path.join(dataDir, 'store.json'), encodeStore({ installers, sessions: [] }, key), { mode: 0o600 });
+  fs.writeFileSync(path.join(dataDir, 'store.json'), encodeStore({ installers, sessions: [{
+    hash: createHash('sha256').update(session).digest('hex'), installerId: installers[1].id, expires: Date.now() + 60000
+  }] }, key), { mode: 0o600 });
   const child = spawn(process.execPath, [path.join(__dirname, '..', 'server.js')], {
     cwd: path.join(__dirname, '..'),
     env: {
@@ -81,6 +86,26 @@ test('customer quote badge follows registration/contact/completed-job rule and i
     const verifiedResponse = await fetch(`${url}/api/customer/${qualifiedToken}`);
     assert.equal(verifiedResponse.status, 200);
     assert.equal((await verifiedResponse.json()).businessContact.verified, true);
+
+    const paymentPath = url + '/api/account/invoice-payment-details';
+    const headers = { Origin: url, 'Content-Type': 'application/json' };
+    const save = (body, authenticated = true) => fetch(paymentPath, {
+      method: 'PUT', headers: authenticated ? { ...headers, Cookie: 'sunwise_session=' + session } : headers,
+      body: JSON.stringify(body)
+    });
+    const customer = async token => (await fetch(url + '/api/customer/' + token)).json();
+    assert.equal((await save(paymentDetails, false)).status, 401);
+    assert.equal((await save({ ...paymentDetails, accountNumber: '123' })).status, 422);
+    const saved = await save(paymentDetails);
+    assert.equal(saved.status, 200);
+    assert.deepEqual((await saved.json()).businessProfile.invoicePaymentDetails, paymentDetails);
+    const issued = await customer(qualifiedToken);
+    assert.deepEqual(issued.invoices[0].paymentDetails, paymentDetails);
+    assert.equal(issued.businessContact.phone, '+2348022222222');
+    assert.equal(issued.businessContact.invoicePaymentDetails, undefined);
+    assert.equal(JSON.stringify(await customer(unqualifiedToken)).includes(paymentDetails.accountNumber), false);
+    assert.equal((await save({ bankName: '', accountName: '', accountNumber: '' })).status, 200);
+    assert.equal((await customer(qualifiedToken)).invoices[0].paymentDetails, null);
   } finally {
     child.kill();
     await new Promise(resolve => child.once('exit', resolve));

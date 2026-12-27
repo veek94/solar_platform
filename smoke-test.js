@@ -50,8 +50,6 @@ test('Today dashboard modules are shipped, publicly served, and ordered after pr
   assert.match(serviceWorker, /const CACHE_NAME = 'sunwise-shell-v\d+'/);
   assert.match(serviceWorker, /shared\/sizing\.js\?v=4/);
   assert.match(html, /shared\/sizing\.js\?v=4/);
-  assert.match(serviceWorker, /quote-review\.js\?v=7/);
-  assert.match(html, /quote-review\.js\?v=7/);
   assert.match(serviceWorker, /survey-engineering\.js\?v=6/);
   assert.match(html, /survey-engineering\.js\?v=6/);
   assert.ok(html.indexOf('workspace-features.js') < html.indexOf('payment-match.js') && html.indexOf('payment-match.js') < html.indexOf('workspace-today.js'), 'payment matching extends the invoice screen after base features load');
@@ -59,9 +57,7 @@ test('Today dashboard modules are shipped, publicly served, and ordered after pr
   assert.match(server, /'payment-match\.css'/);
   assert.match(serviceWorker, /payment-match\.js\?v=2/);
   assert.match(serviceWorker, /payment-match\.css\?v=1/);
-  assert.match(serviceWorker, /account-settings\.js\?v=17/);
-  assert.match(html, /account-settings\.js\?v=17/);
-  for (const file of ['workspace-today', 'workspace-features']) {
+  for (const file of ['workspace-today', 'workspace-features', 'account-settings', 'quote-review']) {
     const script = [...html.matchAll(/src="\/([a-z-]+\.js\?v=\d+)"/g)]
       .map(match => match[1]).find(src => src.startsWith(file + '.js?'));
     assert.ok(script, file + ' needs a versioned script in the workspace');

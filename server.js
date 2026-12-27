@@ -1679,6 +1679,7 @@ function customerView(installer, project, ratings = []) {
   const publicItems = items => (items || []).map(item => customerProduct(project, item, catalog));
   const invoices = (installer.workspace.invoices || []).filter(i => i.projectId === project.id && !i.replacedBy && i.status !== 'Revised').map(i => ({
     id:i.id, stage:i.stage || 'Project invoice', amount:i.amount, paid:i.paid, due:i.due, status:i.status,
+    paymentDetails: installer.businessProfile?.invoicePaymentDetails || null,
     items:publicItems(i.items), appliances:i.appliances || project.appliances || [], design:i.design || project.design,
     surveyMode:i.surveyMode || project.surveyMode || 'appliances', aggregateLoad:i.aggregateLoad || project.aggregateLoad || null,
     pendingRevision:i.pendingRevision ? { revision:i.pendingRevision.revision, stage:i.pendingRevision.stage, amount:i.pendingRevision.amount, due:i.pendingRevision.due, status:i.pendingRevision.status, items:publicItems(i.pendingRevision.items) } : null
@@ -4646,6 +4647,27 @@ async function handleApi(req, res) {
       });
       if (result.missing) return json(res, 401, { error: 'Sign in again to update your data-sharing preference.' });
       return json(res, 200, result);
+    }
+    if (method === 'PUT' && pathname === '/api/account/invoice-payment-details') {
+      const body = await requestJson(req, 4096);
+      if (!body || !['bankName', 'accountName', 'accountNumber'].every(field => typeof body[field] === 'string')) {
+        return json(res, 422, { error: 'Provide all three bank detail fields.' });
+      }
+      const bankName = body.bankName.trim();
+      const accountName = body.accountName.trim();
+      const accountNumber = body.accountNumber.replace(/\s/g, '');
+      const empty = !bankName && !accountName && !accountNumber;
+      if (!empty && (!bankName || bankName.length > 100 || !accountName || accountName.length > 120 || !/^\d{10}$/.test(accountNumber))) {
+        return json(res, 422, { error: 'Enter the bank name, account holder name, and a 10-digit account number, or clear all three fields.' });
+      }
+      const businessProfile = await updateStore(data => {
+        const target = data.installers.find(account => account.id === installer.id);
+        if (!target) return null;
+        target.businessProfile = { ...target.businessProfile, invoicePaymentDetails: empty ? null : { bankName, accountName, accountNumber } };
+        return target.businessProfile;
+      });
+      if (!businessProfile) return json(res, 401, { error: 'Sign in again to update invoice payment details.' });
+      return json(res, 200, { businessProfile });
     }
     if (method === 'PUT' && pathname === '/api/account/profile') {
       const body = await requestJson(req, 12000);

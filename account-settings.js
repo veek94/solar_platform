@@ -83,6 +83,7 @@ window.openAccountSettings = async function openAccountSettings(profileDraft = n
       ${kyc?.status === 'Needs changes' ? '<p>Request another check and contact the reviewer to arrange it.</p>' : ''}
       ${submissionEnabled && kyc?.status !== 'Verified' && kyc?.status !== 'Pending verification' ? '<button type="button" class="button-primary" data-action="request-in-person-kyc">Request in-person ID check</button>' : ''}
       ${!contacts.canSubmitKyc ? '<p>Verify your email and business phone and complete your profile before requesting an identity check.</p>' : ''}` : ''}`;
+  const paymentDetails = profile.invoicePaymentDetails || {};
   const body = `
     <form id="installer-profile-form" class="account-settings-form">
       <section class="settings-section">
@@ -106,6 +107,18 @@ window.openAccountSettings = async function openAccountSettings(profileDraft = n
         <p class="auth-hint verified-profile-lock" role="status" data-profile-identity-lock-note${businessDetailsLocked ? '' : ' hidden'}>Verified business details are locked. Contact Sunwise support to request a correction.</p>
       </section>
     </form>
+    <section class="settings-section">
+      <div class="settings-section-heading"><div><h3>Invoice payment details</h3><p>Customers will see these bank details on your invoices. Clear all three fields and save to remove them.</p></div></div>
+      <form id="invoice-payment-settings-form">
+        <div class="form-grid account-profile-grid">
+          <label class="form-field"><span>Bank name</span><input name="bankName" maxlength="100" value="${esc(paymentDetails.bankName || '')}"></label>
+          <label class="form-field"><span>Account holder name</span><input name="accountName" maxlength="120" value="${esc(paymentDetails.accountName || '')}"></label>
+          <label class="form-field"><span>Account number</span><input name="accountNumber" inputmode="numeric" maxlength="20" value="${esc(paymentDetails.accountNumber || '')}"></label>
+        </div>
+        <p class="auth-hint" data-invoice-payment-status role="status"></p>
+        <button type="submit" class="button-secondary">Save bank details</button>
+      </form>
+    </section>
     ${referralPanel}
     ${publicProfilePanel}
     <section class="settings-section price-data-sharing-section">
@@ -435,4 +448,34 @@ document.addEventListener('click', event => {
   });
   observer.observe(status, { childList: true, characterData: true, subtree: true });
   setTimeout(() => observer.disconnect(), 10000);
+});
+
+document.addEventListener('submit', async event => {
+  const form = event.target;
+  if (form.id !== 'invoice-payment-settings-form') return;
+  event.preventDefault();
+  const button = form.querySelector('button[type=submit]');
+  if (button.disabled) return;
+  const status = form.querySelector('[data-invoice-payment-status]');
+  button.disabled = true;
+  status.textContent = 'Saving bank details…';
+  try {
+    const response = await fetch('/api/account/invoice-payment-details', {
+      method: 'PUT', credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(Object.fromEntries(new FormData(form)))
+    });
+    const result = await response.json();
+    if (!response.ok) throw new Error(result.error || 'Could not save bank details.');
+    const invoicePaymentDetails = result.businessProfile.invoicePaymentDetails;
+    activeInstaller = {
+      ...activeInstaller,
+      businessProfile: { ...activeInstaller.businessProfile, invoicePaymentDetails }
+    };
+    status.textContent = invoicePaymentDetails ? 'Bank details saved.' : 'Bank details removed.';
+  } catch (error) {
+    status.textContent = error.message || 'Could not save bank details.';
+  } finally {
+    button.disabled = false;
+  }
 });
