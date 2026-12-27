@@ -2942,6 +2942,34 @@ async function handleApi(req, res) {
       const linkOrigin=publicOrigin?new URL(publicOrigin).origin:(req.headers.origin?new URL(req.headers.origin).origin:`${req.socket.encrypted || req.headers['x-forwarded-proto'] === 'https' ? 'https' : 'http'}://${req.headers.host}`);
       return json(res, 200, revoke?{access:result.access,version:result.version}:{token:result.token,url:`${linkOrigin}/customer/${result.token}`,access:result.access,version:result.version});
     }
+    const pdfRoute = pathname.match(/^\/api\/customer\/([A-Za-z0-9_-]{32,})\/(quote|invoice)\.pdf$/);
+    if (pdfRoute && method === 'GET') {
+      if (!(await customerRateAllowed(req))) return json(res, 429, { error:'Too many requests. Please try again later.' });
+      const match = locateCustomerProject(await readStore(), pdfRoute[1]);
+      const unavailable = () => json(res, 404, { error:'Document unavailable. Refresh your project link.' });
+      if (!match) return unavailable();
+      const view = customerView(match.installer, match.project);
+      let invoice;
+      if (pdfRoute[2] === 'invoice') {
+        const params = new URL(req.url, 'http://localhost').searchParams;
+        invoice = view.invoices.find(i => i.id === params.get('id'));
+        if (!invoice) return unavailable();
+        if (params.has('revision')) {
+          const draft = invoice.pendingRevision;
+          if (!draft || draft.status === 'Changes requested' || String(draft.revision) !== params.get('revision')) return unavailable();
+          invoice = { ...invoice, ...draft, proposed: true };
+        }
+      } else if ((!view.invoices.length && !['Quote ready','Awaiting acceptance','Awaiting installer review','Customer accepted'].includes(view.project.status))
+        || !view.project.items.some(i => i.qty > 0 && i.price > 0)) return unavailable();
+      const pdf = await require('./server/customer-pdf').customerPdf(view, invoice);
+      const name = String(invoice ? invoice.id : view.project.name).replace(/[^a-zA-Z0-9_-]+/g, '-').slice(0, 65);
+      res.writeHead(200, {
+        'Content-Type':'application/pdf', 'Content-Length':pdf.length, 'Cache-Control':'private, no-store',
+        'Content-Disposition':`attachment; filename="Sunwise-${pdfRoute[2]}-${name}${invoice?.proposed ? '-proposed' : ''}.pdf"`,
+        'X-Content-Type-Options':'nosniff'
+      });
+      return res.end(pdf);
+    }
     const customerRoute = pathname.match(/^\/api\/customer\/([A-Za-z0-9_-]{32,})(?:\/(requests|messages|accept|accept-invoice|request-invoice-change|payment-notices|rating))?$/);
     if (customerRoute && method === 'GET' && !customerRoute[2]) {
       const data = await readStore(), match = locateCustomerProject(data, customerRoute[1]);

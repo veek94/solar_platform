@@ -800,7 +800,7 @@ test('quote printing uses a standalone flowing document without the scrollable m
   assert.match(css, /\.quotation-items tr \{ break-inside:avoid/);
 });
 
-test('customer invoice print uses installer branding and flows across pages', () => {
+test('installer invoice print keeps branding and portal downloads PDF attachments', () => {
   const app = fs.readFileSync(path.join(root, 'app.js'), 'utf8');
   const server = fs.readFileSync(path.join(root, 'server.js'), 'utf8');
   const css = fs.readFileSync(path.join(root, 'styles.css'), 'utf8');
@@ -811,7 +811,9 @@ test('customer invoice print uses installer branding and flows across pages', ()
     assert.match(printFunction, /<span>INVOICE<\/span>/);
     assert.doesNotMatch(printFunction, /sunwise\.|INSTALLER WORKSPACE/);
   }
-  assert.match(app, /brand\.textContent=businessName;const invoiceLabel=document\.createElement\('span'\)/);
+  assert.match(app, /link\.href = customerPdfUrl\(\)/);
+  assert.match(app, /download href=.*customerPdfUrl\(i\.id\)/);
+  assert.doesNotMatch(app, /classList\.add\('printing-customer-invoice'\)/);
   assert.match(server, /businessName:String\(profile\.businessName\|\|installer\.name/);
   assert.match(css, /body\.printing-customer-invoice>\.customer-print-document\{position:static!important/);
   assert.match(css, /\.customer-print-document tr\{break-inside:avoid!important/);

@@ -59,7 +59,7 @@ test('customer quote badge follows registration/contact/completed-job rule and i
         email: { address: 'verified@example.test', verifiedAt: now },
         phone: { number: '+2348022222222', verifiedAt: now }
       }, workspace: { projects: [project('p-verified', qualifiedToken)], catalog: [],
-        invoices: [{ id: 'INV-TEST', projectId: 'p-verified', amount: 1000, paid: 0, status: 'Issued', items: [] }] }
+        invoices: [{ id: 'INV-TEST', projectId: 'p-verified', amount: 1000, paid: 0, status: 'Issued', items: [], pendingRevision: { revision: 2, status: 'Awaiting customer review', amount: 2000, items: [] } }] }
     }
   ];
   fs.writeFileSync(path.join(dataDir, 'store.json'), encodeStore({ installers, sessions: [{
@@ -102,6 +102,20 @@ test('customer quote badge follows registration/contact/completed-job rule and i
     const issued = await customer(qualifiedToken);
     assert.deepEqual(issued.invoices[0].paymentDetails, paymentDetails);
     assert.deepEqual(issued.quotePaymentDetails, paymentDetails);
+    const download = (token, file) => fetch(url + '/api/customer/' + token + '/' + file);
+    for (const file of ['quote.pdf', 'invoice.pdf?id=INV-TEST', 'invoice.pdf?id=INV-TEST&revision=2']) {
+      const response = await download(qualifiedToken, file);
+      assert.equal(response.status, 200);
+      assert.equal(response.headers.get('content-type'), 'application/pdf');
+      assert.match(response.headers.get('content-disposition'), /^attachment; filename="Sunwise-.*\.pdf"$/);
+      assert.match(response.headers.get('cache-control'), /no-store/);
+      const bytes = Buffer.from(await response.arrayBuffer());
+      assert.equal(bytes.subarray(0, 5).toString(), '%PDF-');
+      assert.equal((await require('pdf-lib').PDFDocument.load(bytes)).getPageCount(), 1);
+    }
+    assert.equal((await download(qualifiedToken, 'invoice.pdf?id=INV-TEST&revision=3')).status, 404);
+    assert.equal((await download(unqualifiedToken, 'invoice.pdf?id=INV-TEST')).status, 404);
+    assert.equal((await download('x'.repeat(40), 'quote.pdf')).status, 404);
     assert.equal(issued.businessContact.phone, '+2348022222222');
     assert.equal(issued.businessContact.invoicePaymentDetails, undefined);
     assert.equal(JSON.stringify(await customer(unqualifiedToken)).includes(paymentDetails.accountNumber), false);
