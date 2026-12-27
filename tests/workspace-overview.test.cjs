@@ -8,7 +8,7 @@ const vm = require('node:vm');
 
 test('Overview shows the active invoice balance and counts carried payments once', () => {
   const source = fs.readFileSync(path.join(__dirname, '..', 'app.js'), 'utf8');
-  const overview = /^function homeView\(\)\{[\s\S]*?(?=^function )/m.exec(source)?.[0];
+  const overview = /^function overviewCard[\s\S]*?(?=^const modalHistory)/m.exec(source)?.[0];
   const currentInvoices = /^function activeInvoices\(\)[^\r\n]+/m.exec(source)?.[0];
   assert.ok(overview && currentInvoices);
   const html = vm.runInNewContext(overview + '\n' + currentInvoices + '\nhomeView();', {
@@ -28,7 +28,9 @@ test('Overview shows the active invoice balance and counts carried payments once
   });
   assert.match(html, /Outstanding balance[\s\S]*?NGN 7300/);
   assert.match(html, /Payments recorded[\s\S]*?NGN 2500/);
-  assert.match(html, /2 current invoices/);
+  assert.match(html, /data-invoice-filter="paid"/);
+  assert.match(html, /data-invoice-filter="open"/);
+  assert.match(html, /Start a site survey/);
   assert.match(html, /data-view="today"/);
 });
 

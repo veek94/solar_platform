@@ -12,7 +12,7 @@ const { inferredSurgeMultiplier } = require('./shared/sizing');
 const { validateCatalogItem, canEditIncompletePanel, sizingCategory: sizingCatalogCategory } = require('./shared/catalog-validation');
 const { fieldsFor: catalogSpecFieldsFor } = require('./catalog-specs');
 const { matchTransfer, normalizeNgPhone } = require('./shared/utils');
-const { planCatalogEquipment, cleanProtection } = require('./quote-review');
+const { planCatalogEquipment, cleanProtection, reviewQuote } = require('./quote-review');
 const { isActiveWorkspaceProject, checkWorkspaceProjectLimit } = require('./server/workspace-plan');
 const {
   DEFAULT_PRICING, adminBearerToken, adminTokenMatches, canImportCatalogWithAi, effectivePlan, monthlyPlanPrice,
@@ -273,6 +273,7 @@ const mime = {
 };
 const publicFiles = new Set(['privacy.html', 'terms.html', 'landing.html', 'landing.js', 'platform-metrics.html', 'platform-metrics.js', 'platform-metrics.css', 'public-installer.html', 'public-installer.js', 'index.html', 'styles.css', 'journal-public-photos.css', 'action-feedback.css', 'action-feedback.js', 'payment-match.css', 'app.js', 'payment-match.js', 'sizing-core.js', 'shared/sizing.js', 'shared/sample-project.js', 'shared/utils.js', 'shared/supplier-csv.js', 'shared/today-queue.js', 'shared/catalog-validation.js', 'catalog-specs.js', 'quote-review.js', 'account-settings.js', 'startup.js', 'dashboard-greeting.js', 'catalog-restore.js', 'workspace-today.js', 'workspace-features.js', 'survey-engineering.js', 'survey-outbox.js', 'survey-outbox-core.js', 'peak-sun-hours.json', 'manifest.webmanifest', 'sunwise-icon.svg', 'service-worker.js', 'robots.txt']);
 publicFiles.add('catalog-pdf-worker.js');
+publicFiles.add('installer-guide.html');
 publicFiles.add('supplier-reader.js');
 const readerAssets = new Map([
   ['reader/ocr.js', 'tesseract.js/dist/tesseract.esm.min.js'],
@@ -1674,8 +1675,30 @@ function customerProduct(project, item, catalog) {
   const product = catalog.find(x => x.id === item.catalogId) || catalog.find(x => `${x.brand} ${x.name}` === item.label || item.label.startsWith(`${x.brand} ${x.name}`));
   return { label: item.label, qty: item.qty, price: item.price, ...(item.pricePending ? { pricePending:true } : {}), category: item.category || product?.category || 'Custom', warrantyYears: item.warrantyYears ?? product?.warrantyYears ?? null };
 }
+function quoteReviewGate(catalog, project) {
+  const items = project.items || [];
+  const review = reviewQuote(catalog, items, project.design || {});
+  const linked = new Set(items.map(item => item.catalogId).filter(Boolean));
+  const parts = catalog.filter(item => linked.has(item.id));
+  const equipment = /(?:^|\b)(?:inverter|battery|batteries|solar panel|breaker|spd|cable)(?:$|\b)/i;
+  const relevant = items.some(item => equipment.test(item.category || '') || equipment.test(item.label || ''))
+    || parts.some(item => equipment.test(item.category || ''));
+  const pendingPrice = items.some(item => item.pricePending === true);
+  if (!relevant) return { hardStops: review.hardStops, pendingPrice, current: true };
+  const stamp = sha256(JSON.stringify({
+    items: items.map(item => [item.catalogId, item.category, item.label, item.qty, item.price, item.pricePending === true]),
+    design: project.design, revision: project.quoteRevision || 1,
+    parts: parts.map(item => [item.id, item.category, item.stock, item.capacity, item.technicalSpecs]),
+    warnings: review.warnings
+  }));
+  return { hardStops: review.hardStops, pendingPrice, current: project.quoteReviewStamp === stamp, stamp };
+}
+function quoteReviewComplete(gate) {
+  return !gate.hardStops.length && !gate.pendingPrice && gate.current;
+}
 function customerView(installer, project, ratings = []) {
   const catalog = installer.workspace.catalog || [];
+  const quoteBlocked = ['Quote ready', 'Awaiting acceptance'].includes(project.status) && !quoteReviewComplete(quoteReviewGate(catalog, project));
   const publicItems = items => (items || []).map(item => customerProduct(project, item, catalog));
   const invoices = (installer.workspace.invoices || []).filter(i => i.projectId === project.id && !i.replacedBy && i.status !== 'Revised').map(i => ({
     id:i.id, stage:i.stage || 'Project invoice', amount:i.amount, paid:i.paid, due:i.due, status:i.status,
@@ -1687,9 +1710,9 @@ function customerView(installer, project, ratings = []) {
   const profile = installer.businessProfile || {}, verification = contactVerificationStatus(installer);
   const businessContact = { businessName:String(profile.businessName||installer.name||'Installer').slice(0,120), email:installer.email, phone:String(profile.phone||'').slice(0,40), address:String(profile.address||'').slice(0,200), verified:!!installer.verifiedAt };
   const ratingSubmitted = Array.isArray(ratings) && ratings.some(rating => rating?.projectId === project.id && rating?.installerId === installer.id);
-  const quotePaymentDetails = invoices.length || ['Quote ready','Awaiting acceptance','Customer accepted','Awaiting installer review'].includes(project.status)
+  const quotePaymentDetails = !quoteBlocked && (invoices.length || ['Quote ready','Awaiting acceptance','Customer accepted','Awaiting installer review'].includes(project.status))
     ? profile.invoicePaymentDetails || null : null;
-  return { businessName:businessContact.businessName, businessContact, quotePaymentDetails, project:{id:project.id,name:project.name,customer:project.customer,city:project.city,state:project.state,address:project.address,status:project.status,validity:project.validity || '14 days',design:project.design,psh:project.psh,pshSource:project.pshSource || 'Unverified peak sun-hours estimate',appliances:project.appliances || [],surveyMode:project.surveyMode || 'appliances',aggregateLoad:project.aggregateLoad || null,items:publicItems(project.items),budgetOffers:(project.budgetOffers||[]).map(o=>({id:o.id,title:o.title,amount:o.amount,description:o.description})),customerRequest:project.customerRequest?{status:project.customerRequest.status,message:project.customerRequest.message,budget:project.customerRequest.budget,selectedOfferId:project.customerRequest.selectedOfferId,selectedOfferTitle:project.customerRequest.selectedOfferTitle,selectedOfferAmount:project.customerRequest.selectedOfferAmount}:null,messages:(project.customerMessages || []).map(m=>({from:m.from,message:m.message,createdAt:m.createdAt})),installationProgress:publicInstallationProgress(project.installationProgress),ratingSubmitted},invoices };
+  return { businessName:businessContact.businessName, businessContact, quotePaymentDetails, project:{id:project.id,name:project.name,customer:project.customer,city:project.city,state:project.state,address:project.address,status:quoteBlocked ? 'Estimate under review' : project.status,validity:project.validity || '14 days',design:project.design,psh:project.psh,pshSource:project.pshSource || 'Unverified peak sun-hours estimate',appliances:project.appliances || [],surveyMode:project.surveyMode || 'appliances',aggregateLoad:project.aggregateLoad || null,items:publicItems(project.items),budgetOffers:(project.budgetOffers||[]).map(o=>({id:o.id,title:o.title,amount:o.amount,description:o.description})),customerRequest:project.customerRequest?{status:project.customerRequest.status,message:project.customerRequest.message,budget:project.customerRequest.budget,selectedOfferId:project.customerRequest.selectedOfferId,selectedOfferTitle:project.customerRequest.selectedOfferTitle,selectedOfferAmount:project.customerRequest.selectedOfferAmount}:null,messages:(project.customerMessages || []).map(m=>({from:m.from,message:m.message,createdAt:m.createdAt})),installationProgress:publicInstallationProgress(project.installationProgress),ratingSubmitted},invoices };
 }
 function queuePasswordResetEmail(req, email, token, tokenHash, installerId) {
   const requestProtocol = req.socket.encrypted || req.headers['x-forwarded-proto'] === 'https' ? 'https' : 'http';
@@ -1777,7 +1800,7 @@ function calculateWhatsAppSurveyDesign(draft) {
         window: projectBackupWindow(draft.backupWindow) || { start: 0, end: 24 }, offGrid: true
       });
       sizing = { energy: design.energy, backupEnergy: design.backupEnergy, peak: design.peak,
-        inverter: design.inverter, battery: design.battery, pv: design.pv,
+        inverter: design.inverter, battery: design.battery, pv: design.pv, recovery: design.recovery,
         psh: Number(solarResource.design), pshSource: solarResource.source || peakSunHoursConfig.source || 'NASA POWER' };
     } catch { sizing = null; }
   }
@@ -1856,6 +1879,9 @@ const whatsappAutoDraftWorker = createWhatsAppAutoDraftWorker({
       };
       const quote = createQuoteConversation(quoteDraft, unconfirmed.size ? null : design, installer.workspace?.catalog || [], Date.now(), prior, quoteInstallation);
       quote.surveyMessageId = messageId;
+      const entry = installer.whatsappInbox.find(item => item.id === messageId);
+      quote.conversationId = (previousQuoteRef ? prior?.conversationId : null) || entry?.quoteConversationId || quote.id;
+      if (entry) entry.quoteConversationId = quote.conversationId;
       consent.quotation = quote;
       delete consent.quoteRequestId;
       const notice = saveChatProject(data, installer, quote, pricing);
@@ -2026,6 +2052,8 @@ function handleWhatsAppQuoteMessage(installer, inboxItem, message, now) {
       missing: surveyDraftMissingFields(next.draft), wattageDefaults: [],
       sourceMessageCount: (previous?.sourceMessageCount || 0) + 1
     };
+    next.conversationId = quote.conversationId || quote.id;
+    inboxItem.quoteConversationId = next.conversationId;
     next.surveyMessageId = inboxItem.id;
     return { text: whatsappQuoteSurveyLink(quotationText(next, installer), next.surveyMessageId) };
   }
@@ -2037,12 +2065,17 @@ function handleWhatsAppQuoteMessage(installer, inboxItem, message, now) {
     inboxItem.autoSurveyDraft.quoteCorrection = result.revise;
     inboxItem.autoSurveyDraft.pendingQuestion = result.pendingQuestion;
     inboxItem.autoSurveyDraft.previousQuoteRef = quoteRef(quote);
+    inboxItem.quoteConversationId = quote.conversationId || quote.id;
     consent.quoteRequestId = inboxItem.id;
     return { queued: true, text: 'I’m recalculating the design and will send the revised quote for review.' };
   }
   if (result.approve) {
+    if (!quote.projectId) return { text: 'Save this survey in Sunwise and confirm the installer review before approving the quotation.' };
     if (quote.projectId) {
       const saved = installer.workspace.projects.find(project => project.id === quote.projectId);
+      if (saved && !quoteReviewComplete(quoteReviewGate(installer.workspace.catalog || [], saved))) {
+        return { text: 'Resolve the electrical design checks in Sunwise and confirm the installer review before approving this quotation.' };
+      }
       if (!saved || sha256(JSON.stringify(saved)) !== quote.projectStamp ||
           installer.workspace.invoices?.some(invoice => invoice.projectId === quote.projectId)) {
         return { text: 'The project changed in Sunwise. Review the latest quotation there before sharing.' };
@@ -2315,7 +2348,9 @@ async function handleWhatsAppWebhook(req, res) {
             ? installer.whatsappAiConsent : { version: WHATSAPP_AI_CONSENT_VERSION, acceptedAt: null, revokedAt: null };
           delete installer.whatsappAiConsent.quotation;
           delete installer.whatsappAiConsent.quoteRequestId;
-          installer.whatsappAiConsent.surveyIntake = { stage: 'loads', startedAt: new Date(now).toISOString(), messageIds: [] };
+          const conversationId = crypto.randomUUID();
+          inboxItem.quoteConversationId = conversationId;
+          installer.whatsappAiConsent.surveyIntake = { stage: 'loads', startedAt: new Date(now).toISOString(), messageIds: [], conversationId };
           intakePrompt = whatsappSurveyIntakeQuestion;
         } else if (activeIntake && /^site details(?:\s+|$)/i.test(message.text.trim())) {
           const installation = parseQuoteSiteDetails(message.text.trim().replace(/^site details\s*/i, ''), activeIntake.installation);
@@ -2323,6 +2358,8 @@ async function handleWhatsAppWebhook(req, res) {
           intakePrompt = installation ? 'Site details saved for equipment matching. Please continue with the requested survey details.' : siteDetailsHelp;
         } else if (activeIntake) {
           const intake = { ...activeIntake, messageIds: [...activeIntake.messageIds] };
+          intake.conversationId ||= crypto.randomUUID();
+          inboxItem.quoteConversationId = intake.conversationId;
           const done = isWhatsAppSurveyIntakeDone(message.text);
           let customerDetails = null;
           if (intake.stage === 'customer') {
@@ -2914,6 +2951,33 @@ async function handleApi(req, res) {
       passwordChangeFailures.delete(ip);
       return json(res, 200, { ok: true, message: 'Password changed. Other signed-in sessions have been revoked.' });
     }
+    const reviewRoute = pathname.match(/^\/api\/projects\/([^/]+)\/quote-review$/);
+    if (reviewRoute && method === 'POST') {
+      const installer = await installerFor(req);
+      if (!installer) return json(res, 401, { error: 'Sign in required.' });
+      const body = await requestJson(req, 1000);
+      const result = await updateStore(data => {
+        const owner = data.installers.find(entry => entry.id === installer.id);
+        if (!owner || workspaceIdentityAccess(owner).workspaceAccessRequired) return { restricted: true };
+        if (Number(body.baseVersion) !== owner.version) return { conflict: true };
+        const project = owner.workspace.projects.find(entry => entry.id === decodeURIComponent(reviewRoute[1]));
+        if (!project) return { notFound: true };
+        const gate = quoteReviewGate(owner.workspace.catalog || [], project);
+        if (gate.hardStops.length || gate.pendingPrice || !gate.stamp
+            || !project.items?.some(item => item.price > 0 && item.qty > 0)) return { blocked: true };
+        const chat = owner.whatsappAiConsent?.quotation;
+        const sameRevision = chat?.projectId === project.id && chat.projectStamp === sha256(JSON.stringify(project));
+        project.quoteReviewStamp = gate.stamp;
+        if (sameRevision) chat.projectStamp = sha256(JSON.stringify(project));
+        owner.version++;
+        return { version: owner.version, quoteReviewStamp: gate.stamp };
+      });
+      if (result.restricted) return rejectUnverifiedWorkspace(res);
+      if (result.conflict) return json(res, 409, { error: 'The workspace changed. Refresh and review the latest quote.' });
+      if (result.notFound) return json(res, 404, { error: 'Project not found.' });
+      if (result.blocked) return json(res, 422, { error: 'Complete the prices and resolve electrical blockers before confirming your review.' });
+      return json(res, 200, result);
+    }
     const linkRoute = pathname.match(/^\/api\/projects\/([^/]+)\/customer-link(\/revoke)?$/);
     if (linkRoute && method === 'POST') {
       const installer = await installerFor(req);
@@ -2959,7 +3023,7 @@ async function handleApi(req, res) {
           if (!draft || draft.status === 'Changes requested' || String(draft.revision) !== params.get('revision')) return unavailable();
           invoice = { ...invoice, ...draft, proposed: true };
         }
-      } else if ((!view.invoices.length && !['Quote ready','Awaiting acceptance','Awaiting installer review','Customer accepted'].includes(view.project.status))
+      } else if ((!view.invoices.length && !['Quote ready','Awaiting acceptance','Awaiting installer review','Customer accepted','Estimate under review'].includes(view.project.status))
         || !view.project.items.some(i => i.qty > 0 && i.price > 0)) return unavailable();
       const pdf = await require('./server/customer-pdf').customerPdf(view, invoice);
       const name = String(invoice ? invoice.id : view.project.name).replace(/[^a-zA-Z0-9_-]+/g, '-').slice(0, 65);
@@ -3015,6 +3079,7 @@ async function handleApi(req, res) {
           if(!['Quote ready','Awaiting acceptance'].includes(project.status))return{invalidState:true,status:project.status};
           const items=Array.isArray(project.items)?project.items:[],total=items.reduce((sum,item)=>sum+(Number(item?.qty)||0)*(Number(item?.price)||0),0);
           if(!items.some(item=>Number(item?.qty)>0&&Number(item?.price)>0)||total<=0)return{emptyQuote:true};
+          if (!quoteReviewComplete(quoteReviewGate(installer.workspace.catalog || [], project))) return { unsafeQuote: true };
           project.status='Customer accepted';project.customerAcceptedAt=now;project.customerMessages.push({from:'Customer',message:'Accepted the quotation.',createdAt:now});
           if (typeof project.leadId === 'string') markAcceptedLeadQuote(data, project.leadId, project.id, Number(project.quoteRevision) || 1, now);
           appendPlatformEvent(data, 'quote_accepted', now, { installerId: installer.id, projectId: project.id, quoteRevision: Number(project.quoteRevision) || 1, unique: true });
@@ -3043,6 +3108,7 @@ async function handleApi(req, res) {
         project.updated='Today';installer.version++;return{ok:true,status:project.status};
       });
       if(result.notFound)return json(res,404,{error:'This customer link is invalid, expired, or has been revoked.'});
+      if (result.unsafeQuote) return json(res, 409, {error:'Your installer must review compatibility and confirm this revision before it can be accepted.'});
       if(result.invalidState)return json(res,409,{error:`This quote cannot be accepted while the project is ${result.status}.`});
       if(result.emptyQuote)return json(res,409,{error:'This quotation is not ready for acceptance. The installer needs to add priced components first.'});
       if(result.invalidInput)return json(res,400,{error:'Complete the required fields and check the amount.'});
@@ -3145,6 +3211,7 @@ async function handleApi(req, res) {
         acknowledgementStatusAt: typeof item.acknowledgementStatusAt === 'string' && Number.isFinite(Date.parse(item.acknowledgementStatusAt)) ? item.acknowledgementStatusAt : null,
         canRetryAcknowledgement: item.acknowledgementStatus === 'failed' && item.acknowledgementFailureSource === 'provider'
           && item.acknowledgementRetryAvailable === true && item.acknowledgementRetryAttempted !== true,
+        quoteConversationId: typeof item.quoteConversationId === 'string' ? item.quoteConversationId : null,
         autoSurveyDraft: publicAutomaticDraftState(item.autoSurveyDraft),
         surveyDraft: item.surveyDraft ? {
           projectId: item.surveyDraft.projectId || null,
@@ -4982,6 +5049,16 @@ async function handleApi(req, res) {
         if (!projectQuota.allowed) return { planLimit: projectQuota };
         const nextProjectIds = new Set(authoritativeWorkspace.projects.map(project => project?.id).filter(id => typeof id === 'string'));
         removedProjectIds = target.workspace.projects.map(project => project?.id).filter(id => typeof id === 'string' && !nextProjectIds.has(id));
+        const acceptedStages = new Set(['Customer accepted', 'In progress', 'Completed']);
+        const previousById = new Map(target.workspace.projects.map(project => [project.id, project]));
+        for (const project of authoritativeWorkspace.projects) {
+          const previous = previousById.get(project.id);
+          // The server only accepts its stored review record on normal saves.
+          delete project.quoteReviewStamp;
+          if (previous?.quoteReviewStamp) project.quoteReviewStamp = previous.quoteReviewStamp;
+          if (acceptedStages.has(project.status) && !acceptedStages.has(previous?.status)
+              && !quoteReviewComplete(quoteReviewGate(authoritativeWorkspace.catalog, project))) return { unsafeQuote: true };
+        }
         const previousProjects = new Set((target.workspace.projects || []).map(project => project?.id).filter(id => typeof id === 'string'));
         for (const project of authoritativeWorkspace.projects) {
           if (typeof project?.id === 'string' && !previousProjects.has(project.id)) {
@@ -5027,6 +5104,7 @@ async function handleApi(req, res) {
           projectQuota: { active: projectQuota.activeProjectCount, limit: projectQuota.maxActiveProjects, available: projectQuota.planAvailable }
         };
       });
+      if (result.unsafeQuote) return json(res, 422, { error:'Review the priced equipment, resolve electrical blockers, and confirm the installer review before accepting this quotation.' });
       if (result.planLimit) {
         const isUnknownPlan = result.planLimit.code === 'plan_unavailable';
         return json(res, isUnknownPlan ? 503 : 402, {
@@ -5083,11 +5161,11 @@ const server = http.createServer((req, res) => {
       'X-Content-Type-Options': 'nosniff'
     });
     if (req.method === 'HEAD') { res.end(); return; }
-    res.end(`<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"><url><loc>${publicOrigin}/</loc></url></urlset>`);
+    res.end(`<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"><url><loc>${publicOrigin}/</loc></url><url><loc>${publicOrigin}/installer-guide</loc></url></urlset>`);
     return;
   }
 
-  const publicPage = { '/': 'landing.html', '/workspace': 'index.html', '/workspace/': 'index.html', '/privacy': 'privacy.html', '/terms': 'terms.html' };
+  const publicPage = { '/': 'landing.html', '/installer-guide': 'installer-guide.html', '/workspace': 'index.html', '/workspace/': 'index.html', '/privacy': 'privacy.html', '/terms': 'terms.html' };
   const requested = /^\/i\/[a-z0-9]+(?:-[a-z0-9]+)*$/.test(pathname) ? 'public-installer.html' : pathname.startsWith('/customer/') ? 'index.html' : publicPage[pathname] || pathname.replace(/^\/+/, '');
   if (!publicFiles.has(requested)) { res.writeHead(404).end('Not found'); return; }
   const file = path.resolve(root, readerAssets.has(requested) ? 'node_modules/' + readerAssets.get(requested) : requested === 'vendor/pdf-lib.min.js' ? 'node_modules/pdf-lib/dist/pdf-lib.min.js' : requested);
@@ -5106,10 +5184,10 @@ const server = http.createServer((req, res) => {
       'X-Content-Type-Options': 'nosniff',
       'X-Frame-Options': 'DENY',
       'Permissions-Policy': 'camera=(), microphone=(), geolocation=()',
-      'Referrer-Policy': 'strict-origin-when-cross-origin',
+      'Referrer-Policy': requested === 'index.html' ? 'no-referrer' : 'strict-origin-when-cross-origin',
       ...(compressible ? { 'Vary': 'Accept-Encoding' } : {}),
       ...(useGzip ? { 'Content-Encoding': 'gzip' } : {}),
-      ...(pathname.startsWith('/customer/') || pathname === '/workspace' || pathname === '/workspace/' ? { 'X-Robots-Tag': 'noindex, nofollow, noarchive' } : {}),
+      ...(pathname.startsWith('/customer/') || requested === 'index.html' || requested === 'platform-metrics.html' ? { 'X-Robots-Tag': 'noindex, nofollow, noarchive' } : {}),
       'Content-Security-Policy': `default-src 'self'; script-src 'self' ${requested === 'reader/worker.js' ? "'wasm-unsafe-eval'" : ''} ${inlineJsonLdHashes()}; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com data:; img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'`,
       ...(production ? { 'Strict-Transport-Security': 'max-age=31536000; includeSubDomains' } : {}),
       'Cache-Control': path.basename(file) === 'service-worker.js' ? 'no-cache' : 'no-store'
@@ -5119,8 +5197,8 @@ const server = http.createServer((req, res) => {
     if (requested === 'vendor/pdf-lib.min.js') {
       const license = fs.readFileSync(path.resolve(root, 'node_modules/pdf-lib/LICENSE.md'), 'utf8');
       content = `/*! ${license} */\n${fs.readFileSync(file, 'utf8')}`;
-    } else if (requested === 'landing.html' && publicOrigin) {
-      const canonicalUrl = `${publicOrigin}/`;
+    } else if (['landing.html', 'installer-guide.html'].includes(requested) && publicOrigin) {
+      const canonicalUrl = `${publicOrigin}${requested === 'installer-guide.html' ? '/installer-guide' : '/'}`;
       content = fs.readFileSync(file, 'utf8').replace('</head>', `  <link rel="canonical" href="${canonicalUrl}">\n  <meta property="og:url" content="${canonicalUrl}">\n</head>`);
     } else if (requested === 'robots.txt' && publicOrigin) {
       content = `${fs.readFileSync(file, 'utf8').trimEnd()}\nSitemap: ${publicOrigin}/sitemap.xml\n`;

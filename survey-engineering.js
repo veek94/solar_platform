@@ -112,6 +112,8 @@
     const selected = refreshSurveyGuidance(form);
     if (selected.profile.error) return;
     const params = sizingParamsFromForm(form), resource = selected.selected;
+    preview.querySelector('.solar-recovery-basis')?.remove();
+    preview.insertAdjacentHTML('beforeend', '<p class="notice solar-recovery-basis"><strong>Solar recharge estimate.</strong> The array target allows one sunny day after the outage to cover ordinary use and replace the energy used during backup. If the array is smaller, review panel count, allow more recharge time, or check whether a compatible grid charger is available.</p>');
     appendSizingBasis(preview, {
       sizingVersion: window.SunwiseSizing.DESIGN_SIZING_VERSION,
       designParams: params,
@@ -189,7 +191,7 @@
       ['Battery energy for backup', `Sum the profile-weighted hourly energy within the selected ${windowLength}-hour backup window.`, `${design.backupEnergy} kWh estimated`],
       ['Inverter size', 'Convert peak load to kVA using power factor, add headroom, then round up.', `(${load.peakLoadKw} ÷ ${params.inverterPowerFactorPct}%) × (1 + ${params.inverterMarginPct}%) → ${design.inverter} kVA`],
       ['Battery size', 'Allow for inverter conversion loss and the usable share of battery capacity.', `${design.backupEnergy} kWh ÷ (${params.inverterEfficiencyPct}% efficiency × ${params.batteryUsablePct}% usable) → ${design.battery} kWh`],
-      ['Solar panel array', `Account for ${Math.round((profile.night + profile.evening) * 100)}% of daily energy assigned to night and evening battery use, then apply peak sun hours and solar performance after losses.`, `${load.dailyEnergyKwh} kWh ÷ (${psh} sun hours × ${params.pvPerformancePct}% performance) with battery cycling losses → ${design.pv} kW`]
+      ['Solar panel array', `Account for ${Math.round((profile.night + profile.evening) * 100)}% of daily energy assigned to night and evening battery use, then apply peak sun hours and solar performance after losses.`, `${load.dailyEnergyKwh} kWh ÷ (${psh} sun hours × ${params.pvPerformancePct}% performance) plus ${design.recovery?.rechargeSolarKwh ?? 0} kWh to recharge after the outage → ${design.pv} kWp`]
     ];
     return rows.map(([title, plain, result]) => `<div class="calculation-row"><strong>${title}</strong><span class="calculation-explanation">${plain}</span><span class="calculation-result"><b>For this survey</b>${result}</span></div>`).join('');
   });

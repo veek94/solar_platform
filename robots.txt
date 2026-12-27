@@ -2,3 +2,7 @@ User-agent: *
 Allow: /
 Disallow: /workspace
 Disallow: /customer/
+
+Disallow: /index.html
+Disallow: /platform-metrics
+Disallow: /api/

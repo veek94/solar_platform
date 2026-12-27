@@ -13,7 +13,7 @@ async function customerPdf({ project, businessContact: contact, quotePaymentDeta
     c => supported.has(c.codePointAt(0)) ? c : c.normalize('NFKD').replace(/\p{M}/gu, '').replace(/[^ -~]/g, '?')).join('').trim();
   const green = rgb(.07,.22,.18), lime = rgb(.83,.94,.47), pale = rgb(.93,.97,.94);
   const white = rgb(1,1,1), grey = rgb(.3,.39,.36);
-  const title = invoice?.proposed ? 'Proposed invoice revision ' + invoice.revision : invoice ? 'Invoice' : 'Quotation';
+  const title = invoice?.proposed ? 'Proposed invoice revision ' + invoice.revision : invoice ? 'Invoice' : project.status === 'Estimate under review' ? 'Preliminary estimate' : 'Quotation';
   const amount = n => Number(n).toLocaleString('en-NG', { maximumFractionDigits:2 });
   const items = invoice ? invoice.items : project.items;
   const bank = invoice ? invoice.paymentDetails : quotePaymentDetails;
@@ -64,7 +64,7 @@ async function customerPdf({ project, businessContact: contact, quotePaymentDeta
       text(line,36,y+2,9,regular,grey); y+=12;
     }
     y=Math.max(78,y+17);
-    const caption = wrap(invoice ? invoice.id+'  /  '+invoice.stage : project.name,490);
+    const caption = wrap(invoice ? invoice.id+'  /  '+invoice.stage : project.name + (project.status === 'Estimate under review' ? ' / Equipment compatibility under review' : ''),490);
     const fields = [
       ['PREPARED FOR',project.customer,49,178],
       ['SITE',[project.city,project.state].filter(Boolean).join(', '),240,166],

@@ -43,6 +43,8 @@ test('customer quote badge follows registration/contact/completed-job rule and i
   const key = randomBytes(32);
   const unqualifiedToken = randomBytes(32).toString('base64url');
   const qualifiedToken = randomBytes(32).toString('base64url');
+  const reviewToken = randomBytes(32).toString('base64url');
+  const reviewProject = { ...project('p-review', reviewToken), status: 'Quote ready' };
   const now = new Date().toISOString();
   const session = randomBytes(32).toString('base64url');
   const paymentDetails = { bankName: 'Example Bank', accountName: 'Verified Solar', accountNumber: '0012345678' };
@@ -53,12 +55,12 @@ test('customer quote badge follows registration/contact/completed-job rule and i
       workspace: { projects: [project('p-kyc', unqualifiedToken)], catalog: [], invoices: [] }
     },
     {
-      id: 'c8c7244f-4815-4bd6-9a45-9c58fe1991ae', name: 'Qualified Installer', email: 'verified@example.test',
+      id: 'c8c7244f-4815-4bd6-9a45-9c58fe1991ae', name: 'Qualified Installer', version: 1, email: 'verified@example.test',
       businessProfile: { businessName: 'Verified Solar', registrationNumber: 'RC-12345', phone: '+2348022222222' },
       contactVerification: {
         email: { address: 'verified@example.test', verifiedAt: now },
         phone: { number: '+2348022222222', verifiedAt: now }
-      }, workspace: { projects: [project('p-verified', qualifiedToken)], catalog: [],
+      }, workspace: { projects: [project('p-verified', qualifiedToken), reviewProject], catalog: [],
         invoices: [{ id: 'INV-TEST', projectId: 'p-verified', amount: 1000, paid: 0, status: 'Issued', items: [], pendingRevision: { revision: 2, status: 'Awaiting customer review', amount: 2000, items: [] } }] }
     }
   ];
@@ -114,6 +116,35 @@ test('customer quote badge follows registration/contact/completed-job rule and i
       assert.equal((await require('pdf-lib').PDFDocument.load(bytes)).getPageCount(), 1);
     }
     assert.equal((await download(qualifiedToken, 'invoice.pdf?id=INV-TEST&revision=3')).status, 404);
+    const reviewPath = url + '/api/customer/' + reviewToken;
+    const acceptReview = () => fetch(reviewPath + '/accept', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}'
+    });
+    const ownerHeaders = { 'Content-Type': 'application/json', Cookie: 'sunwise_session=' + session };
+    async function updateReviewedQuote(action, acknowledgement = false) {
+      const { version, workspace } = await (await fetch(url + '/api/workspace', { headers: ownerHeaders })).json();
+      if (acknowledgement) return fetch(url + '/api/projects/p-review/quote-review', {
+        method: 'POST', headers: ownerHeaders, body: JSON.stringify({ baseVersion: version })
+      });
+      action(workspace.projects.find(entry => entry.id === 'p-review'));
+      return fetch(url + '/api/workspace', {
+        method: 'PUT', headers: ownerHeaders,
+        body: JSON.stringify({ baseVersion: version, workspace })
+      });
+    }
+    assert.equal((await customer(reviewToken)).project.status, 'Estimate under review');
+    assert.equal((await customer(reviewToken)).quotePaymentDetails, null);
+    assert.equal((await download(reviewToken, 'quote.pdf')).status, 200);
+    assert.equal((await acceptReview()).status, 409);
+    assert.equal((await updateReviewedQuote(project => { project.status = 'In progress'; })).status, 422);
+    assert.equal((await updateReviewedQuote(project => { project.quoteReviewStamp = 'fake'; })).status, 200);
+    assert.equal((await acceptReview()).status, 409);
+    assert.equal((await updateReviewedQuote(() => {}, true)).status, 200);
+    assert.equal((await customer(reviewToken)).project.status, 'Quote ready');
+    assert.equal((await updateReviewedQuote(project => { project.items[0].price += 100; })).status, 200);
+    assert.equal((await acceptReview()).status, 409, 'changing a price invalidates the reviewed revision');
+    assert.equal((await updateReviewedQuote(() => {}, true)).status, 200);
+    assert.equal((await acceptReview()).status, 200);
     assert.equal((await download(unqualifiedToken, 'invoice.pdf?id=INV-TEST')).status, 404);
     assert.equal((await download('x'.repeat(40), 'quote.pdf')).status, 404);
     assert.equal(issued.businessContact.phone, '+2348022222222');

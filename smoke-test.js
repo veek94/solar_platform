@@ -48,10 +48,10 @@ test('Today dashboard modules are shipped, publicly served, and ordered after pr
   assert.match(serviceWorker, /startup\.js\?v=2/);
   assert.match(html, /startup\.js\?v=2/);
   assert.match(serviceWorker, /const CACHE_NAME = 'sunwise-shell-v\d+'/);
-  assert.match(serviceWorker, /shared\/sizing\.js\?v=4/);
-  assert.match(html, /shared\/sizing\.js\?v=4/);
-  assert.match(serviceWorker, /survey-engineering\.js\?v=6/);
-  assert.match(html, /survey-engineering\.js\?v=6/);
+  assert.match(serviceWorker, /shared\/sizing\.js\?v=5/);
+  assert.match(html, /shared\/sizing\.js\?v=5/);
+  assert.match(serviceWorker, /survey-engineering\.js\?v=7/);
+  assert.match(html, /survey-engineering\.js\?v=7/);
   assert.ok(html.indexOf('workspace-features.js') < html.indexOf('payment-match.js') && html.indexOf('payment-match.js') < html.indexOf('workspace-today.js'), 'payment matching extends the invoice screen after base features load');
   assert.match(server, /'payment-match\.js'/);
   assert.match(server, /'payment-match\.css'/);
@@ -76,7 +76,7 @@ test('workspace billing card shows plan limits and only links to configured supp
   });
   const free = render({ plan: 'free', projectQuota: { active: 3, limit: 3 }, billing: { monthlyPriceKobo: 0 } });
   assert.match(free, /Free plan/);
-  assert.match(free, /3 of 3 active projects/);
+  assert.match(free, /3 of 3 project slots used/);
   assert.doesNotMatch(free, /href="https:\/\/wa\.me\//);
   assert.match(free, /No payment has been taken/);
   const expired = render({ plan: 'free', projectQuota: { active: 2, limit: 3 }, billing: { paidThrough: '2026-12-20' } });
@@ -85,7 +85,7 @@ test('workspace billing card shows plan limits and only links to configured supp
     monthlyPriceKobo: 1500000, paidThrough: '2027-01-01', supportWhatsAppE164: '+2348000000000'
   } });
   assert.match(pro, /Pro plan/);
-  assert.match(pro, /4 active projects · no active-project cap/);
+  assert.match(pro, /4 project slots in use · no plan cap/);
   assert.match(pro, /₦15,000 per month/);
   assert.match(pro, /Paid through 2027-01-01/);
   assert.match(pro, /href="https:\/\/wa\.me\/2348000000000\?/);
@@ -427,7 +427,7 @@ test('sizing formula uses each appliance standby duration and adjustable assumpt
     pvPerformancePct: 50, minInverter: 0, minBattery: 0, minPv: 0,
     inverterStep: 0.25, batteryStep: 0.1, pvStep: 0.1
   });
-  assert.deepEqual([adjusted.inverter, adjusted.battery, adjusted.pv], [0.5, 1.9, 0.4]);
+  assert.deepEqual([adjusted.inverter, adjusted.battery, adjusted.pv], [0.5, 1.9, 0.9]);
   const motorDesign = calculate([{ qty: 1, watts: 100, hours: 2, backupHours: 2, isMotor: true, surgeMult: 5 }], 4, {
     ...defaults, minInverter: 0, minBattery: 0, minPv: 0, inverterStep: 0.1, batteryStep: 0.1, pvStep: 0.1
   });
@@ -575,7 +575,7 @@ test('workspace API serves the shared design engine and replaces client-supplied
   const saved = response.data.workspace.projects[0].design;
   assert.equal(saved.raw.energy, 400);
   assert.notEqual(saved.inverter, 999);
-  assert.equal(saved.sizingVersion, '3.0.0');
+  assert.equal(saved.sizingVersion, '4.0.0');
   const savedProject = response.data.workspace.projects[0];
   assert.equal(savedProject.catalogSizingPlan.version, 'catalog-plan-1');
   assert.equal(savedProject.catalogSizingPlan.selected.Inverter.catalogId, 'server-inverter');
@@ -2547,6 +2547,10 @@ test('installer, customer, invoice, security, and production smoke flows', async
   });
   assert.equal(result.response.status, 200);
 
+  result = await api(dev, '/api/projects/project-1/quote-review', {
+    method: 'POST', cookie, body: { baseVersion: result.data.version }
+  });
+  assert.equal(result.response.status, 200);
   result = await api(dev, `/api/customer/${oldToken}/accept`, { method: 'POST', body: {} });
   assert.equal(result.response.status, 200);
   assert.equal(result.data.status, 'Customer accepted');
@@ -2642,7 +2646,16 @@ test('installer, customer, invoice, security, and production smoke flows', async
   assert.match(productionHome.headers.get('strict-transport-security'), /max-age=/);
   const sitemap = await fetch(`${prod.base}/sitemap.xml`);
   assert.equal(sitemap.status, 200);
-  assert.match(await sitemap.text(), /<loc>https:\/\/sunwise\.example\/<\/loc>/);
+  const sitemapXml = await sitemap.text();
+  assert.match(sitemapXml, /<loc>https:\/\/sunwise\.example\/<\/loc>/);
+  assert.match(sitemapXml, /<loc>https:\/\/sunwise\.example\/installer-guide<\/loc>/);
+  assert.doesNotMatch(sitemapXml, /\/customer\/|\/workspace/);
+  const guide = await fetch(`${prod.base}/installer-guide`);
+  assert.equal(guide.status, 200);
+  const guideHtml = await guide.text();
+  assert.match(guideHtml, /rel="canonical" href="https:\/\/sunwise\.example\/installer-guide"/);
+  assert.match(guideHtml, /href="\/workspace\?mode=register"/);
+  assert.match((await fetch(`${prod.base}/index.html`)).headers.get('x-robots-tag'), /noindex/);
   const robots = await fetch(`${prod.base}/robots.txt`);
   assert.match(await robots.text(), /Sitemap: https:\/\/sunwise\.example\/sitemap\.xml/);
   const scriptPolicy = productionHome.headers.get('content-security-policy').match(/script-src[^;]+/)[0];

@@ -144,6 +144,7 @@
             dailyEnergyKwh: Number(form.get('dailyEnergyKwh')),
             peakLoadKw: Number(form.get('peakLoadKw')),
             backupHours: Number(form.get('backupHours')),
+            backupLoadKw: form.get('backupLoadKw') ? Number(form.get('backupLoadKw')) : null,
             state: String(form.get('state') || '')
           };
         const response = await fetch('/api/public/size', {
@@ -161,7 +162,7 @@
         document.getElementById('public-sizing-array').textContent = showSizingRange(result.ranges.arrayKwp);
         document.getElementById('public-sizing-context').textContent = batteryMode
           ? `${formatSizingValue(result.batteryKwh)} kWh battery · ${formatSizingValue(result.inverterKva)} kVA inverter · recharge in ${result.rechargeDays} sunny day(s) · ${result.stateCode}`
-          : `${formatSizingValue(result.dailyEnergyKwh)} kWh/day · ${result.backupHours} backup hours · ${result.stateCode}`;
+          : `${formatSizingValue(result.dailyEnergyKwh)} kWh/day · ${formatSizingValue(result.backupEnergyKwh)} kWh across ${result.backupHours} backup hours · ${result.stateCode}. ${result.backupProfile === 'flat-daily-average' ? 'Backup uses your daily consumption spread evenly across 24 hours.' : 'Backup uses your average essential load.'} Solar sizing allows one sunny day after the outage for ordinary use and recharging.`;
         document.getElementById('public-sizing-sun-hours').textContent = `${formatSizingValue(result.peakSunHours)} peak sun-hours/day · ${result.peakSunHoursSource}`;
         document.getElementById('public-sizing-disclaimer').textContent = result.disclaimer;
         latestSizingInput = batteryMode ? null : {

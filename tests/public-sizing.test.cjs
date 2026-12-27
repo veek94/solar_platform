@@ -32,3 +32,30 @@ test('public backup windows preserve requested duration across midnight', () => 
   assert.deepEqual(backupWindow(8), { start: 18, end: 2 });
   assert.deepEqual(backupWindow(24), { start: 0, end: 24 });
 });
+
+test('recovery planning separates the outage from normal energy use', () => {
+  const sizing = require('../shared/sizing');
+  const appliance = { qty: 1, watts: 1000, hours: 2, backupHours: 8 };
+  const design = sizing.calculateDesign([appliance], 3.82, undefined, { offGrid: true });
+  assert.equal(design.raw.energy, 2000);
+  assert.equal(design.raw.backupEnergy, 8000);
+  assert.equal(design.battery, 11.5);
+  assert.equal(design.pv, 4);
+  assert.ok(design.recovery.arrayYieldKwh >= design.recovery.ordinarySolarKwh + design.recovery.rechargeSolarKwh);
+  const noBackup = sizing.calculateDesign([{ ...appliance, backupHours: 0 }], 3.82, undefined, { offGrid: true });
+  assert.equal(noBackup.recovery.rechargeSolarKwh, 0);
+  assert.equal(noBackup.pv, 1);
+});
+
+test('public sizing supports flat and explicit essential backup load', () => {
+  const survey = { dailyEnergyKwh: 6, peakLoadKw: 1, backupHours: 8, state: 'LAGOS' };
+  const flat = publicSizingEstimate(survey, sunHours);
+  const essential = publicSizingEstimate({ ...survey, backupLoadKw: 0.5 }, sunHours);
+  assert.equal(flat.backupProfile, 'flat-daily-average');
+  assert.equal(flat.backupEnergyKwh, 2);
+  assert.equal(essential.backupProfile, 'essential-load-average');
+  assert.equal(essential.backupEnergyKwh, 4);
+  assert.ok(essential.ranges.batteryKwh.roundedEstimate > flat.ranges.batteryKwh.roundedEstimate);
+  assert.ok(essential.ranges.arrayKwp.minimum > flat.ranges.arrayKwp.minimum);
+  assert.throws(() => publicSizingEstimate({ ...survey, backupLoadKw: 1.5 }, sunHours), /Average backup load/);
+});

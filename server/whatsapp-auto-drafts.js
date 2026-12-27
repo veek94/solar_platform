@@ -73,6 +73,7 @@ function publicAutomaticDraftState(job) {
   if (!job || !PUBLIC_STATES.has(job.status)) return null;
   return {
     status: job.status,
+    ...(job.status === 'queued' && job.attempts > 0 && job.nextAt > Date.now() ? { retryScheduled: true } : {}),
     replyStatus: ['not_sent', 'accepted', 'sent', 'delivered', 'read', 'failed', 'unknown'].includes(job.replyStatus) ? job.replyStatus : 'not_sent'
   };
 }

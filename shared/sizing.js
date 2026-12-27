@@ -9,7 +9,7 @@
 // Units: watts (W), volt-amps (VA), watt-hours (Wh), volts (V), amps (A), mm², kobo (integer money).
 
 const SIZING_VERSION = '1.0.0';
-const DESIGN_SIZING_VERSION = '3.0.0';
+const DESIGN_SIZING_VERSION = '4.0.0';
 
 // Every default is an editable starting value. Show them under "Advanced" and
 // store the values actually used on every quote version (assumptions snapshot).
@@ -184,6 +184,22 @@ function requiredPvWp({ dailyWh }, { psh, batteryShare = 0 }, a = {}) {
   return effectiveWh / (psh * pr);
 }
 
+// Recovery starts after the modeled outage. Ordinary consumption during the
+// recovery period is supplied once, alongside charging from that earlier event.
+function pvRecoveryPlan(loads, { psh, batteryShare = 0 }, a = {}) {
+  const recoveryDays = 1;
+  const performanceRatio = a.performanceRatio ?? DEFAULTS.performanceRatio;
+  const roundTripEfficiency = a.roundTripEfficiency ?? DEFAULTS.roundTripEfficiency;
+  const ordinaryWp = requiredPvWp(loads, { psh, batteryShare }, a);
+  const outageRechargeWh = loads.backupWh / roundTripEfficiency;
+  const yieldPerWp = psh * performanceRatio;
+  const ordinaryWh = ordinaryWp * yieldPerWp;
+  return {
+    recoveryDays, ordinaryWh, outageRechargeWh, yieldPerWp,
+    requiredWp: ordinaryWp + outageRechargeWh / (recoveryDays * yieldPerWp)
+  };
+}
+
 const tempAdjust = (v, tc, tC) => v * (1 + tc * (tC - 25));
 
 // panel = { id, wp, voc, vmp, isc, tcVoc, tcVmp }   (tc as fraction per °C, negative, e.g. -0.0025)
@@ -331,7 +347,7 @@ function designFromLoads(loads, peakSunHours, params, batteryShare = 0) {
   const a = designAssumptions(params);
   const inv = requiredInverter(loads, a);
   const bat = requiredBattery(loads, 'lifepo4', a);
-  const pv = requiredPvWp(loads, { psh: Number(peakSunHours), batteryShare }, a);
+  const recovery = pvRecoveryPlan(loads, { psh: Number(peakSunHours), batteryShare }, a);
   const ceilTo = (value, step) => Math.ceil((value - 1e-9) / step) * step;
   const round = value => +value.toFixed(2);
   const energy = loads.dailyWh / 1000;
@@ -339,13 +355,20 @@ function designFromLoads(loads, peakSunHours, params, batteryShare = 0) {
   const peak = loads.peakW / 1000;
   const inverterTarget = inv.requiredVA / 1000;
   const batteryTarget = bat.eNominalWh / 1000;
-  const pvTarget = pv / 1000;
+  const pvTarget = recovery.requiredWp / 1000;
+  const pv = round(Math.max(Number(params.minPv), ceilTo(pvTarget, Number(params.pvStep))));
   return {
     sizingVersion: DESIGN_SIZING_VERSION,
     energy: +energy.toFixed(1), backupEnergy: +backupEnergy.toFixed(1), peak: +peak.toFixed(1),
     inverter: round(Math.max(Number(params.minInverter), ceilTo(inverterTarget, Number(params.inverterStep)))),
     battery: round(Math.max(Number(params.minBattery), ceilTo(batteryTarget, Number(params.batteryStep)))),
-    pv: round(Math.max(Number(params.minPv), ceilTo(pvTarget, Number(params.pvStep)))),
+    pv,
+    recovery: {
+      sunnyDays: recovery.recoveryDays,
+      ordinarySolarKwh: round(recovery.ordinaryWh / 1000),
+      rechargeSolarKwh: round(recovery.outageRechargeWh / 1000),
+      arrayYieldKwh: round(pv * recovery.yieldPerWp)
+    },
     raw: { energy: loads.dailyWh, backupEnergy: loads.backupWh, runningW: loads.runningW, surgeExtraW: loads.surgeExtraW, peak: loads.peakW, inverterTarget, batteryTarget, pvTarget },
     assumptions: { ...DEFAULTS, ...a, psh: Number(peakSunHours), batteryShare }
   };
@@ -409,6 +432,10 @@ function calculateAggregateLoadDesign(load, peakSunHours, params = DEFAULT_SIZIN
     window: normalizedContext.window,
     profile: normalizedContext.profile
   });
+  if (load.backupLoadKw != null) {
+    const backupLoadKw = num(Number(load.backupLoadKw), 'backupLoadKw', { min: 0, max: peakLoadKw });
+    loads.backupWh = backupLoadKw * backupHours * 1000;
+  }
   const batteryShare = context.offGrid ? batteryShareFromProfile(normalizedContext.profile) : 0;
   return designFromLoads(loads, peakSunHours, params, batteryShare);
 }
@@ -450,11 +477,17 @@ function sizeSystem(input, catalog, assumptions = {}) {
   const batteryShare = Number.isFinite(Number(input.batteryShare))
     ? num(Number(input.batteryShare), 'batteryShare', { min: 0, max: 1 })
     : input.offGrid ? batteryShareFromProfile(input.profile ?? FLAT_PROFILE) : 0;
-  const calculatedTargetWp = requiredPvWp(loads, { psh: input.psh, batteryShare }, assumptions);
+  const recovery = pvRecoveryPlan(loads, { psh: input.psh, batteryShare }, assumptions);
+  const calculatedTargetWp = recovery.requiredWp;
   const targetWp = input.minimumPvWp == null ? calculatedTargetWp : Math.max(calculatedTargetWp, num(Number(input.minimumPvWp), 'minimumPvWp', { min: 0 }));
   const arr = designArray(targetWp, catalog.panels, inv.item, assumptions);
   if (!arr.array) warnings.push('no valid PV array layout for this inverter');
-  else warnings.push(...arr.array.warnings);
+  else {
+    warnings.push(...arr.array.warnings);
+    if (arr.array.arrayWp + 1e-9 < recovery.requiredWp) {
+      warnings.push('This array falls short of the solar recovery target. Review panel count, allow additional sunny days, or verify a compatible grid charger.');
+    }
+  }
 
   let pvProtection = null;
   if (arr.array) {

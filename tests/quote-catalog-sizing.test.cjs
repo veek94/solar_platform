@@ -33,7 +33,8 @@ test('catalog plan matches inverter nameplate and panel string limits, and sizes
   assert.equal(plan.selected.Battery.item.id, 'battery-5');
   assert.equal(plan.selected.Battery.quantity, 2);
   assert.equal(plan.selected['Solar panel'].item.id, 'panel-550');
-  assert.equal(plan.selected['Solar panel'].quantity, 4);
+  assert.equal(plan.selected['Solar panel'].quantity, 6);
+  assert.ok(plan.selected['Solar panel'].quantity * 550 >= (3000 * (0.5 + 0.5 / 0.9) + 5500 / 0.9) / (4 * 0.75));
   assert.ok(plan.selected['Solar panel'].sizingBasis.includes('parallel string'));
   assert.ok(plan.selected['Solar panel'].sizingBasis.includes('MPPT 1: 1 parallel string(s), 14.00 A'));
   assert.equal(plan.pvProtection.panelIscA, 14);
@@ -167,4 +168,12 @@ test('WhatsApp separates input and output protection, priced cable runs and SPDs
   assert.equal(createQuoteConversation(quote.draft,design,stock,Date.now(),quote,lengths).lines.filter(l=>l.role).length,0);
   assert.match(handleQuoteReply(quote,{},'cables 2,15,501,8').text,/0.1 to 500/);
   assert.equal(handleQuoteReply(quote,{},'skip').installation.routesSkipped,true);
+});
+
+test('the electrical review identifies a known inverter PV input overload as a hard stop', () => {
+  const { reviewQuote } = require('../quote-review');
+  const high = reviewQuote(catalog, [{ catalogId: 'inv-fit', qty: 1 }, { catalogId: 'panel-550', qty: 10 }], design);
+  assert.ok(high.hardStops.some(message => message.includes('exceeds the inverter’s recorded maximum PV input')));
+  const lower = reviewQuote(catalog, [{ catalogId: 'inv-fit', qty: 1 }, { catalogId: 'panel-550', qty: 6 }], design);
+  assert.equal(lower.hardStops.length, 0);
 });

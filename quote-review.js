@@ -464,6 +464,11 @@
 
   function reviewQuote(catalog = [], lines = [], design = {}) {
     const warnings = [];
+    const hardStops = [];
+    function block(reason) {
+      hardStops.push(reason);
+      warnings.push(reason);
+    }
     for (const line of lines) {
       const item = catalog.find(p=>p.id===line.catalogId);
       if (!['Breaker','SPD'].includes(item?.category)) continue;
@@ -493,23 +498,27 @@
 
     const inverterSpecs = inverter && normalized.get(inverter.product.id);
     const panelSpecs = panelRows.map(row => ({ ...row, specs: normalized.get(row.product.id) }));
-    const arrayWatts = panelRows.reduce((sum, row) => sum + (Number(row.product.capacity) || 0) * (Number(row.line.qty) || 0), 0);
+    const arrayWatts = panelSpecs.reduce((sum, row) => sum + (Number(row.specs?.specs?.wp) || 0) * (Number(row.line.qty) || 0), 0);
+    const targetWp = Number(design.raw?.pvTarget) * 1000;
+    if (arrayWatts > 0 && targetWp > arrayWatts + 1e-6) {
+      warnings.push('The quoted panels fall below the one-day solar recovery target. Review panel count, allow more recharge time, or check another charging source.');
+    }
 
     if (inverter && inverterSpecs?.ready && panelRows.length && panelSpecs.every(row => row.specs?.ready)) {
       const { vdcMax, mpptMin, mpptMax, maxPvInputW, maxIscPerMppt } = inverterSpecs.specs;
-      if (arrayWatts > maxPvInputW) warnings.push(`Selected solar array (${arrayWatts} W) exceeds the inverter’s recorded maximum PV input (${maxPvInputW} W). Check the inverter manufacturer’s limits before issue.`);
+      if (arrayWatts > maxPvInputW) block(`Selected solar array (${arrayWatts} W) exceeds the inverter’s recorded maximum PV input (${maxPvInputW} W). Check the inverter manufacturer’s limits before issue.`);
       for (const { product, line, specs } of panelSpecs) {
         const { voc, vmp, isc, wp } = specs.specs;
         const quantity = Math.max(1, Number(line.qty) || 1);
         if (Number(product.capacity) > 0 && Math.abs(Number(product.capacity) - wp) > 1) warnings.push(`${product.name}: the catalog capacity (${product.capacity} W) differs from the datasheet-rated power (${wp} W). Confirm the correct module before issue.`);
-        if (voc > vdcMax) warnings.push(`${product.name}: one panel’s recorded Voc (${voc} V) exceeds the inverter’s maximum PV voltage (${vdcMax} V). Do not use this pairing without manufacturer confirmation.`);
+        if (voc > vdcMax) block(`${product.name}: one panel’s recorded Voc (${voc} V) exceeds the inverter’s maximum PV voltage (${vdcMax} V). Do not use this pairing without manufacturer confirmation.`);
         const minSeries = Math.ceil(mpptMin / vmp);
         const maxSeries = Math.min(Math.floor(mpptMax / vmp), Math.floor(vdcMax / voc));
-        if (minSeries > maxSeries) warnings.push(`${product.name}: the recorded panel Vmp/Voc does not produce a series count inside this inverter’s MPPT and voltage limits.`);
-        else if (quantity < minSeries) warnings.push(`${product.name}: the quote has ${quantity} panel(s), fewer than the ${minSeries} needed to reach the inverter’s recorded MPPT minimum at STC.`);
+        if (minSeries > maxSeries) block(`${product.name}: the recorded panel Vmp/Voc does not produce a series count inside this inverter’s MPPT and voltage limits.`);
+        else if (quantity < minSeries) block(`${product.name}: the quote has ${quantity} panel(s), fewer than the ${minSeries} needed to reach the inverter’s recorded MPPT minimum at STC.`);
         else if (!panelStringPlan(quantity, minSeries, maxSeries, inverterSpecs.specs.nMppt)) warnings.push(`${product.name}: the quoted total of ${quantity} panels cannot be divided into whole strings inside the recorded STC MPPT window using one string per MPPT. Confirm the final string layout and current limits.`);
         else warnings.push(`${product.name}: a preliminary ${minSeries}–${maxSeries} panels per string fits the recorded STC voltage window. Cold-weather Voc correction, string allocation, and parallel-string current still need design review.`);
-        if (isc > maxIscPerMppt) warnings.push(`${product.name}: panel Isc (${isc} A) exceeds the inverter’s recorded maximum Isc per MPPT (${maxIscPerMppt} A).`);
+        if (isc > maxIscPerMppt) block(`${product.name}: panel Isc (${isc} A) exceeds the inverter’s recorded maximum Isc per MPPT (${maxIscPerMppt} A).`);
       }
     }
 
@@ -524,7 +533,7 @@
     if (electricalRows.some(row => row.product.category === 'Breaker')) warnings.push('Breaker selections are preliminary inventory matches. Verify the correct circuit role, manufacturer limits, protection coordination, fault level, installation conditions, and applicable standards with a qualified engineer.');
     if (!inverter) warnings.push(`No in-stock inverter was selected for the ${Number(design.inverter) || 'calculated'} kVA recommendation.`);
     if (!panelRows.length) warnings.push('No catalog solar panel is linked to this quote, so PV voltage and array compatibility could not be checked.');
-    return { status: warnings.length ? 'review-required' : 'no-recorded-electrical-checks', warnings: [...new Set(warnings)] };
+    return { status: warnings.length ? 'review-required' : 'no-recorded-electrical-checks', warnings: [...new Set(warnings)], hardStops: [...new Set(hardStops)] };
   }
 
   return { cleanProtection, protectionFields, reviewQuote, recommendPanelQuantity, planCatalogEquipment, selectQuoteDefaults };

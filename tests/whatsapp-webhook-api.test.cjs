@@ -749,7 +749,7 @@ test('WhatsApp webhook verifies Meta callbacks, saves only verified senders once
     const linkedSurvey = await readInboxUntil('wamid.guided-quotation-13', item => item.surveyDraft?.sizing != null);
     assert.equal(linkedSurvey.message.surveyDraft.draft.state, 'LAGOS');
     assert.equal(linkedSurvey.message.surveyDraft.draft.appliances[0].backupHours, 6);
-    assert.match(sizedReply, /Selected panels: 2\.2 kWp/);
+    assert.match(sizedReply, /Selected panels: 2\.75 kWp/);
     assert.match(sizedReply, /What is the selling price per unit for item 3, Panel 550 W/);
     assert.doesNotMatch(sizedReply, /78,000|APPROVE QUOTE/, 'missing sell prices must not be filled from purchase costs');
     assert.equal((await quoteMessage(1, 'Approve quote')).status, 200);
@@ -778,6 +778,14 @@ test('WhatsApp webhook verifies Meta callbacks, saves only verified senders once
     assert.equal((await quoteMessage(8, `Approve quote ${staleRef}`)).status, 200);
     assert.equal(outboundDocuments.length, 0, 'approval must identify the exact review revision');
     assert.equal((await quoteMessage(5, `Approve quote ${ref}`)).status, 200);
+    assert.equal(outboundDocuments.length, 0, 'the installer review must precede PDF approval');
+    assert.match(outboundTexts.at(-1), /confirm the installer review/i);
+    const reviewWorkspace = await fetch(`${url}/api/workspace`, { headers: cookie }).then(response => response.json());
+    const reviewWrite = await fetch(`${url}/api/projects/${linkedSurvey.message.surveyDraft.projectId}/quote-review`, {
+      method: 'POST', headers: requestHeaders, body: JSON.stringify({ baseVersion: reviewWorkspace.version })
+    });
+    assert.equal(reviewWrite.status, 200, await reviewWrite.text());
+    assert.equal((await quoteMessage(15, `Approve quote ${ref}`)).status, 200);
     assert.equal(mediaUploads, 1);
     assert.equal(outboundDocuments.length, 1);
     assert.equal(outboundDocuments[0].to, verifiedPhone.slice(1));

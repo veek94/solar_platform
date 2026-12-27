@@ -197,7 +197,7 @@ function createQuoteConversation(draft, design, catalog, now, prior = null, inst
     estimated, missingModels: planned ? core.filter(category => !choices[category]) : [],
     sizing: design ? {
       energy: design.energy, backupEnergy: design.backupEnergy, peak: design.peak,
-      inverter: design.inverter, battery: design.battery, pv: design.pv,
+      inverter: design.inverter, battery: design.battery, pv: design.pv, recovery: design.recovery,
       arrayKwp: planned.estimates?.['Solar panel'] ? choices['Solar panel'].amount * choices['Solar panel'].quantity / 1000 : arrayNameplate(planned.selected['Solar panel'])
     } : null
   };
@@ -295,11 +295,13 @@ function quotationText(quote, installer) {
   });
   const loadSummary = loads.length ? `*Loads recorded*\n${loads.join('\n')}${quote.draft.appliances.length > loads.length ? `\n+ ${quote.draft.appliances.length - loads.length} more` : ''}` : '';
   if (!quote.sizing) return [loadSummary, blockReason(quote, installer)].filter(Boolean).join('\n\n');
-  const { energy, backupEnergy, peak, inverter, battery, pv, arrayKwp } = quote.sizing;
+  const { energy, backupEnergy, peak, inverter, battery, pv, arrayKwp, recovery } = quote.sizing;
   const sizing = [
     '*Preliminary sizing:*',
     `• Daily energy: ${energy} kWh/day`,
     Number.isFinite(backupEnergy) ? `• Backup energy: ${backupEnergy} kWh` : '',
+    recovery ? `• Solar recovery: ${recovery.sunnyDays} sunny day after the outage. Allow ${recovery.ordinarySolarKwh} kWh for ordinary use and ${recovery.rechargeSolarKwh} kWh for recharging. Estimated array yield: ${recovery.arrayYieldKwh} kWh/day.` : '',
+    recovery && arrayKwp > 0 && arrayKwp < pv ? 'The quoted array is below the rounded solar target. Check the panel count, recharge time, or a compatible grid charger.' : '',
     Number.isFinite(peak) ? `• Peak load: ${peak} kW` : '',
     `• Inverter: ${inverter} kVA`,
     `• Battery: ${battery} kWh`,

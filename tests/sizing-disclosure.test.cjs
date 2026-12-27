@@ -62,7 +62,6 @@ test('sizing assumptions and on-site review warning are present in result, custo
   const survey = fs.readFileSync(path.join(root, 'survey-engineering.js'), 'utf8');
   const server = fs.readFileSync(path.join(root, 'server.js'), 'utf8');
   const app = fs.readFileSync(path.join(root, 'app.js'), 'utf8');
-  const styles = fs.readFileSync(path.join(root, 'styles.css'), 'utf8');
   assert.match(survey, /Sizing version/);
   assert.match(survey, /Peak sun hours/);
   assert.match(survey, /pshSource/);
@@ -72,6 +71,6 @@ test('sizing assumptions and on-site review warning are present in result, custo
   assert.match(survey, /detailTab === 'quote'\) appendSizingBasis\(document\.querySelector\('\.modal \.portal-preview'\), basis\)/);
   assert.match(survey, /appendLiveSizingBasis\(form\)/);
   assert.match(server, /project\.design\.assumptionsSnapshot = structuredClone\(project\.designAssumptions\)/);
-  assert.match(app, /const content=preview\.cloneNode\(true\)/, 'printed quotation clones the preview that holds the assumptions');
-  assert.match(styles, /\.quote-print-document \.sizing-basis details>\*:not\(summary\),\.customer-print-document \.sizing-basis details>\*:not\(summary\)\{display:block!important\}/, 'print stylesheet forces closed disclosure content into the PDF');
+  assert.match(app, /printRoot\.innerHTML = quotePrintMarkup\(project, contact\)/, 'quote generation uses the customer print document');
+  assert.match(survey, /Solar recharge estimate/);
 });

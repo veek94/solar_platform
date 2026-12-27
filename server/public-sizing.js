@@ -2,7 +2,7 @@
 
 const { calculateAggregateLoadDesign, DEFAULT_SIZING_PARAMS, FLAT_PROFILE } = require('../shared/sizing');
 
-const REQUEST_FIELDS = new Set(['mode', 'dailyEnergyKwh', 'peakLoadKw', 'backupHours', 'batteryKwh', 'inverterKva', 'rechargeDays', 'peakSunHoursOverride', 'state']);
+const REQUEST_FIELDS = new Set(['mode', 'dailyEnergyKwh', 'peakLoadKw', 'backupHours', 'backupLoadKw', 'batteryKwh', 'inverterKva', 'rechargeDays', 'peakSunHoursOverride', 'state']);
 
 function finiteRange(value, minimum, maximum, label) {
   if (typeof value !== 'number' || !Number.isFinite(value) || value < minimum || value > maximum) {
@@ -88,6 +88,7 @@ function publicSizingEstimate(body, sunHours) {
   if (!Number.isInteger(backupHoursValue)) throw new Error('Backup hours must be a whole number from 1 to 24.');
   if (dailyEnergyKwh > peakLoadKw * 24) throw new Error('Daily energy cannot exceed peak load running for 24 hours.');
 
+  const backupLoadKw = body.backupLoadKw == null ? null : finiteRange(body.backupLoadKw, 0, peakLoadKw, 'Average backup load');
   const stateCode = typeof body.state === 'string'
     ? body.state.normalize('NFKD').replace(/[^a-z0-9]/gi, '').toUpperCase()
     : '';
@@ -97,7 +98,7 @@ function publicSizingEstimate(body, sunHours) {
   }
 
   const design = calculateAggregateLoadDesign(
-    { dailyEnergyKwh, peakLoadKw, backupHours: backupHoursValue },
+    { dailyEnergyKwh, peakLoadKw, backupHours: backupHoursValue, backupLoadKw },
     Number(state.design),
     DEFAULT_SIZING_PARAMS,
     { window: backupWindow(backupHoursValue), profile: FLAT_PROFILE, offGrid: true }
@@ -108,6 +109,9 @@ function publicSizingEstimate(body, sunHours) {
     stateCode,
     dailyEnergyKwh: design.energy,
     backupHours: backupHoursValue,
+    backupEnergyKwh: design.raw.backupEnergy / 1000,
+    backupProfile: backupLoadKw === null ? 'flat-daily-average' : 'essential-load-average',
+    recovery: design.recovery,
     peakSunHours: Number(state.design),
     peakSunHoursSource: typeof state.source === 'string' ? state.source : 'Sunwise state solar-resource estimate',
     ranges: {
