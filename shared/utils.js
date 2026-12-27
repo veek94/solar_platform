@@ -81,5 +81,16 @@ function matchTransfer(extracted, candidates) {
   return { confident, proposal: confident ? top : null, ranked: scored };
 }
 
-  return { normalizeNgPhone, whatsappLink, feeKobo, splitPayment, revenuePerInstallerPerMonth, ACTIVE_STATUSES, PLANS, canCreateProject, REMINDER_OFFSETS_DAYS, dayNum, nextReminderOffset, tokens, matchTransfer };
+// Imported product names can contain installer-only notes. Keep the stored label intact.
+function customerItemLabel(label) {
+  const original = String(label ?? '').trim();
+  const cleaned = original
+    .replace(/\s*\(\s*confirm\s+(?:model\s+(?:and|&)\s+)?stock\s*\)/gi, '')
+    .replace(/\s*\(?\s*\b\d{1,3}(?:\.\d+)?[ -]*(?:years?|yrs?|months?|mos?)\b\s*(?:warranty\b)?\s*\)?\s*$/i, '')
+    .replace(/\s*[·|,–-]\s*$/, '')
+    .trim();
+  return cleaned || original;
+}
+
+  return { customerItemLabel, normalizeNgPhone, whatsappLink, feeKobo, splitPayment, revenuePerInstallerPerMonth, ACTIVE_STATUSES, PLANS, canCreateProject, REMINDER_OFFSETS_DAYS, dayNum, nextReminderOffset, tokens, matchTransfer };
 });

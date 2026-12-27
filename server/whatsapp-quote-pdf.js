@@ -1,6 +1,7 @@
 'use strict';
 
 const { PDFDocument, StandardFonts, rgb } = require('pdf-lib');
+const { customerItemLabel } = require('../shared/utils');
 const { naira } = require('./whatsapp-quote');
 
 async function renderWhatsAppQuotePdf(quote) {
@@ -66,7 +67,7 @@ async function renderWhatsAppQuotePdf(quote) {
   y -= 12;
   line('Itemized prices', { font: bold });
   quote.lines.forEach((item, index) => {
-    line(`${index + 1}. ${item.label}`, { font: bold });
+    line(`${index + 1}. ${customerItemLabel(item.label)}`, { font: bold });
     line(`${item.qty} x ${naira(item.unitKobo)} per unit  |  ${naira(item.qty * item.unitKobo)}`);
   });
   y -= 10;
