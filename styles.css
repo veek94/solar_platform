@@ -856,3 +856,9 @@ a.text-button{text-decoration:none;display:inline-block}
   .copilot-message { width:min(92%, 560px); }
   .copilot-modal #copilot-chat-form button { justify-self:end; }
 }
+
+.password-recovery-link { display:block; margin:10px auto 0; text-align:center; }
+.password-recovery-screen { grid-template-columns:minmax(0,430px); justify-content:center; }
+.auth-recovery-message:not([hidden]) { padding:10px 12px; margin-bottom:14px; border-radius:8px; background:#edf5eb; color:#294b35; font-size:13px; }
+#password-recovery-form { display:grid; gap:14px; }
+#password-recovery-form [type="password"] { width:100%; }

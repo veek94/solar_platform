@@ -19,6 +19,48 @@ const gunzip = promisify(zlib.gunzip);
 const root = __dirname;
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 
+test('password recovery emails a private one-time link and revokes existing sessions', async t => {
+  let deliver;
+  const delivered = new Promise(resolve => { deliver = resolve; });
+  const provider = http.createServer(async (req, res) => {
+    let body = '';
+    for await (const chunk of req) body += chunk;
+    deliver(JSON.parse(body));
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end('{"id":"test-email"}');
+  });
+  provider.listen(0, '127.0.0.1');
+  await once(provider, 'listening');
+  t.after(() => new Promise(resolve => provider.close(resolve)));
+  const server = await startServer({
+    NODE_ENV: 'test', RESEND_API_KEY: 're_test_sunwise_key', RESEND_FROM: 'Sunwise <verify@example.test>',
+    RESEND_TEST_ENDPOINT: `http://127.0.0.1:${provider.address().port}/emails`
+  });
+  t.after(() => stopServer(server));
+  const registration = await api(server, '/api/register', { method: 'POST', body: {
+    name: 'Recovery Installer', email: 'recovery@example.test', password: 'Original-password-12345'
+  } });
+  const cookie = registration.response.headers.get('set-cookie').split(';')[0];
+  const unknown = await api(server, '/api/password-reset/request', { method: 'POST', body: { email: 'missing@example.test' } });
+  const request = await api(server, '/api/password-reset/request', { method: 'POST', body: { email: 'recovery@example.test' } });
+  assert.equal(request.response.status, 202);
+  assert.deepEqual(request.data, unknown.data, 'do not disclose whether an account exists');
+  const email = await Promise.race([delivered, sleep(10000).then(() => { throw new Error('No recovery email'); })]);
+  const link = new URL(email.text.match(/https?:\/\/\S+/)[0]);
+  assert.equal(link.pathname, '/workspace');
+  assert.equal(link.search, '');
+  const token = new URLSearchParams(link.hash.slice(1)).get('reset-password');
+  assert.match(token, /^[A-Za-z0-9_-]{43}$/);
+  assert.doesNotMatch(JSON.stringify(request.data), new RegExp(token));
+  const reset = await api(server, '/api/password-reset/complete', { method: 'POST', body: { token, password: 'New-password-123456' } });
+  assert.equal(reset.response.status, 200);
+  const replay = await api(server, '/api/password-reset/complete', { method: 'POST', body: { token, password: 'Another-password-123456' } });
+  assert.equal(replay.response.status, 400);
+  assert.equal((await api(server, '/api/me', { cookie })).response.status, 401);
+  const login = await api(server, '/api/login', { method: 'POST', body: { email: 'recovery@example.test', password: 'New-password-123456' } });
+  assert.equal(login.response.status, 200);
+});
+
 test('all shipped JavaScript files parse before deployment', () => {
   for (const file of ['server.js', 'server/security.js', 'server/ai-response-cache.js', 'server/agent-survey.js', 'server/datasheet-lookup.js', 'server/whatsapp-cloud.js', 'postgres-store.js', 'migrate-to-postgres.js', 'rotate-postgres-key.js', 'store-crypto.js', 'shared/sizing.js', 'shared/utils.js', 'shared/today-queue.js', 'sizing-core.js', 'catalog-specs.js', 'quote-review.js', 'app.js', 'account-settings.js', 'catalog-restore.js', 'workspace-features.js', 'payment-match.js', 'workspace-today.js', 'landing.js', 'startup.js', 'dashboard-greeting.js', 'service-worker.js']) {
     assert.doesNotThrow(() => new vm.Script(fs.readFileSync(path.join(root, file), 'utf8'), { filename: file }), file);

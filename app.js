@@ -658,6 +658,11 @@ let authView=new URLSearchParams(location.search).get('mode')==='register'?'regi
 function showAuthWithoutReferral(error=''){document.body.classList.add('auth-pending');const isRegister=authView==='register';document.querySelector('#auth-root').innerHTML=`<main class="auth-screen"><section class="auth-card"><a class="brand auth-brand" href="#"><span class="brand-mark">☼</span><span>sunwise<span class="brand-dot">.</span></span></a><div class="eyebrow">INSTALLER WORKSPACE</div><h1>${isRegister?'Create your workspace':'Welcome back'}</h1><p>${isRegister?'Set up an account to keep your projects private and sync them on this server.':'Sign in to open your installer workspace.'}</p><div class="auth-tabs"><button type="button" data-action="auth-mode" data-mode="login" class="${!isRegister?'selected':''}">Sign in</button><button type="button" data-action="auth-mode" data-mode="register" class="${isRegister?'selected':''}">Create account</button></div>${error?`<div class="auth-error" data-feedback="failure" role="alert">${esc(error)}</div>`:''}<form id="auth-form">${isRegister?`<label class="form-field"><span>Your name</span><input name="name" required minlength="2" autocomplete="name" placeholder="e.g. Tunde Adeyemi"></label>`:''}<label class="form-field"><span>Email address</span><input name="email" type="email" required autocomplete="email" placeholder="you@business.com"></label><div class="form-field"><label for="auth-password">Password</label><div class="auth-password-control"><input id="auth-password" name="password" type="password" required minlength="${isRegister?'12':'1'}" maxlength="256" autocomplete="${isRegister?'new-password':'current-password'}" placeholder="${isRegister?'At least 12 characters':'Your password'}"><button class="auth-password-toggle" type="button" data-action="toggle-auth-password" aria-controls="auth-password" aria-label="Show password">Show</button></div></div>${isRegister?`<small class="auth-hint">Use 12 or more characters. The password is never stored as plain text.</small>`:''}<button class="button-primary auth-submit" type="submit">${isRegister?'Create secure workspace':'Sign in'} →</button></form></section><aside class="auth-aside"><div class="auth-sun">☼</div><div class="eyebrow">MADE FOR THE WORK YOU DO</div><h2>From the first survey to the final handover.</h2><p>Keep your customers, system designs, quotes, and payment records together in one workspace.</p><div class="auth-aside-foot">Nigerian solar installation workspace</div></aside></main>`;}
 let showAuth = function showAuthWithReferral(error='') {
   showAuthWithoutReferral(error);
+  if (authView === 'login') {
+    const form = document.querySelector('#auth-form');
+    form?.querySelector('button[type="submit"]')?.insertAdjacentHTML('afterend',
+      '<button type="button" class="text-button password-recovery-link" data-action="forgot-password">Forgot password?</button>');
+  }
   if (authView !== 'register') return;
   const form = document.querySelector('#auth-form');
   if (!form || form.elements.namedItem('referralCode')) return;
@@ -669,6 +674,76 @@ let showAuth = function showAuthWithReferral(error='') {
   if (hint) hint.before(field);
   else form.querySelector('button[type="submit"]')?.before(field);
 };
+let passwordRecoveryToken = '';
+function takePasswordRecoveryToken() {
+  if (!location.href) return false;
+  const url = new URL(location.href);
+  const fragment = new URLSearchParams(url.hash.slice(1));
+  const token = fragment.get('reset-password') || url.searchParams.get('reset') || '';
+  if (!token) return false;
+  fragment.delete('reset-password');
+  url.hash = fragment.toString();
+  url.searchParams.delete('reset');
+  history.replaceState(history.state, '', url.pathname + url.search + url.hash);
+  passwordRecoveryToken = /^[A-Za-z0-9_-]{43}$/.test(token) ? token : '';
+  showPasswordRecovery(passwordRecoveryToken ? 'reset' : 'request', passwordRecoveryToken ? '' : 'This reset link is invalid. Request a new one.');
+  return true;
+}
+function showPasswordRecovery(mode, message = '') {
+  document.body.classList.add('auth-pending');
+  const root = document.querySelector('#auth-root');
+  const reset = mode === 'reset';
+  root.innerHTML = `<main class="auth-screen password-recovery-screen"><section class="auth-card">
+    <a class="brand auth-brand" href="/"><span class="brand-mark">☼</span><span>sunwise<span class="brand-dot">.</span></span></a>
+    <h1>${reset ? 'Set a new password' : 'Forgot password?'}</h1>
+    <p>${reset ? 'Choose a new password for your Sunwise account.' : 'Enter your account email to request a one-time reset link.'}</p>
+    <div class="auth-recovery-message" role="status" data-recovery-message hidden></div>
+    <form id="password-recovery-form" data-mode="${mode}">
+    ${reset ? `<label class="form-field"><span>New password</span><input name="password" type="password" minlength="12" maxlength="256" autocomplete="new-password" required><small>Use at least 12 characters.</small></label>
+      <label class="form-field"><span>Confirm password</span><input name="confirm" type="password" minlength="12" maxlength="256" autocomplete="new-password" required></label>`
+      : '<label class="form-field"><span>Email address</span><input name="email" type="email" maxlength="254" autocomplete="email" required placeholder="you@business.com"></label>'}
+    <button type="submit" class="button-primary auth-submit">${reset ? 'Reset password' : 'Send reset link'}</button></form>
+    <button type="button" class="text-button password-recovery-link" data-action="back-to-sign-in">Back to sign in</button>
+    ${reset ? '<button type="button" class="text-button password-recovery-link" data-action="forgot-password">Request a new link</button>' : ''}
+    </section></main>`;
+  if (message) {
+    const status = root.querySelector('[data-recovery-message]');
+    status.hidden = false; status.textContent = message;
+  }
+}
+document.addEventListener('click', event => {
+  const button = event.target.closest('[data-action="forgot-password"], [data-action="back-to-sign-in"]');
+  if (!button) return;
+  passwordRecoveryToken = '';
+  if (button.dataset.action === 'forgot-password') showPasswordRecovery('request');
+  else { authView = 'login'; showAuth(); }
+});
+document.addEventListener('submit', async event => {
+  const form = event.target;
+  if (form.id !== 'password-recovery-form') return;
+  event.preventDefault();
+  const values = new FormData(form), reset = form.dataset.mode === 'reset';
+  const status = document.querySelector('[data-recovery-message]');
+  const showStatus = message => { status.textContent = message; status.hidden = false; };
+  if (reset && values.get('password') !== values.get('confirm')) return showStatus('Passwords do not match.');
+  const button = form.querySelector('button[type="submit"]');
+  button.disabled = true;
+  try {
+    const response = await fetch('/api/password-reset/' + (reset ? 'complete' : 'request'), {
+      method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(reset ? { token: passwordRecoveryToken, password: values.get('password') } : { email: values.get('email') })
+    });
+    const result = await response.json();
+    if (!response.ok) throw new Error(result.error || 'Could not complete password recovery.');
+    if (reset) {
+      passwordRecoveryToken = ''; authView = 'login'; showAuth(); toast('Password reset. Sign in with your new password.');
+    } else {
+      form.reset(); showStatus(result.message || 'If an account exists, a reset link will be emailed.');
+    }
+  } catch (error) {
+    showStatus(error instanceof TypeError ? 'Cannot reach Sunwise. Check your connection and try again.' : error.message);
+  } finally { button.disabled = false; }
+});
 function showWorkspaceIdentityGate(installer) {
   activeInstaller = { ...installer };
   apiMode = true;
@@ -1134,7 +1209,7 @@ async function customerPortalAction(action, body = {}) {
   }
 }
 async function bootCustomerPortalBase(token){publicCustomerToken=token;await refreshCustomerPortal();setInterval(()=>{if(!customerResponsePending&&!document.hidden&&!document.activeElement?.matches('input,textarea,select'))refreshCustomerPortal()},10000)}
-async function bootAuthBase(){const match=location.pathname.match(/^\/customer\/([A-Za-z0-9_-]{32,})\/?$/);if(match){await bootCustomerPortal(match[1]);return}try{const response=await fetch('/api/me',{credentials:'same-origin'});if(!response.ok){authView=new URLSearchParams(location.search).get('mode')==='register'?'register':'login';showAuth();return}await loadInstallerWorkspace(await response.json())}catch{authView=new URLSearchParams(location.search).get('mode')==='register'?'register':'login';showAuth('The workspace server is unavailable. Please try again in a moment.')}}
+async function bootAuthBase(){if(takePasswordRecoveryToken())return;const match=location.pathname.match(/^\/customer\/([A-Za-z0-9_-]{32,})\/?$/);if(match){await bootCustomerPortal(match[1]);return}try{const response=await fetch('/api/me',{credentials:'same-origin'});if(!response.ok){authView=new URLSearchParams(location.search).get('mode')==='register'?'register':'login';showAuth();return}await loadInstallerWorkspace(await response.json())}catch{authView=new URLSearchParams(location.search).get('mode')==='register'?'register':'login';showAuth('The workspace server is unavailable. Please try again in a moment.')}}
 document.addEventListener('submit',e=>{const form=e.target;if(form.id==='customer-request-form'){e.preventDefault();const fd=new FormData(form);customerPortalAction('requests',{message:fd.get('message'),budget:fd.get('budget')});return}if(form.id==='customer-message-form'){e.preventDefault();customerPortalAction('messages',{message:new FormData(form).get('message')});return}if(form.matches('.customer-response-box[data-invoice-id]')){e.preventDefault();const fd=new FormData(form);customerPortalAction('payment-notices',{invoiceId:form.dataset.invoiceId,amount:fd.get('amount'),reference:fd.get('reference')})}});
 document.addEventListener('click',e=>{const customerAction=e.target.closest('[data-customer-action]');if(customerAction){const action=customerAction.dataset.customerAction;if(action==='accept-quote')customerPortalAction('accept');if(action==='refresh')refreshCustomerPortal();if(action==='payment-notice'){const form=customerAction.closest('form');if(form){const fd=new FormData(form);customerPortalAction('payment-notices',{invoiceId:form.dataset.invoiceId,amount:fd.get('amount'),reference:fd.get('reference')})}}}});
 document.addEventListener('click',e=>{const b=e.target.closest('[data-action]');if(!b)return;if(b.dataset.action==='create-customer-link')createCustomerLink(b.dataset.id);if(b.dataset.action==='revoke-customer-link')revokeCustomerLink(b.dataset.id);if(b.dataset.action==='copy-customer-link'){navigator.clipboard?.writeText(currentShareUrl).then(()=>toast('Customer link copied.')).catch(()=>{const input=document.querySelector('#customer-share-url');input?.select();toast('Select and copy the customer link.')})}if(b.dataset.action==='send-installer-message')sendInstallerMessage(b.dataset.id)});

@@ -1719,8 +1719,8 @@ function customerView(installer, project, ratings = []) {
 function queuePasswordResetEmail(req, email, token, tokenHash, installerId) {
   const requestProtocol = req.socket.encrypted || req.headers['x-forwarded-proto'] === 'https' ? 'https' : 'http';
   const origin = publicOrigin || `${requestProtocol}://${req.headers.host}`;
-  const resetUrl = new URL('/', origin);
-  resetUrl.searchParams.set('reset', token);
+  const resetUrl = new URL('/workspace', origin);
+  resetUrl.hash = `reset-password=${token}`;
   setImmediate(() => {
     sendTransactionalEmail({
       to: email,
@@ -2840,18 +2840,18 @@ async function handleApi(req, res) {
       const email = String(body.email || '').trim().toLowerCase();
       const token = String(body.token || '');
       const newPassword = String(body.password || '');
-      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || email.length > 254 || !/^[A-Za-z0-9_-]{43}$/.test(token) || newPassword.length < 12 || newPassword.length > 256) {
+      if ((email && (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || email.length > 254)) || !/^[A-Za-z0-9_-]{43}$/.test(token) || newPassword.length < 12 || newPassword.length > 256) {
         return json(res, 400, { error: 'This reset link is invalid or expired. Request a new link and try again.' });
       }
       const tokenHash = sha256(token);
       const data = await readStore();
-      const installer = data.installers.find(item => item.email === email);
+      const installer = data.installers.find(item => (!email || item.email === email) && item.passwordReset?.hash === tokenHash);
       if (!installer?.passwordReset || installer.passwordReset.hash !== tokenHash || !Number.isFinite(installer.passwordReset.expiresAt) || installer.passwordReset.expiresAt <= Date.now()) {
         return json(res, 400, { error: 'This reset link is invalid or expired. Request a new link and try again.' });
       }
       const credential = await createPasswordCredential(newPassword);
       const result = await updateStore(state => {
-        const target = state.installers.find(item => item.id === installer.id && item.email === email);
+        const target = state.installers.find(item => item.id === installer.id && (!email || item.email === email));
         if (!target?.passwordReset || target.passwordReset.hash !== tokenHash || target.passwordReset.expiresAt <= Date.now()) return { invalid: true };
         Object.assign(target, credential);
         delete target.passwordReset;
@@ -3988,6 +3988,7 @@ async function handleApi(req, res) {
         if (kind === 'email') {
           const duplicate = data.installers.some(item => item.id !== account.id && item.email === matchedChallenge.target);
           if (duplicate) { delete account.contactVerificationChallenges[kind];return { duplicate: true }; }
+          if (changed) delete account.passwordReset;
           account.email = matchedChallenge.target;
           account.contactVerification = account.contactVerification || {};
           account.contactVerification.email = { address: matchedChallenge.target, verifiedAt: new Date().toISOString() };

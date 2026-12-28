@@ -1,4 +1,10 @@
 (() => {
+  const resetToken = typeof location !== 'undefined' && location.search
+    ? new URLSearchParams(location.search).get('reset') : '';
+  if (resetToken && /^[A-Za-z0-9_-]{43}$/.test(resetToken)) {
+    location.replace('/workspace#reset-password=' + resetToken);
+    return;
+  }
   const year = document.getElementById('year');
   if (year) year.textContent = String(new Date().getFullYear());
 
