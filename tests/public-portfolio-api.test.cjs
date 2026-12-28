@@ -22,7 +22,11 @@ test('installer publishes, updates and revokes a portfolio for a visitor', async
     projects: [{ id: 'project-1', name: 'Sample installation', status: 'Completed', city: 'Lagos', createdAt: now,
       journal: [{ id: 'entry-1', stage: 'completed', createdAt: now, includeInPortfolio: true, photos: [{ id: photoId, public: true }] }] }]
   } };
-  fs.writeFileSync(path.join(dir, 'store.json'), encodeStore({ installers: [installer], sessions: [{ hash: createHash('sha256').update(token).digest('hex'), installerId: id, expires: Date.now() + 60000 }] }, key));
+  const otherId = randomUUID(), otherToken = randomBytes(32).toString('base64url');
+  fs.writeFileSync(path.join(dir, 'store.json'), encodeStore({ installers: [installer, { id: otherId, name: 'Other', workspace: { projects: [] } }], sessions: [
+    { hash: createHash('sha256').update(token).digest('hex'), installerId: id, expires: Date.now() + 60000 },
+    { hash: createHash('sha256').update(otherToken).digest('hex'), installerId: otherId, expires: Date.now() + 60000 }
+  ] }, key));
   const child = spawn(process.execPath, [path.join(__dirname, '..', 'server.js')], { cwd: path.join(__dirname, '..'), env: {
     ...process.env, NODE_ENV: 'test', HOST: '127.0.0.1', PORT: String(port), STORAGE_BACKEND: 'file', DATA_DIR: dir,
     DATABASE_URL: '', TEST_POSTGRES_URL: '', DATA_ENCRYPTION_KEY: key.toString('base64'), PUBLIC_ORIGIN: ''
@@ -54,6 +58,32 @@ test('installer publishes, updates and revokes a portfolio for a visitor', async
     assert.equal((await (await fetch(`${base}/api/public/portfolios/${slug}`)).json()).projects[0].title, 'Updated home solar');
     assert.equal((await save({ published: false, permissionConfirmed: false, showLocation: false, projectIds: [], entryIds: [], photoIds: [], revokeLink: true })).status, 200);
     assert.equal((await fetch(`${base}/api/public/portfolios/${slug}`)).status, 404);
+    const create = await fetch(`${base}/api/account/portfolio-projects`, { method: 'POST', headers,
+      body: JSON.stringify({ title: 'Manual installation', summary: 'A home system', location: 'Lagos' }) });
+    assert.equal(create.status, 200);
+    const manualId = (await create.json()).id;
+    const manualPath = `${base}/api/account/portfolio-projects/${manualId}`;
+    const otherHeaders = { ...headers, Cookie: `sunwise_session=${otherToken}` };
+    assert.equal((await fetch(manualPath, { method: 'DELETE', headers: otherHeaders })).status, 404);
+    const upload = await fetch(manualPath + '/photos', { method: 'POST', headers, body: JSON.stringify({
+      name: 'test.png', contentType: 'image/png',
+      data: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII='
+    }) });
+    assert.equal(upload.status, 201);
+    const manualPhotoId = (await upload.json()).id;
+    assert.equal((await fetch(manualPath + '/photos/' + manualPhotoId, { headers: otherHeaders })).status, 404);
+    const manualSelection = { published: true, permissionConfirmed: true, showLocation: true, projectIds: [], entryIds: [], photoIds: [], manualIds: [manualId] };
+    const publication = await save(manualSelection);
+    assert.equal(publication.status, 200);
+    const manualSlug = new URL((await publication.json()).url).pathname.split('/').pop();
+    const manualPublic = await (await fetch(`${base}/api/public/portfolios/${manualSlug}`)).json();
+    assert.equal(manualPublic.projects[0].title, 'Manual installation');
+    const publicPhoto = `${base}${manualPublic.projects[0].updates[0].photos[0].url}`;
+    assert.equal((await fetch(publicPhoto)).status, 200);
+    assert.equal((await fetch(manualPath, { method: 'PUT', headers, body: JSON.stringify({ title: 'Edited', summary: '', location: '' }) })).status, 200);
+    assert.equal((await fetch(publicPhoto)).status, 404, 'editing requires a fresh selection and consent');
+    assert.equal((await fetch(manualPath, { method: 'DELETE', headers })).status, 200);
+    assert.equal((await save(manualSelection)).status, 400);
   } finally {
     child.kill();
     if (child.exitCode === null) await new Promise(resolve => child.once('exit', resolve));

@@ -54,7 +54,12 @@ function portfolioSettings(installer, origin) {
     published: saved.published === true,
     showLocation: saved.showLocation === true,
     url: saved.published === true && SLUG.test(String(saved.slug || '')) ? `${origin}/portfolio/${saved.slug}` : null,
-    projects
+    projects,
+    manualProjects: (installer.manualPortfolioProjects || []).map(item => ({
+      id: item.id, title: safePlace(item.title, 100), summary: safePlace(item.summary, 350),
+      location: safePlace(item.location, 80), selected: (saved.manualIds || []).includes(item.id),
+      photos: (item.photos || []).map(photo => ({ id: photo.id }))
+    }))
   };
 }
 
@@ -86,6 +91,13 @@ function publicPortfolio(installer) {
     });
   }
   const profile = installer.businessProfile || {};
+  for (const item of installer.manualPortfolioProjects || []) {
+    if (!(saved.manualIds || []).includes(item.id)) continue;
+    const photos = (item.photos || []).map(photo => ({ url: `/api/public/portfolios/${slug}/photos/${photo.id}` }));
+    projects.push({ title: safePlace(item.title, 100), summary: safePlace(item.summary, 350),
+      location: saved.showLocation === true ? safePlace(item.location, 80) : '', completedAt: null,
+      updates: photos.length ? [{ stage: 'Installation photos', date: null, photos }] : [] });
+  }
   return {
     slug,
     businessName: safePlace(profile.businessName || installer.name || 'Solar installer', 120),

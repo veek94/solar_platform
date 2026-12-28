@@ -111,10 +111,14 @@ async function customerPdf({ project, businessContact: contact, quotePaymentDeta
     ? [['BANK',bank.bankName],['ACCOUNT HOLDER',bank.accountName],['ACCOUNT NUMBER',bank.accountNumber]]
         .map(([key,v])=>[key,wrap(v,156,10,bold)]) : [];
   const bankHeight=details.length ? 56+13*Math.max(...details.map(f=>f[1].length)) : 0;
-  if(y+bankHeight+(invoice?100:68)>785)begin();
+  if(y+bankHeight+(invoice?124:68)>785)begin();
   y+=10;
   if(invoice){
-    text('Invoice total   NGN '+amount(invoice.amount),46,y,11,bold);
+    if(Number.isFinite(invoice.quotationTotal) && invoice.quotationTotal > 0) {
+      text('Full quotation total   NGN '+amount(invoice.quotationTotal),46,y,11,bold);
+      y+=20;
+    }
+    text('This stage / invoice amount   NGN '+amount(invoice.amount),46,y,11,bold);
     text('Paid   NGN '+amount(invoice.paid || 0),549,y,11,bold,green,235,true);
     y+=24;
   }

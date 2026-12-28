@@ -62,6 +62,7 @@ const { appendAgentToolAudit } = require('./server/agent-audit');
 const { confirmQuoteAgentDraft, createAgentDraft, discardAgentDraft, getAgentDraft, listAgentDrafts } = require('./server/agent-drafts');
 const { whatsappCommandSchema, normalizeWhatsAppCommandReply } = require('./server/whatsapp-command');
 const { prepareWhatsAppInvoiceProposal, redeemWhatsAppInvoiceProposal } = require('./server/whatsapp-invoice-proposal');
+const { quotationTotal } = require('./server/invoice-summary');
 const { publicSizingEstimate } = require('./server/public-sizing');
 const {
   DEFAULT_LEAD_ROUTING_CONFIG,
@@ -1703,7 +1704,7 @@ function customerView(installer, project, ratings = []) {
   const quoteBlocked = ['Quote ready', 'Awaiting acceptance'].includes(project.status) && !quoteReviewComplete(quoteReviewGate(catalog, project));
   const publicItems = items => (items || []).map(item => customerProduct(project, item, catalog));
   const invoices = (installer.workspace.invoices || []).filter(i => i.projectId === project.id && !i.replacedBy && i.status !== 'Revised').map(i => ({
-    id:i.id, stage:i.stage || 'Project invoice', amount:i.amount, paid:i.paid, due:i.due, status:i.status,
+    id:i.id, stage:i.stage || 'Project invoice', amount:i.amount, quotationTotal:quotationTotal(i, project), paid:i.paid, due:i.due, status:i.status,
     paymentDetails: installer.businessProfile?.invoicePaymentDetails || null,
     items:publicItems(i.items), appliances:i.appliances || project.appliances || [], design:i.design || project.design,
     surveyMode:i.surveyMode || project.surveyMode || 'appliances', aggregateLoad:i.aggregateLoad || project.aggregateLoad || null,
@@ -2603,14 +2604,16 @@ async function handleApi(req, res) {
       const data = await readStore();
       const account = data.installers.find(item => item.publicPortfolio?.slug === slug);
       const portfolio = account && publicPortfolio(account);
+      const manual = portfolio && (account.manualPortfolioProjects || []).find(item =>
+        (account.publicPortfolio.manualIds || []).includes(item.id) && (item.photos || []).some(photo => photo.id === photoId));
       const project = account?.workspace?.projects?.find(item => portfolio?.projects.some((published, index) =>
         (account.publicPortfolio.projectIds || []).includes(item.id) && isCompletedPortfolioProject(item)
         && (item.journal || []).some(entry => entry.includeInPortfolio === true
           && (account.publicPortfolio.entryIds || []).includes(entry.id)
           && (entry.photos || []).some(photo => photo.id === photoId && photo.public === true
             && (account.publicPortfolio.photoIds || []).includes(String(photo.id).toLowerCase())))));
-      if (!account || !portfolio || !project) return json(res, 404, { error: 'This portfolio photo is not available.' }, { 'Cache-Control': 'no-store', 'X-Robots-Tag': 'noindex, nofollow' });
-      const photo = await readProjectMedia(account.id, project.id, photoId);
+      if (!account || !portfolio || (!project && !manual)) return json(res, 404, { error: 'This portfolio photo is not available.' }, { 'Cache-Control': 'no-store', 'X-Robots-Tag': 'noindex, nofollow' });
+      const photo = await readProjectMedia(account.id, manual ? 'manual-' + manual.id : project.id, photoId);
       if (!photo || !['image/jpeg', 'image/png', 'image/webp'].includes(photo.contentType)) return json(res, 404, { error: 'This portfolio photo is not available.' }, { 'Cache-Control': 'no-store', 'X-Robots-Tag': 'noindex, nofollow' });
       const extension = photo.contentType === 'image/jpeg' ? 'jpg' : photo.contentType === 'image/png' ? 'png' : 'webp';
       res.writeHead(200, { 'Content-Type': photo.contentType, 'Content-Length': String(photo.bytes.length), 'Content-Disposition': `inline; filename="sunwise-portfolio-photo.${extension}"`, 'Cache-Control': 'no-store', 'X-Robots-Tag': 'noindex, nofollow', 'X-Content-Type-Options': 'nosniff', 'Cross-Origin-Resource-Policy': 'cross-origin' });
@@ -3770,6 +3773,89 @@ async function handleApi(req, res) {
       const link = summary.code ? `${linkOrigin}/?mode=register&ref=${encodeURIComponent(summary.code)}` : null;
       return json(res, 200, { ...summary, link });
     }
+    const manualPortfolioRoute = pathname.match(/^\/api\/account\/portfolio-projects(?:\/([0-9a-f-]{36})(?:\/photos(?:\/([0-9a-f-]{36}))?)?)?$/i);
+    if (manualPortfolioRoute) {
+      const [, projectId, photoId] = manualPortfolioRoute;
+      const photoPath = /\/photos(?:\/|$)/.test(pathname);
+      const data = await readStore();
+      const owner = data.installers.find(item => item.id === installer.id);
+      const project = (owner?.manualPortfolioProjects || []).find(item => item.id === projectId);
+      if (projectId && !project) return json(res, 404, { error: 'Portfolio project not found.' });
+      if (photoPath && photoId && method === 'GET') {
+        if (!(project.photos || []).some(photo => photo.id === photoId)) return json(res, 404, { error: 'Photo not found.' });
+        const photo = await readProjectMedia(installer.id, 'manual-' + projectId, photoId);
+        if (!photo) return json(res, 404, { error: 'Photo not found.' });
+        res.writeHead(200, { 'Content-Type': photo.contentType, 'Content-Length': String(photo.bytes.length), 'Cache-Control': 'private, no-store', 'X-Content-Type-Options': 'nosniff' });
+        res.end(photo.bytes);
+        return;
+      }
+      if (photoPath && !photoId && method === 'POST') {
+        if (!encryptionKey) return json(res, 503, { error: 'Photo storage is unavailable.' });
+        const rate = await takePersistentRateLimit('portfolio-upload:' + installer.id, 120, 3600000);
+        if (!rate.allowed) return json(res, 429, { error: 'Photo upload limit reached. Try again later.' });
+        const photo = validateJournalPhoto(await requestJson(req, 2900000));
+        if (photo.error) return json(res, 400, { error: photo.error });
+        if ((project.photos || []).length >= 8 || await countInstallerProjectMedia(installer.id) >= 250) return json(res, 413, { error: 'Photo limit reached.' });
+        const id = crypto.randomUUID();
+        await saveProjectMedia(installer.id, 'manual-' + projectId, id, photo);
+        const saved = await updateStore(store => {
+          const account = store.installers.find(item => item.id === installer.id);
+          const target = account?.manualPortfolioProjects?.find(item => item.id === projectId);
+          if (!target || (target.photos || []).length >= 8) return false;
+          (target.photos ||= []).push({ id });
+          if (account.publicPortfolio) account.publicPortfolio.manualIds = (account.publicPortfolio.manualIds || []).filter(value => value !== projectId);
+          return true;
+        });
+        if (!saved) { await deleteProjectMedia(installer.id, 'manual-' + projectId, id); return json(res, 409, { error: 'Project changed. Please retry.' }); }
+        return json(res, 201, { id });
+      }
+      if (photoPath && photoId && method === 'DELETE') {
+        if (!(project.photos || []).some(photo => photo.id === photoId)) return json(res, 404, { error: 'Photo not found.' });
+        await updateStore(store => {
+          const account = store.installers.find(item => item.id === installer.id);
+          const target = account?.manualPortfolioProjects?.find(item => item.id === projectId);
+          if (target) target.photos = (target.photos || []).filter(photo => photo.id !== photoId);
+          if (account?.publicPortfolio) account.publicPortfolio.manualIds = (account.publicPortfolio.manualIds || []).filter(value => value !== projectId);
+        });
+        await deleteProjectMedia(installer.id, 'manual-' + projectId, photoId);
+        return json(res, 200, { ok: true });
+      }
+      if (!photoPath && method === 'DELETE' && projectId) {
+        await updateStore(store => {
+          const account = store.installers.find(item => item.id === installer.id);
+          if (!account) return;
+          account.manualPortfolioProjects = (account.manualPortfolioProjects || []).filter(item => item.id !== projectId);
+          if (account.publicPortfolio) account.publicPortfolio.manualIds = (account.publicPortfolio.manualIds || []).filter(value => value !== projectId);
+        });
+        await deleteAllProjectMedia(installer.id, 'manual-' + projectId);
+        return json(res, 200, { ok: true });
+      }
+      if (!photoPath && ((method === 'POST' && !projectId) || (method === 'PUT' && projectId))) {
+        const body = await requestJson(req, 4096);
+        if (!body || typeof body.title !== 'string' || !body.title.trim() || body.title.length > 100
+          || typeof body.summary !== 'string' || body.summary.length > 350
+          || typeof body.location !== 'string' || body.location.length > 80) return json(res, 400, { error: 'Enter a title and keep the description and city within the limits.' });
+        const details = { title: body.title.trim(), summary: body.summary.trim(), location: body.location.trim() };
+        const id = projectId || crypto.randomUUID();
+        const result = await updateStore(store => {
+          const account = store.installers.find(item => item.id === installer.id);
+          if (!account) return false;
+          const list = account.manualPortfolioProjects ||= [];
+          if (!projectId) {
+            if (list.length >= 100) return false;
+            list.push({ id, ...details, photos: [] });
+          } else {
+            const target = list.find(item => item.id === id);
+            if (!target) return false;
+            Object.assign(target, details);
+            if (account.publicPortfolio) account.publicPortfolio.manualIds = (account.publicPortfolio.manualIds || []).filter(value => value !== id);
+          }
+          return true;
+        });
+        return result ? json(res, 200, { id }) : json(res, 409, { error: 'Could not save this project. Check the portfolio limit.' });
+      }
+      return json(res, 405, { error: 'Method not allowed.' });
+    }
     if (pathname === '/api/account/public-portfolio' && method === 'GET') {
       const data = await readStore();
       const account = data.installers.find(item => item.id === installer.id);
@@ -3781,7 +3867,8 @@ async function handleApi(req, res) {
       const body = await requestJson(req, 100000);
       if (!body || typeof body.published !== 'boolean' || typeof body.permissionConfirmed !== 'boolean'
         || typeof body.showLocation !== 'boolean' || !Array.isArray(body.projectIds) || !Array.isArray(body.entryIds) || !Array.isArray(body.photoIds)
-        || Object.keys(body).some(key => !['published', 'permissionConfirmed', 'showLocation', 'projectIds', 'entryIds', 'photoIds', 'projectDetails', 'revokeLink'].includes(key))
+        || Object.keys(body).some(key => !['published', 'permissionConfirmed', 'showLocation', 'projectIds', 'entryIds', 'photoIds', 'projectDetails', 'manualIds', 'revokeLink'].includes(key))
+        || (body.manualIds != null && (!Array.isArray(body.manualIds) || body.manualIds.length > 100 || body.manualIds.some(id => typeof id !== 'string' || !/^[0-9a-f-]{36}$/i.test(id))))
         || (body.revokeLink != null && (typeof body.revokeLink !== 'boolean' || (body.revokeLink && body.published)))
         || (body.projectDetails != null && (typeof body.projectDetails !== 'object' || Array.isArray(body.projectDetails)
           || Object.entries(body.projectDetails).some(([id, detail]) => !body.projectIds.includes(id) || !detail || typeof detail !== 'object'
@@ -3805,7 +3892,10 @@ async function handleApi(req, res) {
         const projectIds = [...new Set(body.projectIds)];
         const projectMap = new Map((target.workspace?.projects || []).filter(isCompletedPortfolioProject).map(project => [project.id, project]));
         if (projectIds.some(id => !projectMap.has(id))) return { invalidProject: true };
-        if (body.published && projectIds.length === 0) return { noProjects: true };
+        const manualIds = [...new Set(body.manualIds || [])];
+        const manualMap = new Map((target.manualPortfolioProjects || []).map(item => [item.id, item]));
+        if (manualIds.some(id => !manualMap.has(id))) return { invalidProject: true };
+        if (body.published && projectIds.length === 0 && manualIds.length === 0) return { noProjects: true };
         const entryIds = [...new Set(body.entryIds)];
         const photoIds = [...new Set(body.photoIds.map(id => id.toLowerCase()))];
         const allowedEntries = new Map();
@@ -3828,14 +3918,14 @@ async function handleApi(req, res) {
         target.publicPortfolio = {
           published: body.published, slug: portfolioSlug,
           permissionConfirmedAt: body.published && body.permissionConfirmed ? new Date().toISOString() : null,
-          updatedAt: new Date().toISOString(), projectIds, entryIds, photoIds, showLocation: body.showLocation,
+          updatedAt: new Date().toISOString(), projectIds, entryIds, photoIds, manualIds, showLocation: body.showLocation,
           projectDetails: Object.fromEntries(projectIds.map(id => [id, { title: String(body.projectDetails?.[id]?.title || '').trim(), summary: String(body.projectDetails?.[id]?.summary || '').trim() }]))
         };
         return { ok: true, settings: target.publicPortfolio, slug: portfolioSlug };
       });
       if (result.missing) return json(res, 401, { error: 'Sign in again to manage your portfolio.' });
       if (result.invalidProject) return json(res, 400, { error: 'Only your own completed projects can be published.' });
-      if (result.noProjects) return json(res, 400, { error: 'Select at least one completed project before publishing.' });
+      if (result.noProjects) return json(res, 400, { error: 'Select at least one portfolio project before publishing.' });
       if (result.invalidEntry) return json(res, 400, { error: 'Only journal updates marked for the portfolio can be included.' });
       if (result.invalidPhoto) return json(res, 400, { error: 'Only journal photos explicitly marked for public sharing can be included.' });
       if (result.slugConflict) return json(res, 409, { error: 'A portfolio address could not be reserved. Contact support.' });
@@ -5205,6 +5295,10 @@ async function handleApi(req, res) {
         for (const invoice of authoritativeWorkspace.invoices || []) {
           if (!invoice?.id) continue;
           const invoiceKey = String(invoice.id), previousInvoice = previousInvoices.get(invoiceKey);
+          const sourceInvoice = previousInvoice || previousInvoices.get(String(invoice.replaces || ''));
+          const quoteProject = (sourceInvoice ? target.workspace.projects : authoritativeWorkspace.projects)
+            .find(project => project.id === invoice.projectId);
+          invoice.quotationTotal = quotationTotal(sourceInvoice, quoteProject);
           if (!previousInvoice) {
             appendPlatformEvent(data, 'invoice_issued', new Date().toISOString(), { installerId: target.id, projectId: String(invoice.projectId || ''), invoiceId: invoiceKey, unique: true });
           }
