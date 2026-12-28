@@ -684,6 +684,66 @@ a.text-button{text-decoration:none;display:inline-block}
 .invoice-bank-details { display:grid; gap:5px; margin:8px 0; overflow-wrap:anywhere }
 .invoice-bank-details > div { display:grid; grid-template-columns:minmax(95px, 125px) minmax(0,1fr); gap:6px }
 .invoice-bank-details dd { margin:0; font-weight:600 }
+
+/* The invoice preview uses the same visual language as the printed quotation. */
+.invoice-document { color:#19382f; font:15px/1.45 "DM Sans",Arial,sans-serif; background:#fff; border:1px solid #dce8df; border-radius:16px; padding:clamp(16px,3vw,30px); max-width:850px; margin:0 auto; overflow-wrap:anywhere }
+.invoice-document .quotation-heading { display:flex; justify-content:space-between; align-items:flex-start; gap:16px; margin-bottom:22px }
+.invoice-document .document-contact { display:grid; gap:2px; margin:0; min-width:0; color:#496256; font-size:.9em }
+.invoice-document .document-contact strong { color:#143e30; font-size:1.4em; margin-bottom:3px }
+.invoice-document .quotation-brand { display:flex; align-items:center; gap:8px; color:#14372c; font-size:1.35em; font-weight:800; letter-spacing:-.04em; flex-shrink:0 }
+.invoice-document .quotation-brand svg { width:38px; height:38px }
+.invoice-document .quotation-summary { background:#123e31; border-radius:12px; overflow:hidden; margin-bottom:20px; color:#fff }
+.invoice-document .quotation-summary > div { padding:20px 20px 0 }
+.invoice-document .quotation-summary h1 { color:#d5ef78; font-size:clamp(26px,4vw,36px); line-height:1.1; margin:0 0 5px }
+.invoice-document .quotation-summary p { margin:0; color:#fff }
+.invoice-document .quotation-summary dl { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:12px; padding:0 20px; margin:18px 0 }
+.invoice-document .quotation-summary dt,.invoice-document .quotation-bank dt { font-size:11px; letter-spacing:.06em; text-transform:uppercase; font-weight:700; color:#acd6bf }
+.invoice-document .quotation-summary dd,.invoice-document .quotation-bank dd { margin:3px 0 0; font-weight:700 }
+.invoice-document .quotation-summary .quotation-system { background:#e2f4cc; color:#123e31; padding:11px 20px; font-weight:700 }
+.invoice-document-section-title { font-size:1.05em; margin:0 0 8px; color:#174c37 }
+.invoice-document .quotation-items { width:100%; border-collapse:collapse; font-size:.94em }
+.invoice-document .quotation-items th,.invoice-document .quotation-items td { padding:10px 8px; text-align:right; border-bottom:1px solid #dce8df; vertical-align:top; font-variant-numeric:tabular-nums }
+.invoice-document .quotation-items th { background:#e9f5ed; color:#176349; font-size:.9em }
+.invoice-document .quotation-items th:first-child,.invoice-document .quotation-items td:first-child { text-align:left; width:52% }
+.invoice-document .quotation-items td:last-child { font-weight:700 }
+.invoice-document .quotation-items tbody tr:nth-child(even) { background:#f6faf7 }
+.invoice-document .quotation-closing { margin-top:14px }
+.invoice-payment-breakdown { margin:0 0 12px; display:grid; gap:7px }
+.invoice-payment-breakdown > div,.invoice-document .quotation-total { display:flex; justify-content:space-between; align-items:center; gap:12px }
+.invoice-payment-breakdown dd { margin:0; font-weight:700; text-align:right }
+.invoice-document .quotation-total { background:#123e31; color:white; border-radius:9px; padding:12px 15px; font-weight:700 }
+.invoice-document .quotation-total strong { color:#d5ef78; font-size:1.25em; white-space:nowrap }
+.invoice-document .quotation-bank { margin-top:16px; padding:13px 15px; border-left:4px solid #85ba60; background:#f1f8ef; border-radius:6px }
+.invoice-document .quotation-bank h2 { margin:0 0 7px; font-size:1em; color:#174c37 }
+.invoice-document .quotation-bank .invoice-bank-details { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:10px; margin:0; font-size:.9em }
+.invoice-document .quotation-bank .invoice-bank-details > div { display:block }
+.invoice-document .quotation-bank dt,.invoice-document .quotation-bank p { color:#466856 }
+.invoice-document .quotation-bank p { font-size:.8em; margin:8px 0 0 }
+.invoice-document .document-powered { display:flex; align-items:center; justify-content:flex-end; gap:5px; border-top:1px solid #dce8df; padding-top:10px; margin-top:16px; color:#466856; font-size:11px }
+.invoice-document .document-powered svg { width:16px; height:16px }
+@media screen and (max-width:560px) {
+  .invoice-document { padding:14px; border-radius:10px; font-size:14px }
+  .invoice-document .quotation-heading { gap:8px; margin-bottom:14px }
+  .invoice-document .quotation-brand { font-size:1em; gap:4px }
+  .invoice-document .quotation-brand svg { width:27px; height:27px }
+  .invoice-document .quotation-summary > div { padding:14px 12px 0 }
+  .invoice-document .quotation-summary dl { padding:0 12px; grid-template-columns:1fr 1fr; gap:8px; margin:12px 0 }
+  .invoice-document .quotation-summary .quotation-system { padding:9px 12px }
+  .invoice-document .quotation-items thead { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%) }
+  .invoice-document .quotation-items,.invoice-document .quotation-items tbody { display:block }
+  .invoice-document .quotation-items tr { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:3px 6px; padding:9px 6px; border-bottom:1px solid #dce8df }
+  .invoice-document .quotation-items td { display:block; border:0; padding:0; text-align:left; font-size:.88em }
+  .invoice-document .quotation-items td:first-child { width:auto; grid-column:1/-1; font-size:1em; font-weight:600 }
+  .invoice-document .quotation-items td:nth-child(2)::before { content:"Qty"; }
+  .invoice-document .quotation-items td:nth-child(3)::before { content:"Unit price"; }
+  .invoice-document .quotation-items td:nth-child(4)::before { content:"Amount"; }
+  .invoice-document .quotation-items td:not(:first-child)::before { display:block; font-size:10px; color:#577264; font-weight:500 }
+  .invoice-document .quotation-bank .invoice-bank-details { grid-template-columns:1fr 1fr }
+}
+@media print {
+  .quote-print-document.invoice-document { border:0!important; border-radius:0!important; padding:0!important; background:#fff; font:10pt/1.4 Arial,sans-serif }
+  .invoice-document .quotation-bank,.invoice-document .quotation-total,.invoice-payment-breakdown { break-inside:avoid; page-break-inside:avoid }
+}
 @media print {
   .print-document .document-contact, .print-document .document-powered { color:#333; font-size:9pt; break-inside:avoid }
   .print-document .document-powered { display:flex!important }

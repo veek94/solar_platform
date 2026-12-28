@@ -1114,7 +1114,73 @@ async function saveNewInvoice(project, invoice) {
     if (button?.isConnected) button.disabled = false;
   }
 }
-function printInvoice(id){const i=db.invoices.find(x=>x.id===id);if(!i)return;const p=findProject(i.projectId);const items=invoiceDisplayItems(i,p);const appliances=i.appliances||p?.appliances||[];const design=i.design||p?.design;const applianceSection=appliances.length?`<section class="invoice-spec-section"><h3>Appliances covered by this system</h3><p>Expected runtime is the standby duration entered for each appliance. Actual runtime varies with load, battery condition, and usage.</p><table class="invoice-spec-table"><thead><tr><th>Appliance</th><th>Qty</th><th>Power</th><th>Daily use</th><th>Expected standby</th></tr></thead><tbody>${appliances.map(a=>`<tr><td>${esc(a.name)}</td><td>${a.qty}</td><td>${a.watts} W</td><td>${a.hours} h/day</td><td>${a.backupHours??'Not specified'}${a.backupHours!==undefined?' h':''}</td></tr>`).join('')}</tbody></table>${design?`<div class="invoice-design-note">Estimated daily energy ${design.energy} kWh · Battery ${design.battery} kWh · Inverter ${design.inverter} kVA · Solar array ${design.pv} kW</div>`:''}</section>`:'<section class="invoice-spec-section"><h3>Appliances covered by this system</h3><p>Appliance runtime schedule was not captured on this invoice.</p></section>';const businessName=String(activeInstaller?.businessProfile?.businessName||activeInstaller?.name||'Installer').trim();const body=`<div class="print-document"><div class="print-brand"><strong>${esc(businessName)}</strong><span>INVOICE</span></div>${documentContactMarkup(installerDocumentContact(),false)}<div class="print-document-title"><div><div class="eyebrow">TAX INVOICE</div><h2>${esc(i.id)}</h2><p>Issued ${esc(i.updated||'Today')} · Due ${esc(i.due)}</p></div><span class="status-pill ${statusClass(i.status)}">${esc(i.status)}</span></div><div class="print-customer"><div><small>INVOICE TO</small><strong>${esc(i.customer)}</strong><span>${esc(i.address||p?.address||'')}</span></div><div><small>PROJECT</small><strong>${esc(i.project)}</strong><span>${esc(p?.city||'')}${p?.state?`, ${esc(p.state)}`:''}</span></div></div>${invoiceStageLabel(i,p)?'<p class="muted">Full quotation items and prices</p>':''}<table class="detail-lines">${items.map(x=>`<tr><td>${esc(window.SunwiseEngineeringUtils.customerItemLabel(x.label))} <span class="muted">× ${x.qty}</span></td><td>${money(x.price*x.qty)}</td></tr>`).join('')}<tr><td>Full quotation total</td><td>${invoiceQuotationTotal(i,p)>0?money(invoiceQuotationTotal(i,p)):'Not available'}</td></tr><tr><td><strong>Amount for this stage${invoiceStageLabel(i,p)}</strong></td><td><strong>${money(i.amount)}</strong></td></tr><tr><td>Payments confirmed</td><td>${money(i.paid)}</td></tr><tr><td><strong>Balance due</strong></td><td><strong>${money(Math.max(i.amount-i.paid,0))}</strong></td></tr></table>${applianceSection}<div class="print-payment-note"><strong>Payment method</strong>${invoiceBankMarkup(activeInstaller?.businessProfile?.invoicePaymentDetails)}<p>Bank transfer. Please include ${esc(i.id)} as your transfer reference. Payment is recorded after installer confirmation.</p></div><div class="print-footer">Thank you for choosing ${esc(businessName)}.</div>${documentSunwiseFooter()}</div>`;showModal('Invoice',`${i.id} · ${i.customer}`,body,`<button class="button-quiet" data-action="close-modal">Close</button><button class="button-primary" data-action="print-document">Print / Save PDF</button>`,true)}
+function invoiceDocumentMarkup(i, p, contact) {
+  const items = invoiceDisplayItems(i, p);
+  const total = invoiceQuotationTotal(i, p);
+  const stage = invoiceStageLabel(i, p);
+  const balance = Math.max(Number(i.amount) - Number(i.paid || 0), 0);
+  const location = [p?.city, p?.state].filter(Boolean).join(', ');
+  const bank = invoiceBankMarkup(contact.paymentDetails);
+  const lines = items.map(x => `<tr>
+    <td>${esc(window.SunwiseEngineeringUtils.customerItemLabel(x.label))}</td>
+    <td>${esc(x.qty)}</td><td>${money(x.price)}</td><td>${money(Number(x.price) * Number(x.qty))}</td>
+  </tr>`).join('');
+  return `
+    <header class="quotation-heading">
+      ${documentContactMarkup(contact)}
+      <div class="quotation-brand">${sunwiseDocumentLogo()}<span>Sunwise</span></div>
+    </header>
+    <section class="quotation-summary">
+      <div><h1>Invoice</h1><p>${esc(i.id)} · ${esc(i.status || 'Unpaid')}</p></div>
+      <dl>
+        <div><dt>Invoice to</dt><dd>${esc(i.customer || 'Customer')}</dd></div>
+        <div><dt>Due date</dt><dd>${esc(i.due || 'Not specified')}</dd></div>
+        ${location ? `<div><dt>Site</dt><dd>${esc(location)}</dd></div>` : ''}
+      </dl>
+      <p class="quotation-system">${stage ? 'Payment requested' + esc(stage) : 'Invoice payment'} · ${money(i.amount)}</p>
+    </section>
+    <h2 class="invoice-document-section-title">${stage ? 'Full quotation items' : 'Invoice items'}</h2>
+    <table class="quotation-items">
+      <thead><tr><th scope="col">Description</th><th scope="col">Qty</th><th scope="col">Unit price</th><th scope="col">Amount</th></tr></thead>
+      <tbody>${lines || '<tr><td colspan="4">No item details available.</td></tr>'}</tbody>
+    </table>
+    <div class="quotation-closing">
+      <dl class="invoice-payment-breakdown">
+        ${total > 0 ? `<div><dt>Full quotation total</dt><dd>${money(total)}</dd></div>` : ''}
+        <div><dt>Amount for this stage${esc(stage)}</dt><dd>${money(i.amount)}</dd></div>
+        <div><dt>Payments confirmed</dt><dd>${money(i.paid || 0)}</dd></div>
+      </dl>
+      <div class="quotation-total"><span>Balance due on this invoice</span><strong>${money(balance)}</strong></div>
+      ${bank ? `<section class="quotation-bank"><h2>Bank details</h2>${bank}<p>Transfer reference: ${esc(i.id)}</p></section>` : ''}
+      ${documentSunwiseFooter()}
+    </div>`;
+}
+function printInvoice(id) {
+  const i = db.invoices.find(x => x.id === id);
+  if (!i) return;
+  const body = `<div class="invoice-document">${invoiceDocumentMarkup(i, findProject(i.projectId), installerDocumentContact())}</div>`;
+  showModal('Invoice', `${i.id} · ${i.customer}`, body, '<button class="button-quiet" data-action="close-modal">Close</button><button class="button-primary" data-action="print-branded-invoice">Print / Save PDF</button>', true);
+}
+function printBrandedInvoice() {
+  const preview = document.querySelector('.invoice-document');
+  if (!preview) return;
+  const root = document.createElement('main');
+  root.className = 'print-document quote-print-document invoice-document';
+  root.innerHTML = preview.innerHTML;
+  document.body.append(root);
+  document.body.classList.add('printing-quote');
+  const cleanup = () => {
+    window.removeEventListener('afterprint', cleanup);
+    root.remove();
+    document.body.classList.remove('printing-quote');
+  };
+  window.addEventListener('afterprint', cleanup, { once: true });
+  window.print();
+  setTimeout(cleanup, 30000);
+}
+document.addEventListener('click', e => {
+  if (e.target.closest('[data-action="print-branded-invoice"]')) printBrandedInvoice();
+});
 
 document.addEventListener('click',e=>{const b=e.target.closest('[data-action="edit-equipment"]');if(b)addEquipmentModal(b.dataset.id)});
 let pendingInvoiceRevision=null;

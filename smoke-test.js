@@ -846,13 +846,15 @@ test('installer invoice print keeps branding and portal downloads PDF attachment
   const app = fs.readFileSync(path.join(root, 'app.js'), 'utf8');
   const server = fs.readFileSync(path.join(root, 'server.js'), 'utf8');
   const css = fs.readFileSync(path.join(root, 'styles.css'), 'utf8');
-  const printFunctions = app.match(/function printInvoice\(id\)\{[^\n]+/g) || [];
+  const printFunctions = app.match(/function printInvoice\(id\)\s*\{/g) || [];
   assert.equal(printFunctions.length, 1, 'use one canonical installer invoice print flow');
-  for (const printFunction of printFunctions) {
-    assert.match(printFunction, /businessProfile\?\.businessName/);
-    assert.match(printFunction, /<span>INVOICE<\/span>/);
-    assert.doesNotMatch(printFunction, /sunwise\.|INSTALLER WORKSPACE/);
-  }
+  const invoiceMarkup = app.slice(app.indexOf('function invoiceDocumentMarkup('), app.indexOf('function printBrandedInvoice('));
+  assert.match(invoiceMarkup, /installerDocumentContact\(\)/);
+  assert.match(invoiceMarkup, /sunwiseDocumentLogo\(\)/);
+  assert.match(invoiceMarkup, /quotation-summary/);
+  assert.match(invoiceMarkup, /invoice-payment-breakdown/);
+  assert.match(invoiceMarkup, /invoiceBankMarkup\(contact.paymentDetails\)/);
+  assert.doesNotMatch(invoiceMarkup, /sunwise\.|INSTALLER WORKSPACE/);
   assert.match(app, /link\.href = customerPdfUrl\(\)/);
   assert.match(app, /download href=.*customerPdfUrl\(i\.id\)/);
   assert.doesNotMatch(app, /classList\.add\('printing-customer-invoice'\)/);
@@ -1150,7 +1152,7 @@ test('background workspace refresh fetches while dialogs are open and applies sa
 test('modal titles and subtitles escape customer-controlled text', () => {
   const appSource = fs.readFileSync(path.join(root, 'app.js'), 'utf8');
   assert.ok(appSource.includes('<h2>${esc(title)}</h2><p>${esc(subtitle)}</p>'));
-  assert.ok(appSource.includes("showModal('Invoice',`${i.id} · ${i.customer}`"));
+  assert.ok(appSource.includes("showModal('Invoice', `${i.id} · ${i.customer}`"));
   assert.ok(appSource.includes('${esc(p.customerRequest.selectedOfferTitle)}'));
   const escapeDeclaration = appSource.split('\n').find(line => line.startsWith('function esc('));
   const escapeHtml = new Function(`${escapeDeclaration}\nreturn esc;`)();
