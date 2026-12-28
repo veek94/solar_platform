@@ -15,7 +15,10 @@ async function customerPdf({ project, businessContact: contact, quotePaymentDeta
   const white = rgb(1,1,1), grey = rgb(.3,.39,.36);
   const title = invoice?.proposed ? 'Proposed invoice revision ' + invoice.revision : invoice ? 'Invoice' : project.status === 'Estimate under review' ? 'Preliminary estimate' : 'Quotation';
   const amount = n => Number(n).toLocaleString('en-NG', { maximumFractionDigits:2 });
-  const items = invoice ? invoice.items : project.items;
+  const staged = invoice && Number(invoice.quotationTotal) > Number(invoice.amount);
+  const fullItems = staged && Array.isArray(invoice.quotationItems) && invoice.quotationItems.length ? invoice.quotationItems : null;
+  const items = fullItems || (invoice ? invoice.items : project.items);
+  const percentage = staged ? Number((Number(invoice.amount) / Number(invoice.quotationTotal) * 100).toFixed(2)) : null;
   const bank = invoice ? invoice.paymentDetails : quotePaymentDetails;
   doc.setTitle(title + ' - ' + clean(invoice?.id || project.name));
   let page, y;
@@ -95,6 +98,15 @@ async function customerPdf({ project, businessContact: contact, quotePaymentDeta
     y+=26;
   }
   begin();
+  if (staged) {
+    box(y, 30, pale);
+    text('Payment for this stage: '+percentage+'% of the full quotation',49,y+8,11,bold);
+    y+=39;
+  }
+  if (fullItems) {
+    text('Full quotation items and prices',46,y,10,bold,grey);
+    y+=18;
+  }
   if(items.length) columns();
   items.forEach((item,i)=>{
     const lines=wrap(customerItemLabel(item.label),234);
@@ -118,13 +130,13 @@ async function customerPdf({ project, businessContact: contact, quotePaymentDeta
       text('Full quotation total   NGN '+amount(invoice.quotationTotal),46,y,11,bold);
       y+=20;
     }
-    text('This stage / invoice amount   NGN '+amount(invoice.amount),46,y,11,bold);
+    text((staged ? 'Amount for this stage'+(percentage !== null ? ' ('+percentage+'% of quotation)' : '') : 'Invoice amount')+'   NGN '+amount(invoice.amount),46,y,11,bold);
     text('Paid   NGN '+amount(invoice.paid || 0),549,y,11,bold,green,235,true);
     y+=24;
   }
   const total=invoice ? Math.max(0,invoice.amount-(invoice.paid || 0)) : items.reduce((sum,i)=>sum+i.qty*i.price,0);
   box(y,38,green);
-  text(invoice?.proposed?'Proposed balance':invoice?'Balance due':'Quotation total',49,y+12,12,bold,white);
+  text(invoice?.proposed?'Proposed balance':invoice?'Balance due now':'Quotation total',49,y+12,12,bold,white);
   text(!invoice && items.some(i=>i.pricePending)?'Pending':'NGN '+amount(total),546,y+9,16,bold,lime,330,true);
   y+=52;
   if(details.length){

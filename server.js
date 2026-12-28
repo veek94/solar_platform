@@ -62,7 +62,7 @@ const { appendAgentToolAudit } = require('./server/agent-audit');
 const { confirmQuoteAgentDraft, createAgentDraft, discardAgentDraft, getAgentDraft, listAgentDrafts } = require('./server/agent-drafts');
 const { whatsappCommandSchema, normalizeWhatsAppCommandReply } = require('./server/whatsapp-command');
 const { prepareWhatsAppInvoiceProposal, redeemWhatsAppInvoiceProposal } = require('./server/whatsapp-invoice-proposal');
-const { quotationTotal } = require('./server/invoice-summary');
+const { quotationTotal, quotationItems } = require('./server/invoice-summary');
 const { publicSizingEstimate } = require('./server/public-sizing');
 const {
   DEFAULT_LEAD_ROUTING_CONFIG,
@@ -1704,7 +1704,8 @@ function customerView(installer, project, ratings = []) {
   const quoteBlocked = ['Quote ready', 'Awaiting acceptance'].includes(project.status) && !quoteReviewComplete(quoteReviewGate(catalog, project));
   const publicItems = items => (items || []).map(item => customerProduct(project, item, catalog));
   const invoices = (installer.workspace.invoices || []).filter(i => i.projectId === project.id && !i.replacedBy && i.status !== 'Revised').map(i => ({
-    id:i.id, stage:i.stage || 'Project invoice', amount:i.amount, quotationTotal:quotationTotal(i, project), paid:i.paid, due:i.due, status:i.status,
+    id:i.id, stage:i.stage || 'Project invoice', amount:i.amount, quotationTotal:quotationTotal(i, project),
+    quotationItems:publicItems(quotationItems(i, project)), paid:i.paid, due:i.due, status:i.status,
     paymentDetails: installer.businessProfile?.invoicePaymentDetails || null,
     items:publicItems(i.items), appliances:i.appliances || project.appliances || [], design:i.design || project.design,
     surveyMode:i.surveyMode || project.surveyMode || 'appliances', aggregateLoad:i.aggregateLoad || project.aggregateLoad || null,
@@ -5299,6 +5300,7 @@ async function handleApi(req, res) {
           const quoteProject = (sourceInvoice ? target.workspace.projects : authoritativeWorkspace.projects)
             .find(project => project.id === invoice.projectId);
           invoice.quotationTotal = quotationTotal(sourceInvoice, quoteProject);
+          invoice.quotationItems = quotationItems(sourceInvoice, quoteProject);
           if (!previousInvoice) {
             appendPlatformEvent(data, 'invoice_issued', new Date().toISOString(), { installerId: target.id, projectId: String(invoice.projectId || ''), invoiceId: invoiceKey, unique: true });
           }
