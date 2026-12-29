@@ -137,4 +137,26 @@ function calculateProductMetrics({ installers = [], events = [], aiUsageLog = []
   };
 }
 
-module.exports = { PRODUCT_EVENT_NAMES, MARKETING_EVENT_NAMES, createProductEvent, calculateProductMetrics, parseMetricsWindow, privacyKey };
+// Calculate each point using the same definitions as the headline cards.
+// The paid-conversion card is a current rolling 30-day snapshot. Historical
+// subscription status is not recorded, so a historical series would mislead.
+function calculateMetricTrend(options, key) {
+  const allowed = ['activation_7d', 'quotes_per_active_installer', 'quote_to_accepted',
+    'share_via_sunwise', 'median_days_to_paid', 'retention_90d', 'ai_cost_per_active_installer_month'];
+  if (key === 'paid_conversion') return [];
+  if (!allowed.includes(key)) throw new Error('Choose a supported metric.');
+  const window = parseMetricsWindow(options.from, options.to, options.now);
+  const step = Math.max(1, Math.ceil(window.days / 12)) * DAY_MS;
+  const dateString = time => new Date(time).toISOString().slice(0, 10);
+  const points = [];
+  for (let start = window.start; start < window.endExclusive; start += step) {
+    const end = Math.min(start + step, window.endExclusive);
+    const from = dateString(start), to = dateString(end);
+    const metric = calculateProductMetrics({ ...options, from, to }).metrics.find(item => item.key === key);
+    points.push({ from, toExclusive: to, value: metric.value,
+      ...(Number.isFinite(metric.numerator) ? { numerator: metric.numerator, denominator: metric.denominator } : {}) });
+  }
+  return points;
+}
+
+module.exports = { PRODUCT_EVENT_NAMES, MARKETING_EVENT_NAMES, createProductEvent, calculateProductMetrics, calculateMetricTrend, parseMetricsWindow, privacyKey };

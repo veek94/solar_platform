@@ -76,6 +76,16 @@ test('aggregate metrics dashboard requires the configured installer account and 
     assert.ok(!JSON.stringify(result).includes('private@example.test'));
     assert.ok(!JSON.stringify(result).includes('project-secret-id'));
 
+    response = await fetch(`${url}/api/admin/metrics?from=${from}&to=${to}&metric=quote_to_accepted`, { headers: { Cookie: `sunwise_session=${adminToken}` } });
+    assert.equal(response.status, 200);
+    const detail = await response.json();
+    assert.ok(detail.trend.length > 0 && detail.trend.length <= 12);
+    assert.ok(!JSON.stringify(detail).includes('project-secret-id'));
+    response = await fetch(`${url}/api/admin/metrics?from=${from}&to=${to}&metric=quote_to_accepted`, { headers: { Cookie: `sunwise_session=${userToken}` } });
+    assert.equal(response.status, 403);
+    response = await fetch(`${url}/api/admin/metrics?from=${from}&to=${to}&metric=unknown`, { headers: { Cookie: `sunwise_session=${adminToken}` } });
+    assert.equal(response.status, 400);
+
     response = await fetch(`${url}/api/admin/metrics?from=not-a-date&to=${to}`, { headers: { Cookie: `sunwise_session=${adminToken}` } });
     assert.equal(response.status, 400);
   } finally {

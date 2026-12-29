@@ -1,6 +1,6 @@
 const assert = require('node:assert/strict');
 const test = require('node:test');
-const { calculateProductMetrics, createProductEvent, parseMetricsWindow } = require('../server/product-metrics');
+const { calculateProductMetrics, calculateMetricTrend, createProductEvent, parseMetricsWindow } = require('../server/product-metrics');
 
 const now = new Date('2026-12-10T12:00:00.000Z');
 const installers = [
@@ -12,6 +12,28 @@ const installers = [
 function event(name, createdAt, installerId, projectId, extra = {}) {
   return createProductEvent(name, createdAt, { installerId, projectId, ...extra });
 }
+
+test('interactive trends use bounded, contiguous periods and the headline definitions', () => {
+  const options = {
+    installers, now, from: '2026-11-01', to: '2026-12-01',
+    events: [event('quote_sent', '2026-11-02T00:00:00Z', 'installer-a', 'project-a')]
+  };
+  const points = calculateMetricTrend(options, 'quotes_per_active_installer');
+  assert.equal(points.length, 10);
+  assert.equal(points[0].from, options.from);
+  assert.equal(points.at(-1).toExclusive, options.to);
+  points.forEach((point, index) => {
+    if (index) assert.equal(point.from, points[index - 1].toExclusive);
+    const headline = calculateProductMetrics({ ...options, from: point.from, to: point.toExclusive }).metrics
+      .find(metric => metric.key === 'quotes_per_active_installer');
+    assert.equal(point.value, headline.value);
+  });
+  assert.equal(points[0].value, 1);
+  assert.equal(points[1].value, null);
+  assert.deepEqual(calculateMetricTrend(options, 'paid_conversion'), []);
+  assert.throws(() => calculateMetricTrend(options, 'arbitrary'), /supported metric/);
+  assert.ok(calculateMetricTrend({ ...options, from: '2026-01-01' }, 'activation_7d').length <= 12);
+});
 
 test('product metrics calculate the definitions from privacy-safe events', () => {
   const events = [

@@ -22,7 +22,7 @@ const { foundingSlotsRemaining, publicBusinessOrNull, validateProofEntries, vali
 const { refreshVerifiedInstallers } = require('./server/verified-installer');
 const { publicInstallerProfile } = require('./server/public-installer-profile');
 const { completed: isCompletedPortfolioProject, portfolioSettings, publicPortfolio } = require('./server/public-portfolio');
-const { createProductEvent, calculateProductMetrics, PRODUCT_EVENT_NAMES } = require('./server/product-metrics');
+const { createProductEvent, calculateProductMetrics, calculateMetricTrend, PRODUCT_EVENT_NAMES } = require('./server/product-metrics');
 const { applySurveyCreate, applySurveyPhoto } = require('./server/commands/sync-survey');
 const { normalizeCategory: normalizeDatasheetCategory, schemaForCategory: datasheetSchemaForCategory, citationsFromResponse, normalizeProposal: normalizeDatasheetProposal } = require('./server/datasheet-lookup');
 const {
@@ -2559,7 +2559,13 @@ async function handleApi(req, res) {
       const to = params.get('to') || new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
       const from = params.get('from') || new Date(Date.now() - 30 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
       const data = await readStore();
-      try { return json(res, 200, calculateProductMetrics({ installers: data.installers, events: data.events, aiUsageLog: data.aiUsageLog, from, to })); }
+      try {
+        const options = { installers: data.installers, events: data.events, aiUsageLog: data.aiUsageLog, from, to };
+        const result = calculateProductMetrics(options);
+        const metric = params.get('metric');
+        if (metric) result.trend = calculateMetricTrend(options, metric);
+        return json(res, 200, result);
+      }
       catch (error) { return json(res, 400, { error: error.message }); }
     }
     if (method === 'GET' && pathname === '/api/public/landing') {
