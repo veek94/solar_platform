@@ -73,7 +73,10 @@ function foundingSlotsRemaining(total, installers) {
 function validatePublicEvent(value) {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('Event body must be an object.');
   const keys = Object.keys(value);
-  if (keys.length !== 1 || keys[0] !== 'name') throw new Error('Only the event name is accepted; personal or customer data is not collected.');
+  const validSource = value.name === 'landing_view' && typeof value.source === 'string'
+    && ['direct', 'search', 'social', 'whatsapp', 'referral', 'unknown'].includes(value.source);
+  if (!(keys.length === 1 && keys[0] === 'name') && !(keys.length === 2 && keys.includes('name') && keys.includes('source') && validSource))
+    throw new Error('Only the event name and an optional supported traffic source are accepted; personal or customer data is not collected.');
   if (!PUBLIC_EVENT_NAMES.includes(value.name)) throw new Error('Unknown public event.');
   return value.name;
 }

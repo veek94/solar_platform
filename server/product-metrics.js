@@ -7,6 +7,7 @@ const PRODUCT_EVENT_NAMES = Object.freeze([
   'whatsapp_share', 'project_created', 'login'
 ]);
 const MARKETING_EVENT_NAMES = Object.freeze(['landing_view', 'cta_start_free', 'cta_whatsapp', 'pricing_view', 'first_quote_sent']);
+const TRAFFIC_SOURCES = Object.freeze(['direct', 'search', 'social', 'whatsapp', 'referral', 'unknown']);
 const ALLOWED_EVENT_NAMES = new Set([...PRODUCT_EVENT_NAMES, ...MARKETING_EVENT_NAMES]);
 const PAYMENT_METHODS = new Set(['payment_link', 'virtual_account', 'installer_confirmed_transfer', 'cash', 'other']);
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -21,6 +22,7 @@ function createProductEvent(name, createdAt = new Date().toISOString(), context 
   const timestamp = new Date(createdAt);
   if (!Number.isFinite(timestamp.getTime())) throw new Error('Event timestamp is invalid.');
   const event = { name, createdAt: timestamp.toISOString() };
+  if (name === 'landing_view' && TRAFFIC_SOURCES.includes(context.source)) event.source = context.source;
   for (const [field, source] of [['installerKey', 'installerId'], ['projectKey', 'projectId'], ['invoiceKey', 'invoiceId']]) {
     if (context[source]) event[field] = privacyKey(source, String(context[source]));
   }
@@ -159,4 +161,4 @@ function calculateMetricTrend(options, key) {
   return points;
 }
 
-module.exports = { PRODUCT_EVENT_NAMES, MARKETING_EVENT_NAMES, createProductEvent, calculateProductMetrics, calculateMetricTrend, parseMetricsWindow, privacyKey };
+module.exports = { PRODUCT_EVENT_NAMES, MARKETING_EVENT_NAMES, TRAFFIC_SOURCES, createProductEvent, calculateProductMetrics, calculateMetricTrend, parseMetricsWindow, privacyKey };

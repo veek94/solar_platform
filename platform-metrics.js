@@ -195,6 +195,7 @@
       }
       windowParams = params.toString();
       render(data.metrics);
+      if (typeof window !== 'undefined') window.dispatchEvent(new Event('sunwise:metrics-window'));
       SunwiseFeedback.setStatus(status, 'Showing ' + data.window.from + ' through ' + throughInput.value + ' · ' + data.window.days + ' days', 'success');
     } catch (error) {
       windowParams = null;

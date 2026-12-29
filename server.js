@@ -23,6 +23,7 @@ const { refreshVerifiedInstallers } = require('./server/verified-installer');
 const { publicInstallerProfile } = require('./server/public-installer-profile');
 const { completed: isCompletedPortfolioProject, portfolioSettings, publicPortfolio } = require('./server/public-portfolio');
 const { createProductEvent, calculateProductMetrics, calculateMetricTrend, PRODUCT_EVENT_NAMES } = require('./server/product-metrics');
+const { accountOverview, trafficOverview } = require('./server/platform-operations');
 const { applySurveyCreate, applySurveyPhoto } = require('./server/commands/sync-survey');
 const { normalizeCategory: normalizeDatasheetCategory, schemaForCategory: datasheetSchemaForCategory, citationsFromResponse, normalizeProposal: normalizeDatasheetProposal } = require('./server/datasheet-lookup');
 const {
@@ -274,7 +275,7 @@ const mime = {
   '.svg': 'image/svg+xml',
   '.webmanifest': 'application/manifest+json; charset=utf-8'
 };
-const publicFiles = new Set(['privacy.html', 'terms.html', 'landing.html', 'landing.js', 'platform-metrics.html', 'platform-metrics.js', 'platform-metrics.css', 'public-installer.html', 'public-installer.js', 'portfolio.html', 'public-portfolio.js', 'index.html', 'styles.css', 'journal-public-photos.css', 'action-feedback.css', 'action-feedback.js', 'payment-match.css', 'app.js', 'payment-match.js', 'sizing-core.js', 'shared/sizing.js', 'shared/sample-project.js', 'shared/utils.js', 'shared/supplier-csv.js', 'shared/today-queue.js', 'shared/catalog-validation.js', 'catalog-specs.js', 'quote-review.js', 'account-settings.js', 'startup.js', 'dashboard-greeting.js', 'catalog-restore.js', 'workspace-today.js', 'workspace-portfolio.js', 'workspace-features.js', 'survey-engineering.js', 'survey-outbox.js', 'survey-outbox-core.js', 'peak-sun-hours.json', 'manifest.webmanifest', 'sunwise-icon.svg', 'service-worker.js', 'robots.txt']);
+const publicFiles = new Set(['privacy.html', 'terms.html', 'landing.html', 'landing.js', 'platform-metrics.html', 'platform-metrics.js', 'platform-operations.js', 'platform-metrics.css', 'public-installer.html', 'public-installer.js', 'portfolio.html', 'public-portfolio.js', 'index.html', 'styles.css', 'journal-public-photos.css', 'action-feedback.css', 'action-feedback.js', 'payment-match.css', 'app.js', 'payment-match.js', 'sizing-core.js', 'shared/sizing.js', 'shared/sample-project.js', 'shared/utils.js', 'shared/supplier-csv.js', 'shared/today-queue.js', 'shared/catalog-validation.js', 'catalog-specs.js', 'quote-review.js', 'account-settings.js', 'startup.js', 'dashboard-greeting.js', 'catalog-restore.js', 'workspace-today.js', 'workspace-portfolio.js', 'workspace-features.js', 'survey-engineering.js', 'survey-outbox.js', 'survey-outbox-core.js', 'peak-sun-hours.json', 'manifest.webmanifest', 'sunwise-icon.svg', 'service-worker.js', 'robots.txt']);
 publicFiles.add('catalog-pdf-worker.js');
 publicFiles.add('installer-guide.html');
 publicFiles.add('supplier-reader.js');
@@ -2568,6 +2569,22 @@ async function handleApi(req, res) {
       }
       catch (error) { return json(res, 400, { error: error.message }); }
     }
+    if (method === 'POST' && pathname === '/api/admin/operations') {
+      if (!/^[0-9a-f-]{36}$/.test(metricsAdminInstallerId)) return json(res, 503, { error: 'Platform admin access is not configured.' });
+      const admin = await installerFor(req);
+      if (!admin) return json(res, 401, { error: 'Sign in required.' });
+      if (admin.id.toLowerCase() !== metricsAdminInstallerId) return json(res, 403, { error: 'Platform admin access is not enabled for this account.' });
+      const body = await requestJson(req, 2048);
+      if (!body || !['accounts', 'traffic'].includes(body.view)) return json(res, 400, { error: 'Choose Accounts or Traffic.' });
+      try {
+        const data = await readStore();
+        const options = { installers: data.installers, events: data.events, from: body.from, to: body.to };
+        const result = body.view === 'accounts'
+          ? accountOverview({ ...options, query: body.query ?? '', plan: body.plan ?? 'all', page: body.page ?? 1, recentOnly: body.recentOnly ?? false })
+          : trafficOverview(options);
+        return json(res, 200, result);
+      } catch (error) { return json(res, 400, { error: error.message }); }
+    }
     if (method === 'GET' && pathname === '/api/public/landing') {
       const [pricing, proofConfig, businessConfig, store] = await Promise.all([
         loadPricingConfig(), loadConfigValue('proof', []), loadPublicBusiness(), readStore()
@@ -2717,7 +2734,7 @@ async function handleApi(req, res) {
       catch (error) { return json(res, 400, { error: error.message }); }
       if (PRODUCT_EVENT_NAMES.includes(name) || name === 'first_quote_sent') return json(res, 400, { error: 'This event is recorded by the application, not by the browser.' });
       await updateStore(data => {
-        appendPlatformEvent(data, name);
+        appendPlatformEvent(data, name, new Date().toISOString(), { source: body.source });
       });
       return json(res, 202, { accepted: true });
     }

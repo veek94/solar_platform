@@ -27,7 +27,7 @@ test('public business details require complete registered details and valid cont
   assert.throws(() => validatePublicBusiness({ ...details, termsUrl: 'javascript:alert(1)' }), /HTTPS/);
 });
 
-test('founding slots never go below zero and public events accept names only', () => {
+test('founding slots never go below zero and public events reject personal data', () => {
   assert.equal(foundingSlotsRemaining(10, [{ plan: 'founding' }, { plan: 'free' }]), 9);
   assert.equal(foundingSlotsRemaining(1, [{ plan: 'founding' }, { plan: 'founding' }]), 0);
   assert.equal(validatePublicEvent({ name: 'landing_view' }), 'landing_view');

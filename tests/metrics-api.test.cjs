@@ -88,6 +88,26 @@ test('aggregate metrics dashboard requires the configured installer account and 
 
     response = await fetch(`${url}/api/admin/metrics?from=not-a-date&to=${to}`, { headers: { Cookie: `sunwise_session=${adminToken}` } });
     assert.equal(response.status, 400);
+
+    const operation = { view: 'accounts', from, to };
+    const post = (token, body) => fetch(`${url}/api/admin/operations`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json', ...(token ? { Cookie: `sunwise_session=${token}` } : {}) },
+      body: JSON.stringify(body)
+    });
+    assert.equal((await post(null, operation)).status, 401);
+    assert.equal((await post(userToken, operation)).status, 403);
+    response = await post(adminToken, operation);
+    assert.equal(response.status, 200);
+    const accounts = await response.json();
+    assert.equal(accounts.counts.total, 2);
+    assert.equal(accounts.accounts.length, 2);
+    assert.ok(accounts.accounts.some(account => account.email === 'admin-private@example.test'));
+    assert.ok(!JSON.stringify(accounts).includes('project-secret-id'));
+    assert.ok(!JSON.stringify(accounts).includes('password'));
+    response = await post(adminToken, { view: 'traffic', from, to });
+    assert.equal(response.status, 200);
+    assert.equal((await response.json()).counts.views, 0);
+    assert.equal((await post(adminToken, { ...operation, plan: 'invalid' })).status, 400);
   } finally {
     if (child.exitCode === null) child.kill('SIGTERM');
     await new Promise(resolve => {

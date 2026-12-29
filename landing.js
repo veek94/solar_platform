@@ -15,8 +15,21 @@
     document.querySelectorAll('.reveal').forEach(element => observer.observe(element));
   } else document.querySelectorAll('.reveal').forEach(element => element.classList.add('shown'));
 
+  const trafficSource = () => {
+    if (!document.referrer) return 'direct';
+    try {
+      const host = new URL(document.referrer).hostname.toLowerCase();
+      const matches = domain => host === domain || host.endsWith('.' + domain);
+      if (host === location.hostname) return 'direct';
+      if (matches('whatsapp.com') || matches('wa.me')) return 'whatsapp';
+      if (['google.com', 'google.com.ng', 'bing.com', 'duckduckgo.com', 'yahoo.com'].some(matches)) return 'search';
+      if (['facebook.com', 'instagram.com', 'linkedin.com', 'tiktok.com', 'x.com', 't.co'].some(matches)) return 'social';
+      return 'referral';
+    } catch { return 'unknown'; }
+  };
   const postEvent = name => fetch('/api/public/event', {
-    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name }), keepalive: true
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(name === 'landing_view' ? { name, source: trafficSource() } : { name }), keepalive: true
   }).catch(() => {});
 
   document.querySelectorAll('[data-track]').forEach(element => element.addEventListener('click', () => postEvent(element.dataset.track)));
