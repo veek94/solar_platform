@@ -24,6 +24,7 @@ const { publicInstallerProfile } = require('./server/public-installer-profile');
 const { completed: isCompletedPortfolioProject, portfolioSettings, publicPortfolio } = require('./server/public-portfolio');
 const { createProductEvent, calculateProductMetrics, calculateMetricTrend, PRODUCT_EVENT_NAMES } = require('./server/product-metrics');
 const { accountOverview, trafficOverview } = require('./server/platform-operations');
+const { privacyKey } = require('./server/product-metrics');
 const { applySurveyCreate, applySurveyPhoto } = require('./server/commands/sync-survey');
 const { normalizeCategory: normalizeDatasheetCategory, schemaForCategory: datasheetSchemaForCategory, citationsFromResponse, normalizeProposal: normalizeDatasheetProposal } = require('./server/datasheet-lookup');
 const {
@@ -396,6 +397,16 @@ function appendPlatformAdminAudit(data, entry) {
   data.platformAdminAudit = Array.isArray(data.platformAdminAudit) ? data.platformAdminAudit : [];
   data.platformAdminAudit.push(entry);
   if (data.platformAdminAudit.length > 10000) data.platformAdminAudit.splice(0, data.platformAdminAudit.length - 10000);
+}
+function removeInstallerRecords(data, installerId) {
+  const analyticsKey = privacyKey('installerId', installerId);
+  data.installers = data.installers.filter(item => item.id !== installerId);
+  data.sessions = data.sessions.filter(item => item.installerId !== installerId);
+  if (Array.isArray(data.events)) data.events = data.events.filter(item => item?.installerKey !== analyticsKey);
+  if (Array.isArray(data.referrals)) data.referrals = data.referrals.filter(item => item?.referrerId !== installerId && item?.referredId !== installerId);
+  for (const key of ['ratings', 'agentAuditLog', 'aiUsageLog']) {
+    if (Array.isArray(data[key])) data[key] = data[key].filter(item => item?.installerId !== installerId);
+  }
 }
 async function initializeStore() {
   if (postgresStore) return postgresStore.initialize();
@@ -809,6 +820,11 @@ async function deleteProjectMedia(installerId, projectId, id) {
 async function deleteAllProjectMedia(installerId, projectId) {
   if (postgresStore) return postgresStore.deleteProjectMediaForProject({ installerId, projectId });
   const folder = projectMediaFolder(installerId, projectId);
+  fs.rmSync(folder, { recursive: true, force: true });
+}
+async function deleteInstallerMedia(installerId) {
+  if (postgresStore) return postgresStore.deleteProjectMediaForInstallers([installerId]);
+  const folder = path.join(dataDir, 'project-media', sha256(installerId));
   fs.rmSync(folder, { recursive: true, force: true });
 }
 async function countInstallerProjectMedia(installerId) {
@@ -2582,8 +2598,55 @@ async function handleApi(req, res) {
         const result = body.view === 'accounts'
           ? accountOverview({ ...options, query: body.query ?? '', plan: body.plan ?? 'all', page: body.page ?? 1, recentOnly: body.recentOnly ?? false })
           : trafficOverview(options);
+        if (body.view === 'accounts') {
+          const protectedIds = new Set(data.installers.filter(item => item.id.toLowerCase() === metricsAdminInstallerId || isKycReviewer(item)).map(item => item.id));
+          result.accounts.forEach(item => { item.canDelete = !protectedIds.has(item.id); });
+        }
         return json(res, 200, result);
       } catch (error) { return json(res, 400, { error: error.message }); }
+    }
+    const adminDeleteAccountRoute = method === 'POST' && /^\/api\/admin\/accounts\/([0-9a-f-]{36})\/delete$/i.exec(pathname);
+    if (adminDeleteAccountRoute) {
+      if (!/^[0-9a-f-]{36}$/.test(metricsAdminInstallerId)) return json(res, 503, { error: 'Platform admin access is not configured.' });
+      const admin = await installerFor(req);
+      if (!admin) return json(res, 401, { error: 'Sign in required.' });
+      if (admin.id.toLowerCase() !== metricsAdminInstallerId) return json(res, 403, { error: 'Platform admin access is required.' });
+      const targetId = adminDeleteAccountRoute[1].toLowerCase();
+      if (targetId === metricsAdminInstallerId || targetId === kycReviewerInstallerId) return json(res, 403, { error: 'The designated admin or reviewer account is protected.' });
+      const body = await requestJson(req, 4000);
+      if (!body || Object.keys(body).some(key => !['adminPassword', 'confirmationEmail'].includes(key))
+        || typeof body.adminPassword !== 'string' || !body.adminPassword || body.adminPassword.length > 256
+        || typeof body.confirmationEmail !== 'string' || body.confirmationEmail.length > 254) {
+        return json(res, 400, { error: 'Enter your password and the account email to confirm deletion.' });
+      }
+      const rate = await takePersistentRateLimit(`admin-delete:${admin.id}`, 20, 60 * 60 * 1000);
+      if (!rate.allowed) return json(res, 429, { error: 'Too many deletion attempts. Try again later.' });
+      if (!await verifyPasswordCredential(body.adminPassword, admin)) return json(res, 401, { error: 'Your admin password is incorrect.' });
+      const sessionHash = sha256(cookieValue(req, 'sunwise_session') || '');
+      const result = await updateStore(data => {
+        const currentAdmin = data.installers.find(item => item.id === admin.id);
+        if (!currentAdmin || currentAdmin.passwordHash !== admin.passwordHash || currentAdmin.salt !== admin.salt
+          || JSON.stringify(currentAdmin.passwordKdf || null) !== JSON.stringify(admin.passwordKdf || null)
+          || !data.sessions.some(session => session.hash === sessionHash && session.installerId === admin.id && session.expires > Date.now())) return { unauthorized: true };
+        const target = data.installers.find(item => item.id.toLowerCase() === targetId);
+        if (!target) return { notFound: true };
+        if (target.id.toLowerCase() === metricsAdminInstallerId || isKycReviewer(target)) return { protected: true };
+        if (String(target.email || '').trim().toLowerCase() !== body.confirmationEmail.trim().toLowerCase()) return { mismatch: true };
+        removeInstallerRecords(data, target.id);
+        appendPlatformAdminAudit(data, { id: crypto.randomUUID(), actor: admin.id, action: 'installer_account_deleted', entityId: target.id, createdAt: new Date().toISOString() });
+        return { ok: true };
+      });
+      if (result.unauthorized) return json(res, 401, { error: 'Sign in again before deleting an account.' });
+      if (result.notFound) return json(res, 404, { error: 'Account not found.' });
+      if (result.protected) return json(res, 403, { error: 'The designated admin or reviewer account is protected.' });
+      if (result.mismatch) return json(res, 400, { error: 'The confirmation email does not match.' });
+      let mediaCleanupPending = false;
+      try { await deleteInstallerMedia(targetId); }
+      catch (error) {
+        mediaCleanupPending = true;
+        console.error(JSON.stringify({ event: 'account_media_cleanup_failed', requestId: req.requestId, error: error.name || 'Error' }));
+      }
+      return json(res, 200, { ok: true, mediaCleanupPending });
     }
     if (method === 'GET' && pathname === '/api/public/landing') {
       const [pricing, proofConfig, businessConfig, store] = await Promise.all([
@@ -2945,6 +3008,7 @@ async function handleApi(req, res) {
     if (method === 'POST' && pathname === '/api/account/delete') {
       const installer = await installerFor(req);
       if (!installer) return json(res, 401, { error: 'Sign in again to delete this account.' });
+      if (installer.id.toLowerCase() === metricsAdminInstallerId) return json(res, 403, { error: 'The designated platform admin account is protected.' });
       if (isKycReviewer(installer)) return json(res, 403, { error: 'The designated reviewer account cannot be deleted from installer settings.' });
       const body = await requestJson(req, 4000);
       if (!body || Object.keys(body).some(key => !['currentPassword', 'confirmation'].includes(key))
@@ -2956,25 +3020,21 @@ async function handleApi(req, res) {
       const token = cookieValue(req, 'sunwise_session');
       if (!token) return json(res, 401, { error: 'Sign in again to delete this account.' });
       const sessionHash = sha256(token);
-      const analyticsKey = crypto.createHash('sha256').update('sunwise-analytics-v1:installerId:' + installer.id).digest('hex');
       const result = await updateStore(data => {
         const target = data.installers.find(item => item.id === installer.id);
         if (!target || target.passwordHash !== installer.passwordHash || target.salt !== installer.salt
           || JSON.stringify(target.passwordKdf || null) !== JSON.stringify(installer.passwordKdf || null)) return { conflict: true };
         if (isKycReviewer(target)) return { reviewerProtected: true };
         if (!data.sessions.some(session => session.hash === sessionHash && session.installerId === target.id && session.expires > Date.now())) return { unauthorized: true };
-        data.installers = data.installers.filter(item => item.id !== target.id);
-        data.sessions = data.sessions.filter(session => session.installerId !== target.id);
-        data.events = Array.isArray(data.events) ? data.events.filter(event => event?.installerKey !== analyticsKey) : [];
-        data.referrals = Array.isArray(data.referrals) ? data.referrals.filter(referral => referral?.referrerId !== target.id && referral?.referredId !== target.id) : [];
+        removeInstallerRecords(data, target.id);
         return { ok: true };
       });
       if (result.conflict) return json(res, 409, { error: 'Account credentials changed. Sign in again and retry.' });
       if (result.reviewerProtected) return json(res, 403, { error: 'The designated reviewer account cannot be deleted from installer settings.' });
       if (result.unauthorized) return json(res, 401, { error: 'Sign in again to delete this account.' });
       let mediaCleanupPending = false;
-      if (postgresStore) {
-        try { await postgresStore.deleteProjectMediaForInstallers([installer.id]); }
+      {
+        try { await deleteInstallerMedia(installer.id); }
         catch (error) {
           mediaCleanupPending = true;
           console.error(JSON.stringify({ event: 'account_media_cleanup_failed', requestId: req.requestId, error: error.name || 'Error' }));
@@ -5422,6 +5482,18 @@ const server = http.createServer((req, res) => {
 
   const publicPage = { '/': 'landing.html', '/installer-guide': 'installer-guide.html', '/workspace': 'index.html', '/workspace/': 'index.html', '/privacy': 'privacy.html', '/terms': 'terms.html' };
     const requested = /^\/i\/[a-z0-9]+(?:-[a-z0-9]+)*$/.test(pathname) ? 'public-installer.html' : /^\/portfolio\/[a-z0-9]+(?:-[a-z0-9]+)*$/.test(pathname) ? 'portfolio.html' : pathname.startsWith('/customer/') ? 'index.html' : publicPage[pathname] || pathname.replace(/^\/+/, '');
+  if (requested === 'platform-metrics.html') {
+    installerFor(req).then(installer => {
+      if (!installer || !metricsAdminInstallerId || installer.id.toLowerCase() !== metricsAdminInstallerId) {
+        res.writeHead(303, { Location: '/workspace', 'Cache-Control': 'no-store', 'X-Robots-Tag': 'noindex, nofollow' }).end();
+        return;
+      }
+      serveStatic();
+    }).catch(() => { if (!res.headersSent) res.writeHead(503).end('Unavailable'); });
+    return;
+  }
+  serveStatic();
+  function serveStatic() {
   if (!publicFiles.has(requested)) { res.writeHead(404).end('Not found'); return; }
   const file = path.resolve(root, readerAssets.has(requested) ? 'node_modules/' + readerAssets.get(requested) : requested === 'vendor/pdf-lib.min.js' ? 'node_modules/pdf-lib/dist/pdf-lib.min.js' : requested);
   const relative = path.relative(root, file);
@@ -5471,6 +5543,7 @@ const server = http.createServer((req, res) => {
     if (useGzip) source.pipe(zlib.createGzip({ level: zlib.constants.Z_BEST_SPEED })).pipe(res);
     else source.pipe(res);
   });
+  }
 });
 server.headersTimeout = 10000;
 server.requestTimeout = 30000;

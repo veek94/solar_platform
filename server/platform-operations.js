@@ -24,6 +24,7 @@ function accountOverview({ installers = [], events = [], from, to, query = '', p
     const created = validTime(item.createdAt);
     const workspace = item.workspace || {};
     return {
+      id: item.id,
       name: safeText(item.name), business: safeText(item.businessProfile?.businessName),
       email: safeText(item.email, 254), plan: effectivePlan(item.plan || 'free', item.paidThrough, now.toISOString().slice(0, 10)),
       createdAt: created === null ? null : new Date(created).toISOString(),

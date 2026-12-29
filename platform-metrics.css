@@ -70,3 +70,14 @@ button:disabled { opacity:.55; cursor:default }
   .account-filters label:not(.check-label),.account-filters input[type="search"],.account-filters select { width:100% }
   .source-list,.account-details { grid-template-columns:1fr }
 }
+.account-card-actions { display:flex; justify-content:flex-end; padding:10px 15px; border-top:1px solid var(--line) }
+.delete-account-button,#delete-account-submit { border:1px solid #a33830; border-radius:9px; background:#fff; color:#962d26; padding:9px 13px; font:inherit; font-weight:700; cursor:pointer }
+#delete-account-submit { background:#962d26; color:#fff }
+#delete-account-dialog { border:1px solid var(--line); border-radius:16px; max-width:min(460px,calc(100vw - 32px)); padding:20px; color:var(--ink) }
+#delete-account-dialog::backdrop { background:#10251c88 }
+.delete-account-form,.delete-account-form label { display:grid; gap:10px }
+.delete-account-form h2,.delete-account-form p { margin:0 }
+.delete-account-form input { min-width:0; border:1px solid var(--line); border-radius:8px; padding:10px; font:inherit }
+.delete-account-actions { display:flex; justify-content:flex-end; gap:8px }
+.delete-account-actions button { cursor:pointer; padding:9px 13px; border-radius:9px; font:inherit }
+#delete-account-error { color:#962d26 }

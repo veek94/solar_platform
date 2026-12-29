@@ -8,6 +8,7 @@ const path = require('node:path');
 const test = require('node:test');
 const { encodeStore } = require('../store-crypto');
 const { createProductEvent } = require('../server/product-metrics');
+const { createPasswordCredential } = require('../server/security');
 
 const serverPath = path.join(__dirname, '..', 'server.js');
 
@@ -42,13 +43,18 @@ test('aggregate metrics dashboard requires the configured installer account and 
     createProductEvent('quote_accepted', new Date(now.getTime() - 86400000).toISOString(), { installerId: adminId, projectId: 'project-secret-id' })
   ];
   const installer = (id, email) => ({ id, name: 'Test account', email, plan: 'free', businessProfile: {}, version: 1, createdAt: new Date(now.getTime() - 20 * 86400000).toISOString(), workspace: { projects: [], catalog: [], invoices: [], customCategories: [] } });
+  const adminPassword = 'synthetic admin password for test';
+  const adminCredential = await createPasswordCredential(adminPassword);
   const seeded = {
-    installers: [installer(adminId, 'admin-private@example.test'), installer(userId, 'user-private@example.test')],
+    installers: [{ ...installer(adminId, 'admin-private@example.test'), ...adminCredential }, installer(userId, 'user-private@example.test')],
     sessions: [
       { hash: crypto.createHash('sha256').update(adminToken).digest('hex'), installerId: adminId, expires: Date.now() + 3600000 },
       { hash: crypto.createHash('sha256').update(userToken).digest('hex'), installerId: userId, expires: Date.now() + 3600000 }
     ], events
   };
+  const mediaFolder = path.join(dataDir, 'project-media', crypto.createHash('sha256').update(userId).digest('hex'));
+  fs.mkdirSync(mediaFolder, { recursive: true });
+  fs.writeFileSync(path.join(mediaFolder, 'synthetic.json'), 'fixture');
   fs.writeFileSync(path.join(dataDir, 'store.json'), encodeStore(seeded, encryptionKey), { mode: 0o600 });
   const child = spawn(process.execPath, [serverPath], {
     cwd: path.join(__dirname, '..'),
@@ -104,10 +110,35 @@ test('aggregate metrics dashboard requires the configured installer account and 
     assert.ok(accounts.accounts.some(account => account.email === 'admin-private@example.test'));
     assert.ok(!JSON.stringify(accounts).includes('project-secret-id'));
     assert.ok(!JSON.stringify(accounts).includes('password'));
+    assert.equal(accounts.accounts.find(account => account.id === adminId).canDelete, false);
+    assert.equal(accounts.accounts.find(account => account.id === userId).canDelete, true);
+    response = await fetch(`${url}/platform-metrics.html`, { redirect: 'manual', headers: { Cookie: `sunwise_session=${userToken}` } });
+    assert.equal(response.status, 303);
+    assert.equal(response.headers.get('location'), '/workspace');
+    response = await fetch(`${url}/platform-metrics.html`, { redirect: 'manual', headers: { Cookie: `sunwise_session=${adminToken}` } });
+    assert.equal(response.status, 200);
     response = await post(adminToken, { view: 'traffic', from, to });
     assert.equal(response.status, 200);
     assert.equal((await response.json()).counts.views, 0);
     assert.equal((await post(adminToken, { ...operation, plan: 'invalid' })).status, 400);
+    const remove = (token, id, body) => fetch(`${url}/api/admin/accounts/${id}/delete`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json', ...(token ? { Cookie: `sunwise_session=${token}` } : {}) },
+      body: JSON.stringify(body)
+    });
+    const confirmation = { adminPassword, confirmationEmail: 'user-private@example.test' };
+    assert.equal((await remove(null, userId, confirmation)).status, 401);
+    assert.equal((await remove(userToken, userId, confirmation)).status, 403);
+    assert.equal((await remove(adminToken, adminId, confirmation)).status, 403);
+    assert.equal((await remove(adminToken, userId, { ...confirmation, adminPassword: 'wrong' })).status, 401);
+    assert.equal((await remove(adminToken, userId, { ...confirmation, confirmationEmail: 'wrong@example.test' })).status, 400);
+    response = await remove(adminToken, userId, confirmation);
+    assert.equal(response.status, 200, await response.clone().text());
+    assert.equal((await response.json()).mediaCleanupPending, false);
+    assert.equal(fs.existsSync(mediaFolder), false);
+    assert.equal((await fetch(`${url}/api/me`, { headers: { Cookie: `sunwise_session=${userToken}` } })).status, 401);
+    assert.equal((await fetch(`${url}/api/me`, { headers: { Cookie: `sunwise_session=${adminToken}` } })).status, 200);
+    response = await post(adminToken, operation);
+    assert.equal((await response.json()).counts.total, 1);
   } finally {
     if (child.exitCode === null) child.kill('SIGTERM');
     await new Promise(resolve => {

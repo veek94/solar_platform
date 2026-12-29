@@ -1,7 +1,7 @@
 (() => {
   const byId = id => document.getElementById(id);
   const tabs = [...document.querySelectorAll('#operations-tabs [data-section]')];
-  let section = 'metrics', page = 1, pages = 1, pending = null;
+  let section = 'metrics', page = 1, pages = 1, pending = null, deleteTarget = null;
   const labels = { direct: 'Direct / no referrer', search: 'Search', social: 'Social',
     whatsapp: 'WhatsApp', referral: 'Other referrals', unknown: 'Unknown' };
   const activityLabels = { login: 'Signed in', signup_completed: 'Registered', project_created: 'Project created',
@@ -42,7 +42,22 @@
       ]) {
         const row = element('div'); row.append(element('dt', label), element('dd', value)); details.append(row);
       }
-      card.append(summary, details); list.append(card);
+      card.append(summary, details);
+      if (account.canDelete && account.id) {
+        const actions = element('div', undefined, 'account-card-actions');
+        const button = element('button', 'Delete account', 'delete-account-button');
+        button.type = 'button';
+        button.addEventListener('click', () => {
+          deleteTarget = account;
+          byId('delete-account-target').textContent = account.email;
+          byId('delete-account-email').value = '';
+          byId('delete-account-password').value = '';
+          byId('delete-account-error').textContent = '';
+          byId('delete-account-dialog').showModal();
+        });
+        actions.append(button); card.append(actions);
+      }
+      list.append(card);
     }
     if (!data.accounts.length) list.append(element('p', 'No accounts match these filters.', 'empty-state'));
     page = data.page; pages = data.pages;
@@ -119,6 +134,35 @@
     if (next !== 'metrics') load();
   }
   tabs.forEach(tab => tab.addEventListener('click', () => switchSection(tab.dataset.section)));
+  byId('delete-account-cancel').addEventListener('click', () => byId('delete-account-dialog').close());
+  byId('delete-account-dialog').addEventListener('close', () => {
+    deleteTarget = null;
+    byId('delete-account-password').value = '';
+    byId('delete-account-email').value = '';
+  });
+  byId('delete-account-form').addEventListener('submit', async event => {
+    event.preventDefault();
+    if (!deleteTarget) return;
+    const target = deleteTarget, error = byId('delete-account-error'), submit = byId('delete-account-submit');
+    const confirmationEmail = byId('delete-account-email').value.trim();
+    if (confirmationEmail.toLowerCase() !== String(target.email || '').toLowerCase()) {
+      error.textContent = 'The email does not match this account.'; return;
+    }
+    submit.disabled = true; error.textContent = 'Deleting account…';
+    try {
+      const response = await fetch('/api/admin/accounts/' + encodeURIComponent(target.id) + '/delete', {
+        method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ confirmationEmail, adminPassword: byId('delete-account-password').value })
+      });
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.error || 'Could not delete this account.');
+      byId('delete-account-dialog').close();
+      page = 1;
+      await load();
+      byId('account-status').textContent += result.mediaCleanupPending ? ' · Account deleted. Uploaded file cleanup needs attention.' : ' · Account deleted.';
+    } catch (failure) { error.textContent = failure.message || 'Could not delete this account.'; }
+    finally { submit.disabled = false; }
+  });
   byId('account-filters').addEventListener('submit', event => { event.preventDefault(); page = 1; load(); });
   byId('account-plan').addEventListener('change', () => { page = 1; load(); });
   byId('account-recent').addEventListener('change', () => { page = 1; load(); });
